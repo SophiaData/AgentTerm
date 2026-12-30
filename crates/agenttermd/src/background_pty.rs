@@ -10,7 +10,6 @@ use std::collections::hash_map::Entry;
 use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -34,7 +33,7 @@ pub const MAX_REPLAY_BYTES: usize = 128 * 1024;
 pub const MAX_INPUT_REQUEST_BYTES: usize = 16 * 1024;
 pub const WRITE_CHUNK_BYTES: usize = 4 * 1024;
 pub const MAX_SUBSCRIBERS_PER_SESSION: usize = 8;
-pub const MAX_SUBSCRIBER_QUEUE_EVENTS: usize = 32;
+pub const MAX_SUBSCRIBER_BUFFER_BYTES: usize = 256 * 1024;
 pub const MAX_STREAM_CHUNK_BYTES: usize = 8 * 1024;
 const WRITE_BACKLOG_LIMIT: usize = 1024 * 1024;
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -103,7 +102,7 @@ pub struct StartRequest {
 
 pub struct BackgroundPtyStream {
     pub response: BackgroundPtySubscription,
-    pub(crate) receiver: Receiver<RpcEvent>,
+    pub(crate) subscriber: Arc<Mutex<OutputSubscriber>>,
     pub(crate) overflowed: Arc<AtomicBool>,
 }
 
@@ -432,18 +431,17 @@ impl BackgroundPtyService {
         let output_end_offset = output.end_offset;
         let output_start_offset = output_end_offset.saturating_sub(bytes.len() as u64);
         let subscription_id = next_subscription_id(&output)?;
-        let (sender, receiver) = mpsc::sync_channel(MAX_SUBSCRIBER_QUEUE_EVENTS);
         let overflowed = Arc::new(AtomicBool::new(false));
         let view = background_pty_view(&session, &state, &output);
-        output.subscribers.insert(
-            subscription_id.clone(),
-            OutputSubscriber {
-                sender,
-                overflowed: Arc::clone(&overflowed),
-                next_offset: output_end_offset,
-                wake,
-            },
-        );
+        let subscriber = Arc::new(Mutex::new(OutputSubscriber {
+            pending: Vec::new(),
+            pending_offset: output_end_offset,
+            next_offset: output_end_offset,
+            exit: None,
+            overflowed: Arc::clone(&overflowed),
+            wake,
+        }));
+        output.subscribers.insert(subscription_id.clone(), Arc::clone(&subscriber));
         Ok(BackgroundPtyStream {
             response: BackgroundPtySubscription {
                 subscription_id,
@@ -454,7 +452,7 @@ impl BackgroundPtyService {
                 output_end_offset,
                 reset_required,
             },
-            receiver,
+            subscriber,
             overflowed,
         })
     }
@@ -833,13 +831,19 @@ impl ManagedPtySession {
             let _ = terminate_process_tree(process);
         }
         drop(process);
+        let _ = wait_for_reader(&self.reader_done, DRAIN_TIMEOUT);
         let Ok(mut state) = self.state.lock() else {
             return;
         };
         state.stop_in_progress = false;
-        if state.status == BackgroundPtyState::Running {
+        let should_notify = if state.status == BackgroundPtyState::Running {
             state.status = BackgroundPtyState::Exited;
             state.exit_reason = Some("daemon shutdown".into());
+            true
+        } else {
+            state.status == BackgroundPtyState::Exited && !state.exit_event_sent
+        };
+        if should_notify {
             notify_exit_locked(self, &mut state);
         }
     }
@@ -910,24 +914,63 @@ fn capture_snapshot(
 struct OutputBuffer {
     data: Vec<u8>,
     end_offset: u64,
-    subscribers: HashMap<String, OutputSubscriber>,
+    subscribers: HashMap<String, Arc<Mutex<OutputSubscriber>>>,
 }
 
-struct OutputSubscriber {
-    sender: SyncSender<RpcEvent>,
-    overflowed: Arc<AtomicBool>,
+pub(crate) struct OutputSubscriber {
+    pending: Vec<u8>,
+    pending_offset: u64,
     next_offset: u64,
+    exit: Option<BackgroundPtySession>,
+    overflowed: Arc<AtomicBool>,
     wake: Arc<OutputWake>,
 }
 
-impl OutputBuffer {
-    fn append(&mut self, session_id: &str, chunk: &[u8]) {
-        for part in chunk.chunks(MAX_STREAM_CHUNK_BYTES) {
-            self.append_chunk(session_id, part);
+impl OutputSubscriber {
+    pub(crate) fn drain_events(
+        &mut self,
+        session_id: &str,
+        subscription_id: &str,
+    ) -> (Vec<RpcEvent>, bool) {
+        let mut events = Vec::new();
+        if !self.pending.is_empty() {
+            let mut offset = self.pending_offset;
+            for chunk in self.pending.chunks(MAX_STREAM_CHUNK_BYTES) {
+                let end_offset = offset.saturating_add(chunk.len() as u64);
+                events.push(RpcEvent {
+                    jsonrpc: "2.0".to_string(),
+                    method: BACKGROUND_PTY_OUTPUT.to_string(),
+                    params: serde_json::json!({
+                        "sessionId": session_id,
+                        "subscriptionId": subscription_id,
+                        "startOffset": offset,
+                        "endOffset": end_offset,
+                        "outputBase64": BASE64.encode(chunk),
+                    }),
+                });
+                offset = end_offset;
+            }
+            self.pending.clear();
+            self.pending_offset = offset;
         }
+        if let Some(session) = self.exit.take() {
+            events.push(RpcEvent {
+                jsonrpc: "2.0".to_string(),
+                method: BACKGROUND_PTY_EXIT.to_string(),
+                params: serde_json::json!({
+                    "sessionId": session_id,
+                    "subscriptionId": subscription_id,
+                    "session": session,
+                }),
+            });
+            return (events, true);
+        }
+        (events, false)
     }
+}
 
-    fn append_chunk(&mut self, session_id: &str, chunk: &[u8]) {
+impl OutputBuffer {
+    fn append(&mut self, _session_id: &str, chunk: &[u8]) {
         if chunk.is_empty() {
             return;
         }
@@ -942,39 +985,35 @@ impl OutputBuffer {
         if self.subscribers.is_empty() {
             return;
         }
-        let output_base64 = BASE64.encode(chunk);
         let mut failed = Vec::new();
-        for (subscription_id, subscriber) in &mut self.subscribers {
+        for (subscription_id, subscriber) in &self.subscribers {
+            let mut subscriber = match subscriber.lock() {
+                Ok(subscriber) => subscriber,
+                Err(_) => {
+                    failed.push(subscription_id.clone());
+                    continue;
+                }
+            };
             if subscriber.next_offset != start_offset {
                 subscriber.overflowed.store(true, Ordering::SeqCst);
+                subscriber.wake.notify();
                 failed.push(subscription_id.clone());
                 continue;
             }
-            let event = RpcEvent {
-                jsonrpc: "2.0".to_string(),
-                method: BACKGROUND_PTY_OUTPUT.to_string(),
-                params: serde_json::json!({
-                    "sessionId": session_id,
-                    "subscriptionId": subscription_id,
-                    "startOffset": start_offset,
-                    "endOffset": end_offset,
-                    "outputBase64": output_base64.clone(),
-                }),
-            };
-            match subscriber.sender.try_send(event) {
-                Ok(()) => {
-                    subscriber.next_offset = end_offset;
-                    subscriber.wake.notify();
-                }
-                Err(TrySendError::Full(_)) => {
-                    subscriber.overflowed.store(true, Ordering::SeqCst);
-                    subscriber.wake.notify();
-                    failed.push(subscription_id.clone());
-                }
-                Err(TrySendError::Disconnected(_)) => {
-                    failed.push(subscription_id.clone());
-                }
+            if subscriber.pending.len().saturating_add(chunk.len())
+                > MAX_SUBSCRIBER_BUFFER_BYTES
+            {
+                subscriber.overflowed.store(true, Ordering::SeqCst);
+                subscriber.wake.notify();
+                failed.push(subscription_id.clone());
+                continue;
             }
+            if subscriber.pending.capacity() == 0 {
+                subscriber.pending.reserve_exact(MAX_SUBSCRIBER_BUFFER_BYTES);
+            }
+            subscriber.pending.extend_from_slice(chunk);
+            subscriber.next_offset = end_offset;
+            subscriber.wake.notify();
         }
         for subscription_id in failed {
             self.subscribers.remove(&subscription_id);
@@ -1005,36 +1044,22 @@ fn notify_exit_locked(session: &ManagedPtySession, state: &mut SessionState) {
         return;
     }
     state.exit_event_sent = true;
-    let Ok(mut output) = session.output.lock() else {
+    let Ok(output) = session.output.lock() else {
         return;
     };
     if output.subscribers.is_empty() {
         return;
     }
     let view = background_pty_view(session, state, &output);
-    let subscription_ids: Vec<_> = output.subscribers.keys().cloned().collect();
     let mut failed = Vec::new();
-    for subscription_id in subscription_ids {
-        let Some(subscriber) = output.subscribers.get(&subscription_id) else {
+    for (subscription_id, subscriber) in &output.subscribers {
+        let Ok(mut subscriber) = subscriber.lock() else {
+            failed.push(subscription_id.clone());
             continue;
         };
-        let event = RpcEvent {
-            jsonrpc: "2.0".to_string(),
-            method: BACKGROUND_PTY_EXIT.to_string(),
-            params: serde_json::json!({
-                "sessionId": session.id.clone(),
-                "subscriptionId": subscription_id.clone(),
-                "session": view.clone(),
-            }),
-        };
-        match subscriber.sender.try_send(event) {
-            Ok(()) => subscriber.wake.notify(),
-            Err(TrySendError::Full(_)) => {
-                subscriber.overflowed.store(true, Ordering::SeqCst);
-                subscriber.wake.notify();
-                failed.push(subscription_id);
-            }
-            Err(TrySendError::Disconnected(_)) => failed.push(subscription_id),
+        if subscriber.exit.is_none() {
+            subscriber.exit = Some(view.clone());
+            subscriber.wake.notify();
         }
     }
     for subscription_id in failed {
@@ -1668,6 +1693,16 @@ mod tests {
     use super::*;
     use std::sync::mpsc;
 
+    fn drain_stream_events(stream: &BackgroundPtyStream) -> (Vec<RpcEvent>, bool) {
+        let session_id = stream.response.session.session_id.clone();
+        let subscription_id = stream.response.subscription_id.clone();
+        stream
+            .subscriber
+            .lock()
+            .unwrap()
+            .drain_events(&session_id, &subscription_id)
+    }
+
     #[test]
     fn output_buffer_trims_but_keeps_monotonic_offsets_and_replay_ranges() {
         let mut output = OutputBuffer::default();
@@ -2195,7 +2230,7 @@ mod tests {
                 .lock()
                 .unwrap()
                 .append("pty-stream", &payload[position..position + take]);
-            while let Ok(event) = stream.receiver.try_recv() {
+            for event in drain_stream_events(&stream).0 {
                 assert_eq!(event.method, BACKGROUND_PTY_OUTPUT);
                 let start_offset = event.params["startOffset"].as_u64().unwrap();
                 let end_offset = event.params["endOffset"].as_u64().unwrap();
@@ -2218,14 +2253,13 @@ mod tests {
         assert!(largest_event_bytes <= MAX_STREAM_CHUNK_BYTES);
         assert!(!stream.overflowed.load(Ordering::SeqCst));
         assert!(session.output.lock().unwrap().replay_start_offset() > 0);
-        assert!(matches!(
-            stream.receiver.try_recv(),
-            Err(mpsc::TryRecvError::Empty)
-        ));
+        let (remaining, done) = drain_stream_events(&stream);
+        assert!(remaining.is_empty());
+        assert!(!done);
     }
 
     #[test]
-    fn stream_queue_overflow_sets_explicit_failure_and_removes_subscriber() {
+    fn stream_coalesces_small_chunks_within_byte_budget_and_overflow_is_explicit() {
         let service = BackgroundPtyService::new();
         let session = synthetic_session("pty-overflow", 1, BackgroundPtyState::Running);
         service
@@ -2234,28 +2268,56 @@ mod tests {
             .unwrap()
             .insert("pty-overflow".into(), Arc::clone(&session));
         let stream = service.subscribe("pty-overflow", Some(0)).unwrap();
-        let payload = vec![b'x'; (MAX_SUBSCRIBER_QUEUE_EVENTS + 1) * MAX_STREAM_CHUNK_BYTES];
+        let chunk = vec![b'x'; 256];
+        let chunks = MAX_SUBSCRIBER_BUFFER_BYTES / chunk.len();
+        for _ in 0..chunks {
+            session
+                .output
+                .lock()
+                .unwrap()
+                .append("pty-overflow", &chunk);
+        }
+
+        assert!(!stream.overflowed.load(Ordering::SeqCst));
+        let (events, done) = drain_stream_events(&stream);
+        assert!(!done);
+        assert_eq!(events.len(), MAX_SUBSCRIBER_BUFFER_BYTES / MAX_STREAM_CHUNK_BYTES);
+        let mut assembled = Vec::new();
+        let mut next_offset = 0u64;
+        for event in events {
+            let start_offset = event.params["startOffset"].as_u64().unwrap();
+            let end_offset = event.params["endOffset"].as_u64().unwrap();
+            assert_eq!(start_offset, next_offset);
+            let bytes =
+                base64::Engine::decode(&BASE64, event.params["outputBase64"].as_str().unwrap())
+                    .unwrap();
+            assert!(bytes.len() <= MAX_STREAM_CHUNK_BYTES);
+            assembled.extend_from_slice(&bytes);
+            next_offset = end_offset;
+        }
+        assert_eq!(assembled.len(), MAX_SUBSCRIBER_BUFFER_BYTES);
+        assert_eq!(next_offset, MAX_SUBSCRIBER_BUFFER_BYTES as u64);
+
+        for _ in 0..chunks {
+            session
+                .output
+                .lock()
+                .unwrap()
+                .append("pty-overflow", &chunk);
+        }
         session
             .output
             .lock()
             .unwrap()
-            .append("pty-overflow", &payload);
-
+            .append("pty-overflow", b"y");
         assert!(stream.overflowed.load(Ordering::SeqCst));
         assert!(session.output.lock().unwrap().subscribers.is_empty());
-        let queued: Vec<_> = stream.receiver.try_iter().collect();
-        assert_eq!(queued.len(), MAX_SUBSCRIBER_QUEUE_EVENTS);
-        assert_eq!(queued[0].params["startOffset"], 0);
-        assert_eq!(
-            queued[MAX_SUBSCRIBER_QUEUE_EVENTS - 1].params["endOffset"],
-            (MAX_SUBSCRIBER_QUEUE_EVENTS * MAX_STREAM_CHUNK_BYTES) as u64
-        );
 
-        let replacement = service
-            .subscribe("pty-overflow", Some(payload.len() as u64))
-            .unwrap();
+        let offset = session.output.lock().unwrap().end_offset;
+        let replacement = service.subscribe("pty-overflow", Some(offset)).unwrap();
         assert!(!replacement.response.reset_required);
-        assert_eq!(replacement.response.output_end_offset, payload.len() as u64);
+        assert_eq!(replacement.response.output_end_offset, offset);
+        assert_eq!(offset, (2 * MAX_SUBSCRIBER_BUFFER_BYTES + 1) as u64);
     }
 
     #[test]
@@ -2281,19 +2343,19 @@ mod tests {
             notify_exit_locked(&session, &mut state);
         }
 
-        let output = stream.receiver.try_recv().unwrap();
-        assert_eq!(output.method, BACKGROUND_PTY_OUTPUT);
-        let exit = stream.receiver.try_recv().unwrap();
-        assert_eq!(exit.method, BACKGROUND_PTY_EXIT);
-        assert_eq!(exit.params["session"]["state"], "exited");
+        let (events, done) = drain_stream_events(&stream);
+        assert!(done);
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0].method, BACKGROUND_PTY_OUTPUT);
+        assert_eq!(events[1].method, BACKGROUND_PTY_EXIT);
+        assert_eq!(events[1].params["session"]["state"], "exited");
         assert_eq!(
-            exit.params["session"]["offset"],
+            events[1].params["session"]["offset"],
             b"final-output".len() as u64
         );
-        assert!(matches!(
-            stream.receiver.try_recv(),
-            Err(mpsc::TryRecvError::Empty)
-        ));
+        let (remaining, done) = drain_stream_events(&stream);
+        assert!(remaining.is_empty());
+        assert!(!done);
     }
 
     #[test]

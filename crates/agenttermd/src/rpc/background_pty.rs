@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, TryRecvError};
+use std::sync::Mutex;
 use std::time::Duration;
 
 use agentterm_core::protocol::{self, RpcError, RpcEvent, RpcResult};
@@ -11,7 +11,9 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::SharedState;
-use crate::background_pty::{BackgroundPtyError, BackgroundPtyService, OutputWake, StartRequest};
+use crate::background_pty::{
+    BackgroundPtyError, BackgroundPtyService, OutputSubscriber, OutputWake, StartRequest,
+};
 
 const DEFAULT_ROWS: u16 = 24;
 const DEFAULT_COLS: u16 = 80;
@@ -93,7 +95,7 @@ pub(crate) struct WebsocketPtyStreams {
 struct WebsocketPtySubscription {
     service: Arc<BackgroundPtyService>,
     session_id: String,
-    receiver: Receiver<RpcEvent>,
+    subscriber: Arc<Mutex<OutputSubscriber>>,
     overflowed: Arc<AtomicBool>,
 }
 
@@ -126,22 +128,15 @@ impl WebsocketPtyStreams {
             let Some(subscription) = self.subscriptions.get(&subscription_id) else {
                 continue;
             };
-            loop {
-                match subscription.receiver.try_recv() {
-                    Ok(event) => {
-                        let is_exit = event.method == protocol::BACKGROUND_PTY_EXIT;
-                        events.push(event);
-                        if is_exit {
-                            finished.push(subscription_id.clone());
-                            break;
-                        }
-                    }
-                    Err(TryRecvError::Empty) => break,
-                    Err(TryRecvError::Disconnected) => {
-                        finished.push(subscription_id.clone());
-                        break;
-                    }
+            let (mut subscription_events, done) = match subscription.subscriber.lock() {
+                Ok(mut subscriber) => {
+                    subscriber.drain_events(&subscription.session_id, &subscription_id)
                 }
+                Err(_) => (Vec::new(), true),
+            };
+            events.append(&mut subscription_events);
+            if done {
+                finished.push(subscription_id);
             }
         }
         for subscription_id in finished {
@@ -186,7 +181,7 @@ impl WebsocketPtyStreams {
                     WebsocketPtySubscription {
                         service,
                         session_id,
-                        receiver: stream.receiver,
+                        subscriber: stream.subscriber,
                         overflowed: stream.overflowed,
                     },
                 );
