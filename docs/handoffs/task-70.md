@@ -1,8 +1,8 @@
 # Daemon 后台直接 PTY 第一阶段（任务 70）
 
-- 状态：实现、回归和文档已完成；待提交、推送并创建独立 PR，CI 与主审待完成，本任务不自行合并。
+- 状态：[PR #251](https://github.com/SophiaData/AgentTerm/pull/251) 已创建。功能 head `4de44fce6261bba56a1f6d5072945da0a1aa5b7a` 的 Project quality 已通过，文档回填提交后的精确 head 等待新触发的 PR CI 与主审，本任务不自行合并。
 - 负责人：执行代理负责当前工作树开发与文档；主会话负责规划、审核和合并决策。
-- 分支与基线：`feat/task70-background-pty-20261230`，基线 `origin/main` `716e0641cf55f9afefcffff2cb84ffb10193db56`。
+- 分支与基线：`feat/task70-background-pty-20261230`，基线 `origin/main` `4e05ab7cbfcf5cff54850605b5bcef8e357c2131`。
 - 修改前备份：`backups/task70-background-pty-20261230/`，不提交。
 - 修改范围：`crates/agentterm-core/src/protocol.rs`、`crates/agenttermd/src/background_pty.rs`、`crates/agenttermd/src/rpc/background_pty.rs`、`crates/agenttermd/src/rpc/{mod,dispatch,tests}.rs`、`crates/agenttermd/src/{daemon,lib}.rs`、`crates/agenttermd/tests/daemon_process_e2e.rs`、`vendor/portable-pty/src/{lib.rs,win/psuedocon.rs}`、`Cargo.lock`、`crates/agenttermd/Cargo.toml`，以及 README、PRD、架构、控制面 RFC、决策索引、测试、更新日志、任务台账、12 月任务日志和本交接。
 - 共享资源：不操作任务 62、任务 69、其他工作树、全局配置、真实账号、Cookie、Token、生产数据或 macOS；不读取或落盘真实凭据。
@@ -36,8 +36,8 @@
 - 控制面第一阶段定位见[控制面演进 RFC](../decisions/agentterm-control-plane-evolution-rfc.md)；具体模块、传输和状态边界见[架构](../architecture.md) 的“Daemon 后台直接 PTY 第一阶段”。
 - 测试证据与 CI 结果见[测试记录](../testing.md)，用户可见摘要见 [README](../../README.md) 与[更新日志](../../CHANGELOG.md)。
 
-## 待验证
+## 验证与主审
 
-- 独立 PR 与其精确 head 的 GitHub Actions 待提交后运行；通过前不把本轮写成已验收或已合入。
+- PR #251 的实现 head `4de44fce6261bba56a1f6d5072945da0a1aa5b7a` 的 [Project quality `52803470430`](https://github.com/SophiaData/AgentTerm/actions/runs/52803470430) 已通过：`changes`、`frontend` 与 `rust-windows` 成功，`rust-windows` 用时 10 分 53 秒，包含完整 Rust workspace 检查、真实 CLI 验收、HTTPS pairing/审批/远程工作流及前端构建。`quality (macos-latest)` 按暂停策略跳过。文档回填提交后的精确 head 结果等待新的 PR CI。
 - 主审需重点核对跨平台 Job/进程组停止证明、输入超时后的封锁语义、快照/附着的嵌套返回结构和能力开关默认关闭兼容性。
 - 当前未在本地运行任何测试、构建、lint、格式、检查、安装或打包，也未合并、发布或操作生产环境。

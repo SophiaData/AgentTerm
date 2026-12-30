@@ -8,7 +8,7 @@
 - 每个会话保留最近 128 KiB 输出并使用单调字节偏移和 base64 JSON 传输，支持从精确偏移续读、在回放缺口时要求完整 reset，以及超过当前偏移时拒绝。最多 16 个内存会话，不写入控制面持久状态。
 - 输入按会话只允许一个在途请求，单请求最多 16 KiB，按 4 KiB 分块，限制 1 MiB 积压并设 5 秒总时限；超时、部分写入或未确认结果后持续封锁该会话输入，避免重复提交。
 - 显式停止会确认 Windows Job 或 Unix 进程组中整棵受管进程树退出；无法确认时返回 `STOP_UNCONFIRMED`，保留 `stopFailed` 会话并禁止重复停止、输入和缩放。daemon 重启不会把旧持久化 `Running` 元数据恢复成存活 PTY。
-- 回归覆盖回放裁剪与缺口、输入分块/上限/超时封锁/单在途、失败停止保留、能力 opt-in、管理员/移动权限边界、真实 PTY 输入缩放与回放、根及后代停止确认，以及重启后不会复活旧会话。PR 与 GitHub Actions 结果待推送后回填；本机未运行测试、构建、lint、格式、检查、安装或打包，macOS 保持暂停。
+- 回归覆盖回放裁剪与缺口、输入分块/上限/超时封锁/单在途、失败停止保留、能力 opt-in、管理员/移动权限边界、真实 PTY 输入缩放与回放、根及后代停止确认，以及重启后不会复活旧会话。[PR #251](https://github.com/SophiaData/AgentTerm/pull/251) 的实现 head `4de44fce6261bba56a1f6d5072945da0a1aa5b7a` 的 [Project quality `52803470430`](https://github.com/SophiaData/AgentTerm/actions/runs/52803470430) 已通过，`changes`、`frontend`、`rust-windows` 成功，`rust-windows` 用时 10 分 53 秒，`quality (macos-latest)` 按暂停策略跳过。本机未运行测试、构建、lint、格式、检查、安装或打包，文档回填提交后的精确 head 等待新的 PR CI。
 
 ## 未发布：本地版本化 Playbook 与定时任务来源绑定（任务 67，待主审）
 
