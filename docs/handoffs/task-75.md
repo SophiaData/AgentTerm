@@ -1,6 +1,6 @@
 # 默认后台 PTY 与安全退出（任务 75）
 
-- 状态：实现与文档待提交；独立 PR、最终精确 head 的 Project quality 与仅 Windows `Build packages` 结果待回填。本任务不自行合并。
+- 状态：独立 [PR #258](https://github.com/SophiaData/AgentTerm/pull/258) 已创建；最终精确 head 的 Project quality 与仅 Windows `Build packages` 结果待回填。本任务不自行合并。
 - 负责人：执行代理负责当前工作树开发与文档；主会话负责规划、审核和合并决策。
 - 分支与基线：`feat/task75-default-background-exit-20261231`，基于 `origin/main` `779fe76b3d98ba7d7e8109a99b5cf0b10c464865`。
 - 修改前备份：`backups/task75-default-background-exit-20261231/`，不提交。
