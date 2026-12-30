@@ -292,7 +292,7 @@ impl TaskLedgerState {
         plan: RelayPlan,
         store: DocumentStore,
         reply: Option<String>,
-    ) -> Result<(), String> {
+    ) -> Result<WorkbenchView, String> {
         let task_id = ticket.task_id.clone();
         let generation = ticket.generation;
         let (ledger, token, control) = self.activate_dispatch_holding_runtime(
@@ -309,6 +309,15 @@ impl TaskLedgerState {
                 ensure_dispatch_document(active, document, &task_id, generation)
             },
         )?;
+        // The background thread may advance the ledger immediately after spawn.
+        // Capture the accepted dispatch view before that race can make it stale.
+        let view = match self.workbench() {
+            Ok(view) => view,
+            Err(error) => {
+                self.runtime.clear_active(token, &task_id, generation);
+                return Err(error);
+            }
+        };
         let lease = DispatchLease {
             runtime: self.runtime.clone(),
             token,
@@ -331,7 +340,7 @@ impl TaskLedgerState {
                 self.runtime.clear_active(token, &task_id, generation);
                 "无法启动受控团队派发线程，任务继续占用".to_string()
             })?;
-        Ok(())
+        Ok(view)
     }
 
     pub(crate) fn request_controlled_stop(

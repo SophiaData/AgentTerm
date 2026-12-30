@@ -233,7 +233,10 @@ fn codex_reviewer_requires_a_complete_bound_turn() {
             Ok(invalid.into_bytes())
         })
         .unwrap();
-        assert_eq!(outcome.issue, Some(RelayError::UnverifiedReport));
+        assert!(matches!(
+            outcome.issue,
+            Some(RelayError::UnverifiedCodexEnvelope(_))
+        ));
         assert!(outcome.reviewer.is_none());
         assert_eq!(
             outcome.snapshot.active.unwrap().phase,
