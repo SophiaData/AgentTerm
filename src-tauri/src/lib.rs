@@ -28,6 +28,8 @@ mod tray;
 mod updates;
 mod worktree;
 
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, SyncSender};
 use std::sync::{Arc, Condvar, Mutex};
 use tauri::{Emitter, Manager, WindowEvent};
 
@@ -44,6 +46,60 @@ impl SchedulerTickerStop {
             *stopped = true;
             cvar.notify_all();
         }
+    }
+}
+
+struct WorkbenchChangeWorker {
+    stop: Arc<AtomicBool>,
+    wake: SyncSender<()>,
+    thread: Mutex<Option<std::thread::JoinHandle<()>>>,
+}
+
+impl WorkbenchChangeWorker {
+    fn start(
+        receiver: Receiver<()>,
+        wake: SyncSender<()>,
+        app_handle: tauri::AppHandle,
+    ) -> std::io::Result<Self> {
+        let stop = Arc::new(AtomicBool::new(false));
+        let worker_stop = Arc::clone(&stop);
+        let thread = std::thread::Builder::new()
+            .name("agentterm-workbench-events".into())
+            .spawn(move || {
+                while !worker_stop.load(Ordering::SeqCst) {
+                    match receiver.recv() {
+                        Ok(()) => {
+                            if worker_stop.load(Ordering::SeqCst) {
+                                break;
+                            }
+                            if app_handle.emit("workbench:changed", ()).is_err() {
+                                eprintln!("AgentTerm workbench change notification failed");
+                            }
+                        }
+                        Err(_) => break,
+                    }
+                }
+            })?;
+        Ok(Self {
+            stop,
+            wake,
+            thread: Mutex::new(Some(thread)),
+        })
+    }
+
+    fn shutdown(&self) {
+        self.stop.store(true, Ordering::SeqCst);
+        let _ = self.wake.try_send(());
+        let thread = self.thread.lock().ok().and_then(|mut slot| slot.take());
+        if let Some(thread) = thread {
+            let _ = thread.join();
+        }
+    }
+}
+
+impl Drop for WorkbenchChangeWorker {
+    fn drop(&mut self) {
+        self.shutdown();
     }
 }
 
@@ -243,6 +299,17 @@ pub fn run() {
                     .ok_or_else(|| std::io::Error::other("主任务账本目录无效"))?
             };
             let tasks = app.state::<task_commands::TaskLedgerState>();
+            let (workbench_changes, workbench_wake) = tasks
+                .take_workbench_change_receiver()
+                .map_err(std::io::Error::other)?;
+            app.manage(
+                WorkbenchChangeWorker::start(
+                    workbench_changes,
+                    workbench_wake,
+                    app.handle().clone(),
+                )
+                .map_err(std::io::Error::other)?,
+            );
             tasks
                 .configure(ledger_directory.join("agentterm-main-task-ledger.log"))
                 .map_err(std::io::Error::other)?;
@@ -348,6 +415,9 @@ pub fn run() {
                 eprintln!("AgentTerm shutdown: work cleanup failed");
             }
             shutdown_complete = true;
+            if let Some(worker) = app.try_state::<WorkbenchChangeWorker>() {
+                worker.shutdown();
+            }
             app.state::<daemon_client::DaemonBoardSubscription>()
                 .shutdown();
             app.state::<schedule_mcp::ScheduleMcp>().cleanup();

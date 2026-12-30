@@ -17,6 +17,14 @@ import { taskCardModel } from "./taskCardModel";
 import { TeamReplyForm } from "./TeamReplyForm";
 import { ModelingDraftForm, type ModelingInput } from "./ModelingDraftForm";
 
+type ConfirmationAction = "cancel" | "release" | "complete";
+
+type TaskConfirmation = {
+  action: ConfirmationAction;
+  ledgerRevision: number;
+  documentRevision: number | null;
+};
+
 export function TaskCardView({
   view,
   busy,
@@ -77,9 +85,9 @@ export function TaskCardView({
     | undefined;
   onStop: () => void;
 }) {
-  const [confirmation, setConfirmation] = useState<
-    "cancel" | "release" | "complete" | null
-  >(null);
+  const [confirmation, setConfirmation] = useState<TaskConfirmation | null>(
+    null,
+  );
   const [readonlyScope, setReadonlyScope] = useState("");
   const [readonlySql, setReadonlySql] = useState("");
   const [authorization, setAuthorization] = useState({
@@ -103,9 +111,26 @@ export function TaskCardView({
     statusName: "",
   });
   const confirmationRef = useRef<HTMLElement>(null);
+  const documentRevision = view.document?.revision ?? null;
+  const visibleConfirmation =
+    confirmation &&
+    confirmation.ledgerRevision === view.ledger.revision &&
+    confirmation.documentRevision === documentRevision
+      ? confirmation.action
+      : null;
   useEffect(() => {
-    if (confirmation) confirmationRef.current?.focus();
-  }, [confirmation]);
+    if (confirmation && !visibleConfirmation) setConfirmation(null);
+  }, [confirmation, visibleConfirmation]);
+  useEffect(() => {
+    if (visibleConfirmation) confirmationRef.current?.focus();
+  }, [visibleConfirmation]);
+  const beginConfirmation = (action: ConfirmationAction) => {
+    setConfirmation({
+      action,
+      ledgerRevision: view.ledger.revision,
+      documentRevision,
+    });
+  };
   const identity = view.ledger.active
     ? `${view.ledger.active.taskId}:${view.ledger.generation}`
     : "idle";
@@ -242,7 +267,7 @@ export function TaskCardView({
                 <button
                   className="ghost-button"
                   disabled={busy}
-                  onClick={() => setConfirmation("release")}
+                  onClick={() => beginConfirmation("release")}
                 >
                   结束本次安排
                 </button>
@@ -291,7 +316,7 @@ export function TaskCardView({
                   <button
                     className="danger-button"
                     disabled={busy}
-                    onClick={() => setConfirmation("complete")}
+                    onClick={() => beginConfirmation("complete")}
                   >
                     人工核实并结束任务
                   </button>
@@ -332,7 +357,7 @@ export function TaskCardView({
                 type="button"
                 className="primary-button"
                 disabled={busy}
-                onClick={() => setConfirmation("complete")}
+                onClick={() => beginConfirmation("complete")}
               >
                 {manualEndRequired
                   ? "人工结束并释放任务"
@@ -384,7 +409,7 @@ export function TaskCardView({
                 type="button"
                 className="danger-button"
                 disabled={busy}
-                onClick={() => setConfirmation("complete")}
+                onClick={() => beginConfirmation("complete")}
               >
                 人工结束并释放任务
               </button>
@@ -1015,7 +1040,7 @@ export function TaskCardView({
           <button
             className="ghost-button"
             disabled={busy}
-            onClick={() => setConfirmation("cancel")}
+            onClick={() => beginConfirmation("cancel")}
           >
             取消这项任务
           </button>
@@ -1030,7 +1055,7 @@ export function TaskCardView({
           <span>停止请求会先写入任务记录；确认前任务仍保持占用。</span>
         </div>
       )}
-      {confirmation && (
+      {visibleConfirmation && (
         <section
           ref={confirmationRef}
           tabIndex={-1}
@@ -1039,16 +1064,16 @@ export function TaskCardView({
           aria-label="确认结束任务"
         >
           <h3>
-            {confirmation === "cancel"
+            {visibleConfirmation === "cancel"
               ? "取消这项尚未执行的任务？"
-              : confirmation === "release"
+              : visibleConfirmation === "release"
                 ? "核实后结束本次安排？"
                 : manualEndRequired
                   ? "人工结束并释放这项任务？"
                   : "确认任务已完成并释放占用？"}
           </h3>
           <p>
-            {confirmation === "complete"
+            {visibleConfirmation === "complete"
               ? manualEndRequired
                 ? "请先核对步骤回报与进程状态。人工结束只释放任务占用，不代表步骤通过或任务验收成功；释放后计划和文件记录保留，可以安排下一项任务。"
                 : "请先人工核对交付结果和进程状态。释放后计划和文件记录保留，可以安排下一项任务。"
@@ -1066,16 +1091,16 @@ export function TaskCardView({
               className="danger-button"
               disabled={busy}
               onClick={() => {
-                const action = confirmation;
+                const action = visibleConfirmation;
                 setConfirmation(null);
                 if (action === "cancel") onCancel();
                 else if (action === "release") onRecover(true);
-                else onReleaseCompleted?.();
+                else if (action === "complete") onReleaseCompleted?.();
               }}
             >
-              {confirmation === "cancel"
+              {visibleConfirmation === "cancel"
                 ? "确认取消任务"
-                : confirmation === "release"
+                : visibleConfirmation === "release"
                   ? "核实并结束安排"
                   : manualEndRequired
                     ? "确认人工结束并释放"
