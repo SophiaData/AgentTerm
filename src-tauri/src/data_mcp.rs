@@ -427,10 +427,7 @@ fn parse_query_evidence_with_mode(
         if evidence.status == "SUCCESS" {
             if evidence.total_rows.is_none()
                 || evidence.total_chars.is_none()
-                || !evidence
-                    .result_sha256
-                    .as_deref()
-                    .is_some_and(valid_sha256)
+                || !evidence.result_sha256.as_deref().is_some_and(valid_sha256)
                 || evidence.error.is_some()
             {
                 return Err("SUCCESS 查询证据必须包含完整行数、字符数和结果哈希".into());
@@ -445,9 +442,7 @@ fn parse_query_evidence_with_mode(
             evidence.total_chars = None;
             evidence.result_sha256 = None;
         }
-    } else if evidence.status != "RUNNING"
-        && evidence.status != "ERROR"
-        && evidence.error.is_none()
+    } else if evidence.status != "RUNNING" && evidence.status != "ERROR" && evidence.error.is_none()
     {
         return Err("未成功查询证据必须保留错误原因".into());
     }
@@ -475,6 +470,13 @@ pub fn can_refresh_evidence(relative_path: &str, content: &str) -> bool {
 }
 
 fn decode_refreshable_evidence(
+    relative_path: &str,
+    content: &str,
+) -> Result<QueryEvidence, String> {
+    parse_refreshable_query_evidence(relative_path, content)
+}
+
+pub(crate) fn parse_refreshable_query_evidence(
     relative_path: &str,
     content: &str,
 ) -> Result<QueryEvidence, String> {
@@ -609,6 +611,23 @@ mod tests {
         assert!(sanitized.total_rows.is_none());
         assert!(sanitized.total_chars.is_none());
         assert!(sanitized.result_sha256.is_none());
+
+        let mut legacy_error_without_reason = legacy_error;
+        legacy_error_without_reason.error = None;
+        let missing_reason_content = super::evidence_json(&legacy_error_without_reason).unwrap();
+        let missing_reason_path = format!(
+            "{}{}.json",
+            super::EVIDENCE_PREFIX,
+            super::hash(missing_reason_content.as_bytes())
+        );
+        let refreshable =
+            super::decode_refreshable_evidence(&missing_reason_path, &missing_reason_content)
+                .unwrap();
+        assert_eq!(refreshable.status, "ERROR");
+        assert!(refreshable.error.is_none());
+        assert!(
+            super::parse_query_evidence(&missing_reason_path, &missing_reason_content).is_err()
+        );
     }
 
     #[test]

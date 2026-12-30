@@ -213,7 +213,11 @@ fn diagnostic_report_checks_owner_revisions_busy_state_and_supports_readonly_rev
     let store = state.document_store(&task_id, 1).unwrap();
     let initial = store.snapshot().unwrap();
     let running = store
-        .record_query_evidence(initial.revision, &diagnostic_evidence("RUNNING", None), None)
+        .record_query_evidence(
+            initial.revision,
+            &diagnostic_evidence("RUNNING", None),
+            None,
+        )
         .unwrap();
     let running_id = running.readonly_query_evidence[0].artifact_id.clone();
     let completed = store
@@ -239,13 +243,7 @@ fn diagnostic_report_checks_owner_revisions_busy_state_and_supports_readonly_rev
     });
     assert!(
         state
-            .generate_diagnostic_report(
-                &task_id,
-                1,
-                1,
-                completed.revision,
-                &request,
-            )
+            .generate_diagnostic_report(&task_id, 1, 1, completed.revision, &request,)
             .unwrap_err()
             .contains("受控执行")
     );
@@ -254,24 +252,12 @@ fn diagnostic_report_checks_owner_revisions_busy_state_and_supports_readonly_rev
 
     assert!(
         state
-            .generate_diagnostic_report(
-                &task_id,
-                1,
-                0,
-                completed.revision,
-                &request,
-            )
+            .generate_diagnostic_report(&task_id, 1, 0, completed.revision, &request,)
             .is_err()
     );
     assert!(
         state
-            .generate_diagnostic_report(
-                &task_id,
-                1,
-                1,
-                completed.revision - 1,
-                &request,
-            )
+            .generate_diagnostic_report(&task_id, 1, 1, completed.revision - 1, &request,)
             .is_err()
     );
 
@@ -282,40 +268,28 @@ fn diagnostic_report_checks_owner_revisions_busy_state_and_supports_readonly_rev
     assert!(second.configure(ledger_path).is_ok());
     assert!(
         second
-            .generate_diagnostic_report(
-                &task_id,
-                1,
-                1,
-                completed.revision,
-                &request,
-            )
+            .generate_diagnostic_report(&task_id, 1, 1, completed.revision, &request,)
             .is_err()
     );
 
     let generated = state
-        .generate_diagnostic_report(
-            &task_id,
-            1,
-            1,
-            completed.revision,
-            &request,
-        )
+        .generate_diagnostic_report(&task_id, 1, 1, completed.revision, &request)
         .unwrap();
     let document = generated.document.as_ref().unwrap();
     assert_eq!(document.diagnostic_reports.len(), 1);
     assert!(document.diagnostic_reports[0].pending_review);
     let report_id = document.diagnostic_reports[0].artifact_id.clone();
     let repeat = state
-        .generate_diagnostic_report(
-            &task_id,
-            1,
-            1,
-            document.revision,
-            &request,
-        )
+        .generate_diagnostic_report(&task_id, 1, 1, document.revision, &request)
         .unwrap();
-    assert_eq!(repeat.document.as_ref().unwrap().revision, document.revision);
-    assert_eq!(repeat.document.as_ref().unwrap().diagnostic_reports.len(), 1);
+    assert_eq!(
+        repeat.document.as_ref().unwrap().revision,
+        document.revision
+    );
+    assert_eq!(
+        repeat.document.as_ref().unwrap().diagnostic_reports.len(),
+        1
+    );
 
     let report = second
         .read_diagnostic_report(&task_id, 1, document.revision, &report_id)
@@ -326,12 +300,7 @@ fn diagnostic_report_checks_owner_revisions_busy_state_and_supports_readonly_rev
     assert_eq!(report.evidence_groups[0].clues.len(), 2);
     assert!(
         state
-            .read_diagnostic_report(
-                &task_id,
-                1,
-                document.revision - 1,
-                &report_id,
-            )
+            .read_diagnostic_report(&task_id, 1, document.revision - 1, &report_id,)
             .is_err()
     );
 
@@ -372,7 +341,9 @@ fn ordinary_document_change_does_not_drop_query_evidence_job_code() {
         registration.origin == crate::task_document::ReadonlyQueryEvidenceOrigin::Query
     }));
     assert!(after.artifacts.iter().any(|artifact| {
-        artifact.relative_path.starts_with("agentterm-readonly-query-")
+        artifact
+            .relative_path
+            .starts_with("agentterm-readonly-query-")
             && artifact.relative_path.ends_with(".json")
     }));
 
@@ -381,10 +352,8 @@ fn ordinary_document_change_does_not_drop_query_evidence_job_code() {
     let stale_ledger = second
         .store_readonly_query_evidence(&task_id, 1, &evidence, None, true)
         .unwrap_err();
-    let message = super::commands::query_evidence_registration_failure(
-        "job-command-1",
-        &stale_ledger,
-    );
+    let message =
+        super::commands::query_evidence_registration_failure("job-command-1", &stale_ledger);
     assert!(message.contains("job-command-1"), "{message}");
     assert!(message.contains("禁止重放"), "{message}");
     assert!(!message.contains("Bearer"), "{message}");

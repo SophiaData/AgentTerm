@@ -9,12 +9,11 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 
 use super::{
-    Artifact, Assignment, AttemptEvent, AttemptState, AuthorizationRecord, Document,
-    DiagnosticReportRecord, EVIDENCE_CHECKER_VERSION, ExternalReceipt, FILE_LIMIT,
-    MANUAL_VERIFIED_FAILED, MANUAL_VERIFIED_SUCCEEDED, ManualReconciliation, ProcessIdentity,
-    ReadonlyQueryEvidenceOrigin, ReadonlyQueryEvidenceRegistration, SessionLink,
-    TEAM_EVIDENCE_CHECKER_VERSION, TaskPlan, TaskSourceIdentity, hash, invalid, io_error,
-    safe_relative, text,
+    Artifact, Assignment, AttemptEvent, AttemptState, AuthorizationRecord, DiagnosticReportRecord,
+    Document, EVIDENCE_CHECKER_VERSION, ExternalReceipt, FILE_LIMIT, MANUAL_VERIFIED_FAILED,
+    MANUAL_VERIFIED_SUCCEEDED, ManualReconciliation, ProcessIdentity, ReadonlyQueryEvidenceOrigin,
+    ReadonlyQueryEvidenceRegistration, SessionLink, TEAM_EVIDENCE_CHECKER_VERSION, TaskPlan,
+    TaskSourceIdentity, hash, invalid, io_error, safe_relative, text,
 };
 
 fn valid_sha(value: &str) -> bool {
@@ -158,12 +157,13 @@ fn validate_query_registration(
         .iter()
         .find(|artifact| artifact.id == registration.artifact_id)
         .ok_or_else(invalid)?;
-    if artifact.relative_path
-        != format!("agentterm-readonly-query-{}.json", artifact.sha256)
-    {
+    if artifact.relative_path != format!("agentterm-readonly-query-{}.json", artifact.sha256) {
         return Err(invalid());
     }
-    match (registration.origin, registration.parent_artifact_id.as_deref()) {
+    match (
+        registration.origin,
+        registration.parent_artifact_id.as_deref(),
+    ) {
         (ReadonlyQueryEvidenceOrigin::Query, None) => Ok(()),
         (ReadonlyQueryEvidenceOrigin::Refresh, Some(parent_id)) => {
             let parent = prior.get(parent_id).ok_or_else(invalid)?;
@@ -194,11 +194,7 @@ fn validate_diagnostic_report_record(
     {
         return Err(invalid());
     }
-    for item in record
-        .limitations
-        .iter()
-        .chain(record.pending_items.iter())
-    {
+    for item in record.limitations.iter().chain(record.pending_items.iter()) {
         if !text(item, 1024) {
             return Err(invalid());
         }
@@ -217,9 +213,7 @@ fn validate_diagnostic_report_record(
             .iter()
             .find(|artifact| artifact.id == *evidence_id)
             .ok_or_else(invalid)?;
-        if evidence.relative_path
-            != format!("agentterm-readonly-query-{}.json", evidence.sha256)
-        {
+        if evidence.relative_path != format!("agentterm-readonly-query-{}.json", evidence.sha256) {
             return Err(invalid());
         }
     }

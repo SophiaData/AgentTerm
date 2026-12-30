@@ -12,9 +12,13 @@ use crate::document_preview::{
 };
 use crate::journal;
 
-mod validation;
 mod diagnostic;
+mod validation;
 
+pub use diagnostic::{
+    DiagnosticArtifactView, DiagnosticEvidenceClue, DiagnosticEvidenceGroup, DiagnosticReportInput,
+    DiagnosticReportView, DiagnosticSourceIdentityView, derive_diagnostic_evidence_groups,
+};
 pub(crate) use validation::validate_manual_reconciliation_input;
 pub use validation::validate_new_plan;
 pub(crate) use validation::validate_source_identity;
@@ -25,11 +29,6 @@ use validation::{
     validate_process_identity, validate_roots, validate_session_link,
 };
 pub(crate) use validation::{team_next_step, team_review_input_sha256, validate_assignments};
-pub use diagnostic::{
-    DiagnosticArtifactView, DiagnosticEvidenceClue, DiagnosticEvidenceGroup,
-    DiagnosticReportInput, DiagnosticReportView, DiagnosticSourceIdentityView,
-    derive_diagnostic_evidence_groups,
-};
 
 const HEADER: &str = "AGENTTERM_TASK_DOCUMENT\t1\n";
 const JOURNAL_LIMIT: u64 = 8 * 1024 * 1024;

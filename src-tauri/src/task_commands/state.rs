@@ -1095,19 +1095,17 @@ impl TaskLedgerState {
             task_id,
             generation,
             expected_revision,
-            |active| {
-                match store.write_diagnostic_report_without_notification(
-                    expected_document_revision,
-                    task_id,
-                    generation,
-                    &active.project_id,
-                    input,
-                ) {
-                    Ok((_, changed)) => Ok(changed),
-                    Err(message) => {
-                        failure = Some(message);
-                        Err(LedgerError::DocumentGate)
-                    }
+            |active| match store.write_diagnostic_report_without_notification(
+                expected_document_revision,
+                task_id,
+                generation,
+                &active.project_id,
+                input,
+            ) {
+                Ok((_, changed)) => Ok(changed),
+                Err(message) => {
+                    failure = Some(message);
+                    Err(LedgerError::DocumentGate)
                 }
             },
         ) {

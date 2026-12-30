@@ -255,9 +255,7 @@ describe("task workbench", () => {
     fireEvent.click(screen.getByRole("button", { name: "刷新查询结果" }));
     expect(onRefreshReadonlyQuery).toHaveBeenCalledTimes(1);
     expect(onRefreshReadonlyQuery).toHaveBeenCalledWith("artifact-1");
-    expect(
-      screen.getByText(/续查结果仍标记为来源未核实/),
-    ).toBeTruthy();
+    expect(screen.getByText(/续查结果仍标记为来源未核实/)).toBeTruthy();
   });
 
   it("generates a diagnostic report from the normal task card entry", async () => {
@@ -301,9 +299,7 @@ describe("task workbench", () => {
     fireEvent.change(screen.getByLabelText("待核实事项（每行一项）"), {
       target: { value: "补查结算口径" },
     });
-    fireEvent.click(
-      screen.getByRole("button", { name: "生成并登记排障报告" }),
-    );
+    fireEvent.click(screen.getByRole("button", { name: "生成并登记排障报告" }));
     expect(onGenerateDiagnosticReport).toHaveBeenCalledWith({
       evidenceArtifactIds: [evidenceId],
       conclusion: "仅依据当前查询事实判断",

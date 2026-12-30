@@ -551,13 +551,9 @@ pub fn run_readonly_data_query(
     state.current_store(&task_id, generation, expected_revision, true)?;
     let evidence = crate::data_mcp::run(&query);
     if let Some(job_code) = evidence.job_code.as_deref() {
-        if let Err(error) = state.store_readonly_query_evidence(
-            &task_id,
-            generation,
-            &evidence,
-            None,
-            true,
-        ) {
+        if let Err(error) =
+            state.store_readonly_query_evidence(&task_id, generation, &evidence, None, true)
+        {
             return Err(query_evidence_registration_failure(job_code, &error));
         }
     } else {

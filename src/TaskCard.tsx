@@ -236,8 +236,11 @@ export function TaskCardView({
     teamSteps,
   } = model;
   const teamCli = teamCliLabel(sessionLink?.toolId ?? currentSession?.toolId);
-  const reportEvidenceCandidates = (document?.artifacts ?? []).filter((artifact) =>
-    /^agentterm-readonly-query-[0-9a-f]{64}\.json$/.test(artifact.relativePath),
+  const reportEvidenceCandidates = (document?.artifacts ?? []).filter(
+    (artifact) =>
+      /^agentterm-readonly-query-[0-9a-f]{64}\.json$/.test(
+        artifact.relativePath,
+      ),
   );
   const trustedQueryEvidenceIds = new Set(
     (document?.readonlyQueryEvidence ?? []).map(
@@ -1039,7 +1042,8 @@ export function TaskCardView({
                                 event.target.checked
                                   ? [...current, artifact.id]
                                   : current.filter(
-                                      (artifactId) => artifactId !== artifact.id,
+                                      (artifactId) =>
+                                        artifactId !== artifact.id,
                                     ),
                               )
                             }
