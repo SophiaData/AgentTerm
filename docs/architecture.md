@@ -370,3 +370,11 @@ Windows 手动 PTY 启动通过仓库内最小修补的 `portable-pty` 路径创
 - `tools.rs` 在 Windows 上跳过无扩展名 POSIX shell 包装（例如 npm `codex`）及 `.ps1`，优先解析 `.exe`/`.com`，其次 `.cmd`/`.bat`；对 `.cmd`/`.bat` 的版本检测通过 `cmd.exe /D /C` 并加 `CREATE_NO_WINDOW` 执行。
 - `sessions.rs` 抽取 `build_pty_command` 与 `strip_windows_verbatim`：通过 PTY 启动 `.cmd`/`.bat` 包装时经 `cmd.exe /D /C` 调度；去除 `\\?\` 前缀并注入 `PYTHONUTF8=1`、`PYTHONIOENCODING=utf-8` 及 `LANG`/`LC_ALL=C.UTF-8`；Windows 宿主控制台设为 UTF-8（CP 65001），并在根进程恢复前挂载 Kill-on-Close Job（仓库内 `vendor/portable-pty` 最小补丁）清理派生子进程树；`trim_buffer_front` 回放裁剪时按行与 ANSI CSI/OSC 边界跳过残缺转义序列。
 - `TerminalView.tsx` 补全 Windows CJK 等宽字体栈（`Cascadia Mono`/`Consolas`/`Microsoft YaHei`/`Noto Sans SC`）与 `windowsPty` ConPTY 属性；`offsetStitch.ts` 在 UTF-8 字节偏移拼接跨越中间字节时跳过残余 continuation bytes，防止出现 `\uFFFD`。真实桌面启动 Codex 与物理键盘交互待打新包后实测验证。
+
+### 手动会话草稿交接（2026-12-30）
+
+- 该能力只在桌面前端编排现有手动会话，不新增后端 RPC、文件写入、CLI 启动、权限提升或 Worktree 写者租约变化。来源与目标使用规范化后的 `projectPath` 判定同一项目或工作树；Windows 路径按大小写不敏感处理，POSIX 路径保持大小写敏感。
+- 来源与目标都必须正在运行、状态非未知且 `connectionPhase === "ready"`，双方不能正在关闭且不能是同一会话。目标还必须满足 `isAcpTool`，以便只使用 ACP 会话现有的受控草稿状态；当前支持 ACP 对话输入区、以及 ACP 原始协议视图的可编辑输入区。
+- `ManualHandoffDialog` 要求用户显式选择目标并填写说明，按 UTF-8 计算最终预览不超过 32 KiB。确认时再次校验会话集合、工作区、运行/就绪/关闭状态和当前空间；随后切换焦点并生成带 `validate` 与 `complete` 的一次性请求，目标组件只在可见、聚焦、运行且 ACP 就绪时追加文字，调用 `complete(true)`。
+- `appendDraftText` 保留目标已有内容，只用空行分隔后追加；输入区不调用 `onSendPrompt`、`acp_send_prompt` 或 `worktree_handoff`。目标退出、状态变化、关闭确认、离开会话空间、目标未取得焦点或校验失败时调用 `complete(false)`，不写入草稿并显示提示；已完成或已失败的请求不会重复回执。
+- 预览只包含来源/目标名称、工具名、用户填写的说明和人工核对提示，不读取本地绝对路径、终端输出、凭据或原生上下文，也不声明来源任务完成、CLI 原生上下文续接或权限继承。界面明确提示由用户切至目标后人工核对发送。

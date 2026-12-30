@@ -54,6 +54,13 @@ import WorkspaceSidebar from "./WorkspaceSidebar";
 import SessionTabStrip from "./SessionTabStrip";
 import CloseSessionDialog from "./CloseSessionDialog";
 import { useDaemonCompatibilityIssues } from "./shared/useDaemonCompatibilityIssues";
+import ManualHandoffDialog from "./handoff/ManualHandoffDialog";
+import {
+  manualHandoffSourceError,
+  manualHandoffTargetError,
+  manualHandoffTextError,
+  type ManualHandoffDraftRequest,
+} from "./handoff/manualHandoff";
 
 import { emptyPlan } from "./workbenchState";
 
@@ -88,6 +95,10 @@ function DesktopApp() {
   const [fileReference, setFileReference] = useState<
     FileReferenceRequest | undefined
   >();
+  const [handoffSourceId, setHandoffSourceId] = useState<string | null>(null);
+  const [handoffDraft, setHandoffDraft] = useState<
+    ManualHandoffDraftRequest | undefined
+  >();
   const [historyExpanded, setHistoryExpanded] = useState(false);
   const activity = useSessionActivity(launcher.sessions);
   const {
@@ -120,6 +131,11 @@ function DesktopApp() {
     tools.tools.find((t) => t.id === toolId && t.state.kind === "installed") ??
     tools.tools.find((t) => t.state.kind === "installed");
   const currentSession = launcher.session;
+  const handoffSource = handoffSourceId
+    ? (launcher.sessions.find(
+        (session) => session.info.id === handoffSourceId,
+      ) ?? null)
+    : null;
   const fileProject = currentSession
     ? projects.projects.find((p) => p.path === currentSession.info.projectPath)
     : selectedProject;
@@ -196,6 +212,15 @@ function DesktopApp() {
   const historyReloaded = useRef(false);
   const closeTriggerFocus = useRef<HTMLElement | null>(null);
   const projectDetailsRef = useRef<HTMLDetailsElement | null>(null);
+  const handoffSequence = useRef(0);
+  const sessionsRef = useRef(launcher.sessions);
+  const closingIdRef = useRef(launcher.closingId);
+  const activeSpaceRef = useRef(activeSpace);
+  const closeConfirmationRef = useRef(closeConfirmation);
+  sessionsRef.current = launcher.sessions;
+  closingIdRef.current = launcher.closingId;
+  activeSpaceRef.current = activeSpace;
+  closeConfirmationRef.current = closeConfirmation;
   const reloadHistory = history.reload;
 
   useEffect(() => {
@@ -217,6 +242,45 @@ function DesktopApp() {
     currentSession,
     launcher.closingId,
     closeConfirmation,
+  ]);
+
+  useEffect(() => {
+    if (!handoffSourceId) return;
+    if (
+      activeSpace !== "threads" ||
+      !handoffSource ||
+      manualHandoffSourceError(handoffSource, {
+        closingSource: launcher.closingId === handoffSource.info.id,
+      })
+    ) {
+      setHandoffSourceId(null);
+    }
+  }, [activeSpace, handoffSource, handoffSourceId, launcher.closingId]);
+
+  useEffect(() => {
+    if (!handoffDraft) return;
+    const source = launcher.sessions.find(
+      (session) => session.info.id === handoffDraft.sourceSessionId,
+    );
+    const target = launcher.sessions.find(
+      (session) => session.info.id === handoffDraft.targetSessionId,
+    );
+    const invalid =
+      activeSpace !== "threads" ||
+      closeConfirmation !== null ||
+      !source ||
+      !target ||
+      manualHandoffTargetError(source, target, {
+        closingSource: launcher.closingId === source.info.id,
+        closingTarget: launcher.closingId === target.info.id,
+      }) !== null;
+    if (invalid) handoffDraft.complete(false);
+  }, [
+    activeSpace,
+    closeConfirmation,
+    handoffDraft,
+    launcher.closingId,
+    launcher.sessions,
   ]);
 
   const openWorktreeReview = useCallback(
@@ -433,6 +497,93 @@ function DesktopApp() {
     ]).then(() => {
       setTaskNotice("已重新检查 Runtime 与会话状态。");
     });
+  }
+
+  function openManualHandoff(sessionId: string) {
+    if (handoffDraft || closeConfirmation) return;
+    const source = launcher.sessions.find(
+      (session) => session.info.id === sessionId,
+    );
+    if (!source) return;
+    const error = manualHandoffSourceError(source, {
+      closingSource: launcher.closingId === source.info.id,
+    });
+    if (error) {
+      setTaskNotice(error);
+      return;
+    }
+    setHandoffSourceId(source.info.id);
+  }
+
+  function confirmManualHandoff(targetSessionId: string, text: string) {
+    const source = launcher.sessions.find(
+      (session) => session.info.id === handoffSourceId,
+    );
+    const target = launcher.sessions.find(
+      (session) => session.info.id === targetSessionId,
+    );
+    if (!source || !target) {
+      setTaskNotice("来源或目标会话已不存在，未放入草稿");
+      return;
+    }
+    const targetError = manualHandoffTargetError(source, target, {
+      closingSource: launcher.closingId === source.info.id,
+      closingTarget: launcher.closingId === target.info.id,
+    });
+    if (targetError) {
+      setTaskNotice(targetError);
+      return;
+    }
+    const textError = manualHandoffTextError(text);
+    if (textError) {
+      setTaskNotice(textError);
+      return;
+    }
+    let settled = false;
+    const request: ManualHandoffDraftRequest = {
+      id: `manual-handoff-${++handoffSequence.current}`,
+      sourceSessionId: source.info.id,
+      sourceProjectPath: source.info.projectPath,
+      targetSessionId: target.info.id,
+      targetProjectPath: target.info.projectPath,
+      text,
+      validate: () => {
+        if (
+          activeSpaceRef.current !== "threads" ||
+          closeConfirmationRef.current !== null
+        ) {
+          return false;
+        }
+        const currentSource = sessionsRef.current.find(
+          (session) => session.info.id === request.sourceSessionId,
+        );
+        const currentTarget = sessionsRef.current.find(
+          (session) => session.info.id === request.targetSessionId,
+        );
+        if (!currentSource || !currentTarget) return false;
+        return (
+          manualHandoffTargetError(currentSource, currentTarget, {
+            closingSource: closingIdRef.current === currentSource.info.id,
+            closingTarget: closingIdRef.current === currentTarget.info.id,
+          }) === null
+        );
+      },
+      complete: (inserted) => {
+        if (settled) return;
+        settled = true;
+        setHandoffDraft((pending) =>
+          pending === request ? undefined : pending,
+        );
+        setTaskNotice(
+          inserted
+            ? `已把交接说明放入“${target.label}”草稿，请核对后手动发送。`
+            : "交接说明未放入目标草稿：目标会话状态、切换或就绪状态已变化。",
+        );
+      },
+    };
+    setHandoffSourceId(null);
+    launcher.select(target.info.id);
+    setHandoffDraft(request);
   }
 
   const commandHandlers = useRef({
@@ -723,6 +874,16 @@ function DesktopApp() {
               }}
             />
           ) : null}
+          {handoffSource && !closeConfirmation ? (
+            <ManualHandoffDialog
+              key={handoffSource.info.id}
+              source={handoffSource}
+              sessions={launcher.sessions}
+              closingId={launcher.closingId}
+              onCancel={() => setHandoffSourceId(null)}
+              onConfirm={confirmManualHandoff}
+            />
+          ) : null}
           <SessionWorkspace
             sessions={launcher.sessions}
             activities={sessionActivities}
@@ -747,6 +908,8 @@ function DesktopApp() {
             onOutputActivity={activity.reportOutput}
             onUserInput={activity.reportInput}
             fileReference={closeConfirmation ? undefined : fileReference}
+            onOpenHandoff={closeConfirmation ? undefined : openManualHandoff}
+            handoffDraft={closeConfirmation ? undefined : handoffDraft}
             filesOpen={filesOpen && !!fileProject}
             filesDisabled={!fileProject}
             onToggleFiles={toggleProjectFiles}

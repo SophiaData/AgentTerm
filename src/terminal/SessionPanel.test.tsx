@@ -127,4 +127,47 @@ describe("SessionPanel compact session bar", () => {
     expect(files.disabled).toBe(true);
     expect(diff.disabled).toBe(true);
   });
+
+  it("offers a manual handoff action for ready sources and respects disabling", () => {
+    const onOpenHandoff = vi.fn();
+    const view = render(
+      <SessionPanel
+        {...makeProps({
+          session: {
+            id: "source",
+            toolId: "codex",
+            toolName: "Codex",
+            projectPath: "E:\\AgentTerm",
+          },
+          viewMode: "terminal",
+          onOpenHandoff,
+        })}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "交接任务" }));
+    expect(onOpenHandoff).toHaveBeenCalledOnce();
+
+    view.rerender(
+      <SessionPanel
+        {...makeProps({
+          session: {
+            id: "source",
+            toolId: "codex",
+            toolName: "Codex",
+            projectPath: "E:\\AgentTerm",
+          },
+          viewMode: "terminal",
+          onOpenHandoff,
+          handoffDisabled: true,
+        })}
+      />,
+    );
+    expect(
+      (
+        screen.getByRole("button", {
+          name: "交接任务",
+        }) as HTMLButtonElement
+      ).disabled,
+    ).toBe(true);
+  });
 });
