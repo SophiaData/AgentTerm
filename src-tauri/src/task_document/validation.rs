@@ -52,6 +52,45 @@ fn valid_evidence_gate(evidence: &EvidenceGate) -> bool {
         .all(|value| valid_sha(value))
 }
 
+fn manual_completion_checker_allowed(evidence: &EvidenceGate, document: &Document) -> bool {
+    if evidence.checker_version == EVIDENCE_CHECKER_VERSION {
+        true
+    } else if evidence.checker_version == TEAM_EVIDENCE_CHECKER_VERSION {
+        is_team_document(document)
+    } else {
+        false
+    }
+}
+
+fn evidence_matches_plan_and_artifact_prefix(
+    evidence: &EvidenceGate,
+    document: &Document,
+    prefix_len: u64,
+) -> bool {
+    let Ok(prefix_len) = usize::try_from(prefix_len) else {
+        return false;
+    };
+    let Some(artifacts) = document.artifacts.get(..prefix_len) else {
+        return false;
+    };
+    let Ok(plan) = serde_json::to_vec(&document.plan) else {
+        return false;
+    };
+    // Match evidence_gate and evidence_valid_document: each artifact is
+    // serialized to bytes before the vector itself is hashed.
+    let Ok(artifacts) = artifacts
+        .iter()
+        .map(|artifact| serde_json::to_vec(artifact))
+        .collect::<Result<Vec<_>, _>>()
+    else {
+        return false;
+    };
+    let Ok(artifacts) = serde_json::to_vec(&artifacts) else {
+        return false;
+    };
+    evidence.plan_sha256 == hash(&plan) && evidence.artifact_sha256 == hash(&artifacts)
+}
+
 #[derive(Serialize)]
 struct TeamReviewInput<'a> {
     plan: &'a TaskPlan,
@@ -736,6 +775,11 @@ pub(super) fn validate_document(document: &Document) -> Result<(), String> {
         || document.readonly_query_evidence.len() > 32
         || document.diagnostic_reports.len() > 32
         || document.manual_decisions.len() > 32
+        || (document.manual_decisions.len() == 32
+            && !document
+                .manual_decisions
+                .last()
+                .is_some_and(|decision| decision.kind == ManualDecisionKind::ManualEnd))
     {
         return Err(invalid());
     }
@@ -884,14 +928,20 @@ fn validate_manual_release_decision(
     }
     match decision.kind {
         ManualDecisionKind::ManualCompletion => {
-            if !decision
-                .evidence
-                .as_ref()
-                .is_some_and(valid_evidence_gate)
-                || !decision
-                    .artifact_binding
-                    .as_ref()
-                    .is_some_and(|binding| binding.prefix_matches_document(document))
+            let Some(evidence) = decision.evidence.as_ref() else {
+                return Err(invalid());
+            };
+            let Some(binding) = decision.artifact_binding.as_ref() else {
+                return Err(invalid());
+            };
+            if !valid_evidence_gate(evidence)
+                || !manual_completion_checker_allowed(evidence, document)
+                || !binding.prefix_matches_document(document)
+                || !evidence_matches_plan_and_artifact_prefix(
+                    evidence,
+                    document,
+                    binding.prefix_len,
+                )
             {
                 return Err(invalid());
             }
