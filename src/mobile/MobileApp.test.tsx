@@ -213,7 +213,7 @@ describe("MobileApp browser integration", () => {
   it("makes HTTP 401 pairing unavailable, hides old options and stops automatic requests", async () => {
     const setIntervalMock = vi
       .spyOn(window, "setInterval")
-      .mockImplementation(() => 1);
+      .mockImplementation(() => 1 as unknown as NodeJS.Timeout);
     let statusCalls = 0;
     let listCalls = 0;
     const { calls } = installRpcFetch((call) => {
@@ -288,7 +288,7 @@ describe("MobileApp browser integration", () => {
   it("marks a disconnected response uncertain and retry only refreshes without resending", async () => {
     const setIntervalMock = vi
       .spyOn(window, "setInterval")
-      .mockImplementation(() => 1);
+      .mockImplementation(() => 1 as unknown as NodeJS.Timeout);
     let listCalls = 0;
     const { calls } = installRpcFetch((call) => {
       if (call.body.method === "mobile/status") {
