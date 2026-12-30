@@ -1,6 +1,6 @@
 # Teambition 来源看板任务进入工作台排障计划（任务 56）
 
-- 状态：独立 [PR #239](https://github.com/SophiaData/AgentTerm/pull/239) 已创建；审查修复已补齐，当前 head 的 GitHub Actions 待验证。
+- 状态：主审通过；独立 [PR #239](https://github.com/SophiaData/AgentTerm/pull/239) 已合入 `main`（`1ca84a782436ebeb767443f647b923d428f87258`）。
 - 负责人：DeepSeek Flash 为执行者；主代理负责规划、只读审查、GitHub Actions 跟踪与后续合并。
 - 分支与基线：`feat/task56-teambition-plan-20261230`，基线 `origin/main` `067a1fbbaf0d37361caaece8e5807ad2a4b3b937`。
 - 修改范围：核心只读来源校验与账本 CAS、任务文档来源身份与不可变历史、任务命令预留与普通入口隔离、看板交接拒绝重复建项、工作台与看板前端入口/表单/来源展示、Rust/前端回归，以及 README、CHANGELOG、架构、任务台账、测试记录和任务日志。
@@ -25,5 +25,6 @@
 
 ## 验证状态
 
-- 本机未运行测试、构建、lint、格式、检查、安装或打包；独立 PR、GitHub Actions 与最终 head 由主会话跟踪回填。
+- 主审通过；最终 PR head `6359aec8544905e8bd24f6dcf6251adc8aac19a8` 的 Project quality `52694678294` 成功（`changes`、`frontend`、`rust-windows` 通过，macOS 跳过），PR #239 已合入 `main`（`1ca84a782436ebeb767443f647b923d428f87258`）。
+- 主线 Project quality `52696108129` 的 `changes`、`frontend`、`rust-windows` 通过，macOS 按暂停策略跳过。
 - 真实 Teambition 项目、真实外部写入、实际移动设备、真实在线模型/账号证据、签名、公证与 macOS 真机不属于本任务验收范围，macOS 保持暂停。

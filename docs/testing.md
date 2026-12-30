@@ -1,11 +1,20 @@
 # Testing policy
 
-## 2026-12-30 · Teambition 来源看板任务进入工作台排障计划（任务 56，进行中）
+## 2026-12-30 · Windows 安装态 Teambition 只读数据任务验收（任务 57，PR #240 已通过验收）
+
+- 复用既有 `windows-data-workbench` 与 NSIS 安装态应用，不新增打包作业；Python fixture 在 `RUNNER_TEMP` 内用 runner 自带 C# 编译器生成原生 `teambition-cli.exe`，仅通过 `PATH` 注入，只接受 `project query` 和 `project task-query` 两个固定读动作，并断言调用次数与完整参数。
+- 原生 UIA 先走既有普通计划入口保存后取消，再通过看板导入合成 Teambition 来源任务，选择本地项目和来源任务，核对项目锁定、`org/project/task` 来源身份、原标题与原文、默认负责人和交付目录；修改本地目标与范围后确认原文未进入范围，勾选前断言预留按钮禁用且账本无写入。
+- 显式确认并预留后，沿用一次网关提交、12 次轮询保留 `RUNNING` 证据和原作业号续查取得 `SUCCESS`，再生成六份建模草稿。退出后只读解析任务账本与任务文档，断言来源专用任务 ID 推导一致、普通计划文档保留、同一来源任务文档同时登记两份 JSON/Markdown 查询证据和六份建模产物且哈希匹配；不访问真实 Teambition、账号、凭据或业务数据。
+- 本机未运行测试、构建、lint、格式、检查、安装或打包；完整验证交由独立 PR、PR 质量门和仅 Windows 的 `Build packages` 手动派发，macOS 保持暂停。
+- 验证结果：PR head `268f170bd458fc2abfbc0185452c5a526430ac99` 的 Project quality `52698612407` 通过（`changes`、`frontend`、`rust-windows` 成功，macOS 跳过）；仅 Windows 的 Build packages `52698625349` 通过，`windows-data-workbench` 日志确认新增 fixture、UIA 与任务文档断言通过，`tui`、`publish-npm`、`publish-prerelease` 按参数跳过。
+
+## 2026-12-30 · Teambition 来源看板任务进入工作台排障计划（任务 56，PR #239 已合入）
 
 - Rust 核心与命令回归覆盖来源身份持久化与重放拒绝、看板 revision/项目/三段身份/非 Todo/已有执行占用/未完成依赖/外来系统/不存在任务拒绝、账本 revision CAS 失败、账本排队阻断、受管工作流占用阻断、通过真实 repository 获取与释放 worktree 写者租约后的阻断与恢复、其他任务并行组占用主任务槽阻断、待处理工作流队列阻断，以及来源文档缺失时必须取消当前预留后重新从看板进入。
 - Rust 文档与快照回归覆盖旧日志缺少 `source` 时保持原序列化与哈希校验兼容；带来源文档保存与幂等重读、不同计划/不同来源或缺失来源覆盖拒绝、历史中来源被篡改拒绝；验证首次创建会忽略遗留 `.journal-new-*.tmp`、不留下新的临时别名且不覆盖已存在或损坏的正式日志；验证看板快照从 SQLite 派生排队/受管/并行状态，且旧 JSON 缺少 `workflowAdmission` 时可反序列化为 `None`；同时验证看板专用任务 ID 只有 `teambition-plan:` 加 64 位小写十六进制才被识别，普通占用、排队、补计划、晋升与看板交接拒绝来源专用标识或已绑定来源的计划。
 - 前端回归覆盖看板详情入口的启用条件、绑定态与禁用原因，包括 worktree 写者租约、排队/并行/受管工作流占用及工作流状态未知；未知状态先禁用，刷新看板获得派生状态后恢复进入。计划表单覆盖只读来源资料、锁定来源项目、目标预填、负责人默认 `主 Agent`、交付目录默认 `.`、工作范围填写与显式确认，字段修改后确认失效；`reserve_teambition_plan` 调用携带捕获的看板与账本 revision 与裁剪后的输入；来源草稿不调用父层 `onDraftChange`、取消后恢复普通草稿、账本版本变化后阻止提交；任务卡与历史详情的只读来源展示，以及旧文档无 `source` 时正常展示且不出现来源区。
 - 本机未运行测试、构建、lint、格式、检查、安装或打包；完整验证交由独立 PR 的 GitHub Actions，macOS 保持暂停。测试使用隔离看板数据库与合成来源身份，不访问真实 Teambition、真实账号、会话、日志、Cookie 或 Token。
+- 最终结果：主审通过；PR head `6359aec8544905e8bd24f6dcf6251adc8aac19a8` 的 Project quality `52694678294` 成功（`changes`、`frontend`、`rust-windows` 通过，macOS 跳过），PR #239 已合入 `main`（`1ca84a782436ebeb767443f647b923d428f87258`）；主线 Project quality `52696108129` 的 `changes`、`frontend`、`rust-windows` 通过，macOS 跳过。
 
 ## 2026-12-30 · 待核实外部回执人工核实与解锁（任务 55，PR 已合入）
 
