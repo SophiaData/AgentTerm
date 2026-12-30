@@ -260,9 +260,8 @@ fn history_page_limits_by_candidates_when_a_page_is_only_unreadable() {
             .open(path)
             .unwrap()
             .set_times(
-                std::fs::FileTimes::new().set_modified(
-                    std::time::UNIX_EPOCH + std::time::Duration::from_millis(millis),
-                ),
+                std::fs::FileTimes::new()
+                    .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_millis(millis)),
             )
             .unwrap();
     };

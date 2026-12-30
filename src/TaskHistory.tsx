@@ -321,9 +321,7 @@ export default function TaskHistory({
                       <button
                         type="button"
                         className="ghost-button"
-                        aria-label={
-                          `查看任务 ${item.taskId} 第 ${item.generation} 代历史`
-                        }
+                        aria-label={`查看任务 ${item.taskId} 第 ${item.generation} 代历史`}
                         onClick={() => void loadDetail(item)}
                       >
                         {selectedItem ? "重新读取" : "查看详情"}
@@ -341,7 +339,8 @@ export default function TaskHistory({
                       <span>事件 {item.eventCount}</span>
                       <span>产物 {item.artifactCount}</span>
                       <span>
-                        末次状态 {historyLatestStateLabel(item.latestEventState)}
+                        末次状态{" "}
+                        {historyLatestStateLabel(item.latestEventState)}
                       </span>
                       <span className="badge">
                         {historyEvidenceLabels[item.evidenceState] ??
@@ -438,7 +437,9 @@ export default function TaskHistory({
                   >
                     <div className="section-heading">
                       <h3 id="history-events-title">事件记录</h3>
-                      <span className="section-caption">{events.length} 条</span>
+                      <span className="section-caption">
+                        {events.length} 条
+                      </span>
                     </div>
                     {events.length === 0 ? (
                       <p className="tool-detail">任务文档尚未记录执行事件。</p>
@@ -448,7 +449,8 @@ export default function TaskHistory({
                           <li key={event.id}>
                             <div className="history-event-heading">
                               <span className="badge">
-                                {attemptLabels[event.state] ?? "未知状态 · 待核实"}
+                                {attemptLabels[event.state] ??
+                                  "未知状态 · 待核实"}
                               </span>
                               <strong>{event.stepId}</strong>
                               <small>序号 {event.sequence}</small>
@@ -520,7 +522,10 @@ export default function TaskHistory({
                         artifact.id === preview.id &&
                         artifact.sha256 === preview.sha256,
                     ) ? (
-                      <section className="artifact-preview" aria-label="只读文件预览">
+                      <section
+                        className="artifact-preview"
+                        aria-label="只读文件预览"
+                      >
                         <div className="section-heading">
                           <h3>已核对版本的内容</h3>
                           <button
@@ -578,7 +583,9 @@ export default function TaskHistory({
                         </dd>
                       </dl>
                     ) : (
-                      <p className="tool-detail">历史任务文档未记录证据闸门。</p>
+                      <p className="tool-detail">
+                        历史任务文档未记录证据闸门。
+                      </p>
                     )}
                     <p className="tool-detail">
                       证据状态表示既有检查器对计划、事件、产物摘要及当前文件哈希的核验结果。

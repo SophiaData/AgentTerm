@@ -185,9 +185,7 @@ describe("task history", () => {
     invoke.mockResolvedValueOnce(first);
     render(<TaskHistory />);
     fireEvent.click(screen.getByRole("button", { name: "查看历史" }));
-    await waitFor(() =>
-      expect(screen.getByText("历史任务 B")).toBeTruthy(),
-    );
+    await waitFor(() => expect(screen.getByText("历史任务 B")).toBeTruthy());
 
     let resolveOld!: (value: TaskHistoryDetail) => void;
     let resolveCurrent!: (value: TaskHistoryDetail) => void;
@@ -216,9 +214,7 @@ describe("task history", () => {
       resolveCurrent(current);
       await currentDetail;
     });
-    await waitFor(() =>
-      expect(screen.getByText("证据已核验")).toBeTruthy(),
-    );
+    await waitFor(() => expect(screen.getByText("证据已核验")).toBeTruthy());
     expect(screen.getByText("结果已提交")).toBeTruthy();
     expect(screen.getByText("核对历史计划、事件与产物")).toBeTruthy();
     expect(screen.getByText("当前文件内容与登记摘要一致")).toBeTruthy();
@@ -277,9 +273,7 @@ describe("task history", () => {
     });
     render(<TaskHistory />);
     fireEvent.click(screen.getByRole("button", { name: "查看历史" }));
-    await waitFor(() =>
-      expect(screen.getByText("待核验任务")).toBeTruthy(),
-    );
+    await waitFor(() => expect(screen.getByText("待核验任务")).toBeTruthy());
     invoke.mockResolvedValueOnce(detail(["变化报告"]));
     fireEvent.click(
       screen.getByRole("button", {
@@ -314,9 +308,7 @@ describe("task history", () => {
     });
     render(<TaskHistory />);
     fireEvent.click(screen.getByRole("button", { name: "查看历史" }));
-    await waitFor(() =>
-      expect(screen.getByText("待刷新任务")).toBeTruthy(),
-    );
+    await waitFor(() => expect(screen.getByText("待刷新任务")).toBeTruthy());
     invoke.mockResolvedValueOnce(detail(["旧报告"]));
     fireEvent.click(
       screen.getByRole("button", {
@@ -329,19 +321,13 @@ describe("task history", () => {
       .find((node) => node.textContent?.includes("旧报告"));
     if (!report) throw new Error("missing refresh target");
     invoke.mockRejectedValueOnce(new Error("旧预览失败"));
-    fireEvent.click(
-      within(report).getByRole("button", { name: "只读预览" }),
-    );
-    await waitFor(() =>
-      expect(screen.getByText("旧预览失败")).toBeTruthy(),
-    );
+    fireEvent.click(within(report).getByRole("button", { name: "只读预览" }));
+    await waitFor(() => expect(screen.getByText("旧预览失败")).toBeTruthy());
 
     const refresh = deferred<TaskHistoryPage>();
     invoke.mockImplementationOnce(() => refresh.promise);
     fireEvent.click(screen.getByRole("button", { name: "刷新历史" }));
-    await waitFor(() =>
-      expect(screen.queryByText("旧预览失败")).toBeNull(),
-    );
+    await waitFor(() => expect(screen.queryByText("旧预览失败")).toBeNull());
     expect(screen.queryByText("待刷新任务")).toBeNull();
     expect(
       screen.queryByRole("button", {
@@ -354,9 +340,7 @@ describe("task history", () => {
       items: [item("task-a", 2, { goal: "刷新后任务", revision: 5 })],
       total: 1,
     });
-    await waitFor(() =>
-      expect(screen.getByText("刷新后任务")).toBeTruthy(),
-    );
+    await waitFor(() => expect(screen.getByText("刷新后任务")).toBeTruthy());
     expect(screen.queryByText("旧报告")).toBeNull();
   });
 
@@ -410,18 +394,14 @@ describe("task history", () => {
         name: "查看任务 task-a 第 1 代历史",
       }),
     );
-    await waitFor(() =>
-      expect(screen.getByText("任务 A 详情")).toBeTruthy(),
-    );
+    await waitFor(() => expect(screen.getByText("任务 A 详情")).toBeTruthy());
     const latePreview = deferred<Preview>();
     invoke.mockImplementationOnce(() => latePreview.promise);
     const reportA = screen
       .getAllByRole("listitem")
       .find((node) => node.textContent?.includes("A 报告"));
     if (!reportA) throw new Error("missing A preview target");
-    fireEvent.click(
-      within(reportA).getByRole("button", { name: "只读预览" }),
-    );
+    fireEvent.click(within(reportA).getByRole("button", { name: "只读预览" }));
 
     const secondDetail = detail(["B 报告"]);
     secondDetail.document.plan.goal = "任务 B 详情";
@@ -431,9 +411,7 @@ describe("task history", () => {
         name: "查看任务 task-a 第 2 代历史",
       }),
     );
-    await waitFor(() =>
-      expect(screen.getByText("任务 B 详情")).toBeTruthy(),
-    );
+    await waitFor(() => expect(screen.getByText("任务 B 详情")).toBeTruthy());
     await act(async () => {
       latePreview.resolve({
         id: "artifact-1",
