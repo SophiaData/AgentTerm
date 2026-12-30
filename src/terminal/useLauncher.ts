@@ -295,7 +295,7 @@ export function createSessionStore(invoke: Invoke) {
       if (mutationEpoch !== startedAtEpoch) return false;
       const liveById = new Map(live.map((info) => [info.id, info]));
       const known = new Set(state.sessions.map((session) => session.info.id));
-      const sessions = state.sessions.map((session) => {
+      const sessions: ActiveSession[] = state.sessions.map((session) => {
         const info = liveById.get(session.info.id);
         if (info) {
           return {

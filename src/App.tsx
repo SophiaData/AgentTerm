@@ -874,10 +874,10 @@ function DesktopApp() {
               }}
             />
           ) : null}
-          {manualHandoffSource && !closeConfirmation ? (
+          {handoffSource && !closeConfirmation ? (
             <ManualHandoffDialog
-              key={manualHandoffSource.info.id}
-              source={manualHandoffSource}
+              key={handoffSource.info.id}
+              source={handoffSource}
               sessions={launcher.sessions}
               closingId={launcher.closingId}
               onCancel={() => setHandoffSourceId(null)}
