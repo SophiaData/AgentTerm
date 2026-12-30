@@ -25,19 +25,19 @@ pub struct ReadonlyQueryInput {
     pub scope: String,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct QueryEvidence {
-    queried_at: String,
-    engine: String,
-    scope: String,
-    sql_sha256: String,
-    job_code: Option<String>,
-    status: String,
-    total_rows: Option<u64>,
-    total_chars: Option<u64>,
-    result_sha256: Option<String>,
-    error: Option<String>,
+    pub(crate) queried_at: String,
+    pub(crate) engine: String,
+    pub(crate) scope: String,
+    pub(crate) sql_sha256: String,
+    pub(crate) job_code: Option<String>,
+    pub(crate) status: String,
+    pub(crate) total_rows: Option<u64>,
+    pub(crate) total_chars: Option<u64>,
+    pub(crate) result_sha256: Option<String>,
+    pub(crate) error: Option<String>,
 }
 
 impl QueryEvidence {
@@ -63,12 +63,15 @@ impl QueryEvidence {
                 .filter(|digest| {
                     digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit())
                 })
-                .map(str::to_owned);
+                .map(str::to_ascii_lowercase);
             if self.total_rows.is_none()
                 || self.total_chars.is_none()
                 || self.result_sha256.is_none()
             {
                 self.status = "ERROR".into();
+                self.total_rows = None;
+                self.total_chars = None;
+                self.result_sha256 = None;
                 self.error =
                     Some("查询已结束，证据缺少行数、字符数或有效哈希，请按作业号核实".into());
             }
@@ -323,12 +326,130 @@ pub fn run(input: &ReadonlyQueryInput) -> QueryEvidence {
     last
 }
 
-fn valid_job_code(code: &str) -> bool {
+pub(crate) fn valid_job_code(code: &str) -> bool {
     !code.is_empty()
         && code.len() <= 128
         && code
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+}
+
+fn valid_sha256(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+}
+
+fn bounded_optional_error(value: &Option<String>) -> Result<(), String> {
+    if let Some(error) = value
+        && (error.trim().is_empty()
+            || error.len() > 2048
+            || error
+                .chars()
+                .any(|character| character.is_control() && character != '\n' && character != '\t'))
+    {
+        return Err("查询证据错误文本无效".into());
+    }
+    Ok(())
+}
+
+/// Strictly validates the bounded evidence schema shared by native refresh,
+/// diagnostic reports, and the read-only reviewer interface.
+pub(crate) fn parse_query_evidence(
+    relative_path: &str,
+    content: &str,
+) -> Result<QueryEvidence, String> {
+    parse_query_evidence_with_mode(relative_path, content, true)
+}
+
+fn parse_query_evidence_with_mode(
+    relative_path: &str,
+    content: &str,
+    strict_results: bool,
+) -> Result<QueryEvidence, String> {
+    let mut value: Value = serde_json::from_str(content).map_err(|_| "查询证据 JSON 无效")?;
+    let object = value
+        .as_object()
+        .ok_or_else(|| "查询证据 JSON 必须为对象".to_string())?;
+    const FIELDS: [&str; 10] = [
+        "queriedAt",
+        "engine",
+        "scope",
+        "sqlSha256",
+        "jobCode",
+        "status",
+        "totalRows",
+        "totalChars",
+        "resultSha256",
+        "error",
+    ];
+    if object.len() != FIELDS.len() || !FIELDS.iter().all(|field| object.contains_key(*field)) {
+        return Err("查询证据 JSON 必须完整且仅包含约定字段".into());
+    }
+    for field in ["sqlSha256", "resultSha256"] {
+        let digest = value[field].as_str().map(str::to_ascii_lowercase);
+        if digest.as_deref().is_some_and(valid_sha256) {
+            value[field] = Value::String(digest.unwrap_or_default());
+        }
+    }
+    let mut evidence: QueryEvidence =
+        serde_json::from_value(value).map_err(|_| "查询证据 JSON 字段类型无效")?;
+    if chrono::DateTime::parse_from_rfc3339(&evidence.queried_at).is_err()
+        || evidence.queried_at.len() > 64
+    {
+        return Err("查询时间不是有效的 RFC3339 时间".into());
+    }
+    if evidence.engine != "maxcompute" {
+        return Err("只接受 MaxCompute 查询证据".into());
+    }
+    text_field(&evidence.scope, "查询范围")?;
+    if !valid_sha256(&evidence.sql_sha256) {
+        return Err("SQL 摘要必须是 64 位小写十六进制".into());
+    }
+    if evidence
+        .job_code
+        .as_deref()
+        .filter(|code| valid_job_code(code))
+        .is_none()
+    {
+        return Err("查询证据缺少有效作业号".into());
+    }
+    if !matches!(
+        evidence.status.as_str(),
+        "SUCCESS" | "RUNNING" | "FAILED" | "CANCELLED" | "NOT_FOUND" | "ERROR"
+    ) {
+        return Err("查询证据状态无效".into());
+    }
+    bounded_optional_error(&evidence.error)?;
+    if strict_results {
+        if evidence.status == "SUCCESS" {
+            if evidence.total_rows.is_none()
+                || evidence.total_chars.is_none()
+                || !evidence.result_sha256.as_deref().is_some_and(valid_sha256)
+                || evidence.error.is_some()
+            {
+                return Err("SUCCESS 查询证据必须包含完整行数、字符数和结果哈希".into());
+            }
+        } else {
+            if evidence.status != "RUNNING" && evidence.error.is_none() {
+                return Err("未成功查询证据必须保留错误原因".into());
+            }
+            // Older native ERROR evidence may retain partial metrics. Never
+            // expose or trust them as completed query facts.
+            evidence.total_rows = None;
+            evidence.total_chars = None;
+            evidence.result_sha256 = None;
+        }
+    } else if evidence.status != "RUNNING" && evidence.status != "ERROR" && evidence.error.is_none()
+    {
+        return Err("未成功查询证据必须保留错误原因".into());
+    }
+    let content_digest = hash(content.as_bytes());
+    if relative_path != format!("{EVIDENCE_PREFIX}{content_digest}.json") {
+        return Err("查询证据文件名必须与内容摘要一致".into());
+    }
+    Ok(evidence)
 }
 
 pub fn refresh_evidence(relative_path: &str, content: &str) -> Result<QueryEvidence, String> {
@@ -351,14 +472,15 @@ fn decode_refreshable_evidence(
     relative_path: &str,
     content: &str,
 ) -> Result<QueryEvidence, String> {
-    let evidence: QueryEvidence =
-        serde_json::from_str(content).map_err(|_| "查询证据 JSON 无效")?;
-    let content_digest = hash(content.as_bytes());
-    if relative_path != format!("{EVIDENCE_PREFIX}{content_digest}.json")
-        || evidence.engine != "maxcompute"
-        || !matches!(evidence.status.as_str(), "RUNNING" | "ERROR")
-        || !evidence.job_code.as_deref().is_some_and(valid_job_code)
-    {
+    parse_refreshable_query_evidence(relative_path, content)
+}
+
+pub(crate) fn parse_refreshable_query_evidence(
+    relative_path: &str,
+    content: &str,
+) -> Result<QueryEvidence, String> {
+    let evidence = parse_query_evidence_with_mode(relative_path, content, false)?;
+    if !matches!(evidence.status.as_str(), "RUNNING" | "ERROR") {
         return Err("请选择包含有效作业号的运行中或异常查询证据".into());
     }
     Ok(evidence)
@@ -442,8 +564,69 @@ mod tests {
             evidence.record_poll_result(&result);
             assert_eq!(evidence.status, "ERROR", "{field}");
             assert_eq!(evidence.job_code.as_deref(), Some("unified-receipt"));
+            assert!(evidence.total_rows.is_none());
+            assert!(evidence.total_chars.is_none());
+            assert!(evidence.result_sha256.is_none());
             assert!(evidence.error.as_deref().unwrap().contains("证据缺少"));
         }
+    }
+
+    #[test]
+    fn normalizes_uppercase_hashes_and_keeps_legacy_error_evidence_refreshable() {
+        let mut evidence = running_evidence();
+        let uppercase = "AB".repeat(32);
+        evidence.record_poll_result(&json!({
+            "status": "SUCCESS",
+            "total_rows": 1,
+            "total_chars": 5,
+            "sha256": uppercase
+        }));
+        assert_eq!(evidence.status, "SUCCESS");
+        let expected = "ab".repeat(32);
+        assert_eq!(evidence.result_sha256.as_deref(), Some(expected.as_str()));
+
+        let legacy_error = QueryEvidence {
+            queried_at: "2026-12-28T19:44:27Z".into(),
+            engine: "maxcompute".into(),
+            scope: "constant SQL".into(),
+            sql_sha256: "CD".repeat(32),
+            job_code: Some("legacy-error".into()),
+            status: "ERROR".into(),
+            total_rows: Some(1),
+            total_chars: Some(5),
+            result_sha256: Some("EF".repeat(32)),
+            error: Some("保留错误供按作业号续查".into()),
+        };
+        let content = super::evidence_json(&legacy_error).unwrap();
+        let path = format!(
+            "{}{}.json",
+            super::EVIDENCE_PREFIX,
+            super::hash(content.as_bytes())
+        );
+        let refreshable = super::decode_refreshable_evidence(&path, &content).unwrap();
+        assert_eq!(refreshable.status, "ERROR");
+        let sanitized = super::parse_query_evidence(&path, &content).unwrap();
+        assert_eq!(sanitized.status, "ERROR");
+        assert!(sanitized.total_rows.is_none());
+        assert!(sanitized.total_chars.is_none());
+        assert!(sanitized.result_sha256.is_none());
+
+        let mut legacy_error_without_reason = legacy_error;
+        legacy_error_without_reason.error = None;
+        let missing_reason_content = super::evidence_json(&legacy_error_without_reason).unwrap();
+        let missing_reason_path = format!(
+            "{}{}.json",
+            super::EVIDENCE_PREFIX,
+            super::hash(missing_reason_content.as_bytes())
+        );
+        let refreshable =
+            super::decode_refreshable_evidence(&missing_reason_path, &missing_reason_content)
+                .unwrap();
+        assert_eq!(refreshable.status, "ERROR");
+        assert!(refreshable.error.is_none());
+        assert!(
+            super::parse_query_evidence(&missing_reason_path, &missing_reason_content).is_err()
+        );
     }
 
     #[test]

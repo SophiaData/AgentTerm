@@ -9,11 +9,11 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 
 use super::{
-    Artifact, Assignment, AttemptEvent, AttemptState, AuthorizationRecord, Document,
-    EVIDENCE_CHECKER_VERSION, ExternalReceipt, FILE_LIMIT, MANUAL_VERIFIED_FAILED,
-    MANUAL_VERIFIED_SUCCEEDED, ManualReconciliation, ProcessIdentity, SessionLink,
-    TEAM_EVIDENCE_CHECKER_VERSION, TaskPlan, TaskSourceIdentity, hash, invalid, io_error,
-    safe_relative, text,
+    Artifact, Assignment, AttemptEvent, AttemptState, AuthorizationRecord, DiagnosticReportRecord,
+    Document, EVIDENCE_CHECKER_VERSION, ExternalReceipt, FILE_LIMIT, MANUAL_VERIFIED_FAILED,
+    MANUAL_VERIFIED_SUCCEEDED, ManualReconciliation, ProcessIdentity, ReadonlyQueryEvidenceOrigin,
+    ReadonlyQueryEvidenceRegistration, SessionLink, TEAM_EVIDENCE_CHECKER_VERSION, TaskPlan,
+    TaskSourceIdentity, hash, invalid, io_error, safe_relative, text,
 };
 
 fn valid_sha(value: &str) -> bool {
@@ -138,6 +138,84 @@ pub(super) fn validate_manual_reconciliation(
         || reconciliation.recorded_at_ms == 0
     {
         return Err(invalid());
+    }
+    Ok(())
+}
+
+fn validate_query_registration(
+    registration: &ReadonlyQueryEvidenceRegistration,
+    document: &Document,
+    prior: &std::collections::HashMap<&str, &ReadonlyQueryEvidenceRegistration>,
+) -> Result<(), String> {
+    if !valid_sha(&registration.artifact_id)
+        || !crate::data_mcp::valid_job_code(&registration.job_code)
+    {
+        return Err(invalid());
+    }
+    let artifact = document
+        .artifacts
+        .iter()
+        .find(|artifact| artifact.id == registration.artifact_id)
+        .ok_or_else(invalid)?;
+    if artifact.relative_path != format!("agentterm-readonly-query-{}.json", artifact.sha256) {
+        return Err(invalid());
+    }
+    match (
+        registration.origin,
+        registration.parent_artifact_id.as_deref(),
+    ) {
+        (ReadonlyQueryEvidenceOrigin::Query, None) => Ok(()),
+        (ReadonlyQueryEvidenceOrigin::Refresh, Some(parent_id)) => {
+            let parent = prior.get(parent_id).ok_or_else(invalid)?;
+            if parent.job_code != registration.job_code {
+                return Err(invalid());
+            }
+            Ok(())
+        }
+        _ => Err(invalid()),
+    }
+}
+
+fn validate_diagnostic_report_record(
+    record: &DiagnosticReportRecord,
+    document: &Document,
+) -> Result<(), String> {
+    if !valid_sha(&record.artifact_id)
+        || !record.pending_review
+        || !text(&record.conclusion, 4096)
+        || record.limitations.len() > 16
+        || record.pending_items.len() > 16
+        || record.evidence_artifact_ids.is_empty()
+        || record.evidence_artifact_ids.len() > 16
+        || !record
+            .evidence_artifact_ids
+            .windows(2)
+            .all(|pair| pair[0] < pair[1])
+    {
+        return Err(invalid());
+    }
+    for item in record.limitations.iter().chain(record.pending_items.iter()) {
+        if !text(item, 1024) {
+            return Err(invalid());
+        }
+    }
+    let artifact = document
+        .artifacts
+        .iter()
+        .find(|artifact| artifact.id == record.artifact_id)
+        .ok_or_else(invalid)?;
+    if artifact.relative_path != format!("agentterm-diagnostic-report-{}.md", artifact.sha256) {
+        return Err(invalid());
+    }
+    for evidence_id in &record.evidence_artifact_ids {
+        let evidence = document
+            .artifacts
+            .iter()
+            .find(|artifact| artifact.id == *evidence_id)
+            .ok_or_else(invalid)?;
+        if evidence.relative_path != format!("agentterm-readonly-query-{}.json", evidence.sha256) {
+            return Err(invalid());
+        }
     }
     Ok(())
 }
@@ -640,6 +718,8 @@ pub(super) fn validate_document(document: &Document) -> Result<(), String> {
         || document.authorizations.len() > 32
         || document.external_receipts.len() > 64
         || document.session_link_history.len() > 32
+        || document.readonly_query_evidence.len() > 32
+        || document.diagnostic_reports.len() > 32
     {
         return Err(invalid());
     }
@@ -749,6 +829,23 @@ pub(super) fn validate_document(document: &Document) -> Result<(), String> {
                 .expires_at_ms
                 .is_some_and(|expires| receipt.recorded_at_ms > expires)
         {
+            return Err(invalid());
+        }
+    }
+    let mut registrations = std::collections::HashMap::new();
+    for registration in &document.readonly_query_evidence {
+        validate_query_registration(registration, document, &registrations)?;
+        if registrations
+            .insert(registration.artifact_id.as_str(), registration)
+            .is_some()
+        {
+            return Err(invalid());
+        }
+    }
+    let mut report_ids = std::collections::HashSet::new();
+    for report in &document.diagnostic_reports {
+        validate_diagnostic_report_record(report, document)?;
+        if !report_ids.insert(&report.artifact_id) {
             return Err(invalid());
         }
     }

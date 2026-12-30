@@ -8,8 +8,8 @@ use crate::data_mcp::{EVIDENCE_PREFIX, QueryEvidence, ReadonlyQueryInput};
 use crate::projects::ProjectStore;
 use crate::sessions::SessionManager;
 use crate::task_document::{
-    ArtifactPreview, DocumentStore, MANUAL_VERIFIED_SUCCEEDED, SessionLink,
-    validate_manual_reconciliation_input,
+    ArtifactPreview, DiagnosticReportInput, DiagnosticReportView, DocumentStore,
+    MANUAL_VERIFIED_SUCCEEDED, SessionLink, validate_manual_reconciliation_input,
 };
 use crate::task_ledger::Phase;
 use std::path::PathBuf;
@@ -21,6 +21,17 @@ fn now_millis() -> u64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis() as u64
+}
+
+pub(super) fn query_evidence_registration_failure(job_code: &str, error: &str) -> String {
+    let job_label = if crate::data_mcp::valid_job_code(job_code) {
+        job_code
+    } else {
+        "未知作业号"
+    };
+    format!(
+        "查询作业 `{job_label}` 已返回，但结果登记失败：{error}。已保留作业号供人工核实；禁止重放或重新提交原查询。"
+    )
 }
 
 enum PreparedExternalOperation {
@@ -539,8 +550,16 @@ pub fn run_readonly_data_query(
 ) -> Result<WorkbenchView, String> {
     state.current_store(&task_id, generation, expected_revision, true)?;
     let evidence = crate::data_mcp::run(&query);
-    let (_, store) = state.current_store(&task_id, generation, expected_revision, true)?;
-    store_query_evidence(&store, &evidence)?;
+    if let Some(job_code) = evidence.job_code.as_deref() {
+        if let Err(error) =
+            state.store_readonly_query_evidence(&task_id, generation, &evidence, None, true)
+        {
+            return Err(query_evidence_registration_failure(job_code, &error));
+        }
+    } else {
+        let (_, store) = state.current_store(&task_id, generation, expected_revision, true)?;
+        store_query_evidence(&store, &evidence)?;
+    }
     state.workbench()
 }
 
@@ -559,11 +578,60 @@ pub fn refresh_readonly_query_evidence(
         .iter()
         .find(|artifact| artifact.id == artifact_id)
         .ok_or("查询证据不属于当前任务")?;
+    let registered_parent = document
+        .readonly_query_evidence
+        .iter()
+        .any(|registration| registration.artifact_id == artifact_id);
     let preview = store.preview(&artifact_id)?;
+    if !preview.can_refresh_query {
+        return Err("只有仍为运行中或异常的规范查询证据可以刷新".into());
+    }
     let evidence = crate::data_mcp::refresh_evidence(&source.relative_path, &preview.content)?;
-    let (_, store) = state.current_store(&task_id, generation, expected_revision, true)?;
-    store_query_evidence(&store, &evidence)?;
+    if let Err(error) = state.store_readonly_query_evidence(
+        &task_id,
+        generation,
+        &evidence,
+        Some(&artifact_id),
+        registered_parent,
+    ) {
+        let job_code = evidence.job_code.as_deref().unwrap_or("未知作业号");
+        return Err(query_evidence_registration_failure(job_code, &error));
+    }
     state.workbench()
+}
+
+#[tauri::command(async)]
+pub fn generate_diagnostic_report(
+    state: tauri::State<'_, TaskLedgerState>,
+    task_id: String,
+    generation: u64,
+    expected_revision: u64,
+    expected_document_revision: u64,
+    input: DiagnosticReportInput,
+) -> Result<WorkbenchView, String> {
+    state.generate_diagnostic_report(
+        &task_id,
+        generation,
+        expected_revision,
+        expected_document_revision,
+        &input,
+    )
+}
+
+#[tauri::command(async)]
+pub fn read_diagnostic_report(
+    state: tauri::State<'_, TaskLedgerState>,
+    task_id: String,
+    generation: u64,
+    expected_document_revision: u64,
+    artifact_id: String,
+) -> Result<DiagnosticReportView, String> {
+    state.read_diagnostic_report(
+        &task_id,
+        generation,
+        expected_document_revision,
+        &artifact_id,
+    )
 }
 
 fn store_query_evidence(store: &DocumentStore, evidence: &QueryEvidence) -> Result<(), String> {

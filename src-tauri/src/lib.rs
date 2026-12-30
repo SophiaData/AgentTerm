@@ -191,6 +191,8 @@ pub fn run() {
             task_commands::create_data_workflow_pack,
             task_commands::run_readonly_data_query,
             task_commands::refresh_readonly_query_evidence,
+            task_commands::generate_diagnostic_report,
+            task_commands::read_diagnostic_report,
             task_commands::associate_task_session,
             task_commands::reassociate_task_session_after_recovery,
             task_commands::dispatch_controlled_task,

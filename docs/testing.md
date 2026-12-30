@@ -1,12 +1,19 @@
 # Testing policy
 
-## 2026-12-30 · Windows 安装态 Teambition 只读数据任务验收（任务 57，PR #240 已通过验收）
+## 2026-12-30 · 统一只读排障报告（任务 58，PR #241，最终 head 验证中）
+
+- Rust 文档回归覆盖可选字段旧日志哈希兼容与追加校验、规范查询文件名/内容摘要/登记哈希、固定十字段、不完整成功拒绝、大小写哈希兼容、旧版 `ERROR` 缺错误原因仍可刷新且报告严格解析拒绝、篡改/跨任务/过期版本拒绝、`RUNNING → SUCCESS` 合并与全部查证线索保留、多跳续查同结果幂等且旧 lineage 不变、不同原生根/不同作业号/手工或旧版证据拒绝追认，以及同内容幂等、冲突覆盖拒绝、32 个产物上限和路径/链接防护。
+- Rust 命令回归覆盖 runtime 忙态、owner、账本与文档 revision、原生来源登记/旧证据不可追认、普通文档改版后保留已取得作业号且明确禁止重放、报告生成与只读 `read_diagnostic_report`（不要求 owner 写租约但核验任务/代次/文档 revision/记录/真实文件 SHA/证据归属）以及只读报告读取对失效证据失败关闭。
+- 前端回归覆盖任务卡“生成排障报告”入口、原生/未核实来源提示、人工结论/限制/待核实输入、提交携带账本与文档 revision、`dispatchActive` 禁用、账本/文档/任务变化清空旧草稿，以及旧版证据刷新仍可用且提示续查结果保持未核实。
+- 本机未运行测试、构建、lint、格式、检查、安装或打包；完整验证交由独立 PR #241 的 GitHub Actions，macOS 保持暂停。测试只使用隔离文档与合成证据，不访问真实账号、会话、日志、Cookie、Token、生产查询或写入。`71ba0008f45d86d0b0d270cd7afa227442155694` 的 Project quality `52705353261` 已通过（`changes`、`frontend`、`rust-windows` 成功，macOS 跳过）；最终文档 head 的 Project quality 与仅 Windows 的 Build packages 继续跟踪。沉淀：无。
+
+## 2026-12-30 · Windows 安装态 Teambition 只读数据任务验收（任务 57，PR #240 已合入）
 
 - 复用既有 `windows-data-workbench` 与 NSIS 安装态应用，不新增打包作业；Python fixture 在 `RUNNER_TEMP` 内用 runner 自带 C# 编译器生成原生 `teambition-cli.exe`，仅通过 `PATH` 注入，只接受 `project query` 和 `project task-query` 两个固定读动作，并断言调用次数与完整参数。
 - 原生 UIA 先走既有普通计划入口保存后取消，再通过看板导入合成 Teambition 来源任务，选择本地项目和来源任务，核对项目锁定、`org/project/task` 来源身份、原标题与原文、默认负责人和交付目录；修改本地目标与范围后确认原文未进入范围，勾选前断言预留按钮禁用且账本无写入。
 - 显式确认并预留后，沿用一次网关提交、12 次轮询保留 `RUNNING` 证据和原作业号续查取得 `SUCCESS`，再生成六份建模草稿。退出后只读解析任务账本与任务文档，断言来源专用任务 ID 推导一致、普通计划文档保留、同一来源任务文档同时登记两份 JSON/Markdown 查询证据和六份建模产物且哈希匹配；不访问真实 Teambition、账号、凭据或业务数据。
 - 本机未运行测试、构建、lint、格式、检查、安装或打包；完整验证交由独立 PR、PR 质量门和仅 Windows 的 `Build packages` 手动派发，macOS 保持暂停。
-- 验证结果：PR head `268f170bd458fc2abfbc0185452c5a526430ac99` 的 Project quality `52698612407` 通过（`changes`、`frontend`、`rust-windows` 成功，macOS 跳过）；仅 Windows 的 Build packages `52698625349` 通过，`windows-data-workbench` 日志确认新增 fixture、UIA 与任务文档断言通过，`tui`、`publish-npm`、`publish-prerelease` 按参数跳过。
+- 验证结果：PR head `268f170bd458fc2abfbc0185452c5a526430ac99` 的 Project quality `52698612407` 通过（`changes`、`frontend`、`rust-windows` 成功，macOS 跳过）；仅 Windows 的 Build packages `52698625349` 通过，`windows-data-workbench` 日志确认新增 fixture、UIA 与任务文档断言通过，`tui`、`publish-npm`、`publish-prerelease` 按参数跳过；[PR #240](https://github.com/SophiaData/AgentTerm/pull/240) 已合入 `main`（`7e2c1be1f3de3619640b0896d589daf8efe6e7ed`）。
 
 ## 2026-12-30 · Teambition 来源看板任务进入工作台排障计划（任务 56，PR #239 已合入）
 

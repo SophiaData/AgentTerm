@@ -12,8 +12,13 @@ use crate::document_preview::{
 };
 use crate::journal;
 
+mod diagnostic;
 mod validation;
 
+pub use diagnostic::{
+    DiagnosticArtifactView, DiagnosticEvidenceClue, DiagnosticEvidenceGroup, DiagnosticReportInput,
+    DiagnosticReportView, DiagnosticSourceIdentityView, derive_diagnostic_evidence_groups,
+};
 pub(crate) use validation::validate_manual_reconciliation_input;
 pub use validation::validate_new_plan;
 pub(crate) use validation::validate_source_identity;
@@ -167,6 +172,34 @@ pub struct Artifact {
     pub label: String,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum ReadonlyQueryEvidenceOrigin {
+    Query,
+    Refresh,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ReadonlyQueryEvidenceRegistration {
+    pub artifact_id: String,
+    pub origin: ReadonlyQueryEvidenceOrigin,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_artifact_id: Option<String>,
+    pub job_code: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DiagnosticReportRecord {
+    pub artifact_id: String,
+    pub evidence_artifact_ids: Vec<String>,
+    pub conclusion: String,
+    pub limitations: Vec<String>,
+    pub pending_items: Vec<String>,
+    pub pending_review: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SessionLink {
@@ -261,6 +294,14 @@ pub struct Document {
     pub authorizations: Vec<AuthorizationRecord>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub external_receipts: Vec<ExternalReceipt>,
+    /// Query evidence artifacts created by the native read-only query path.
+    /// Empty on legacy documents so their hashed bytes remain unchanged.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub readonly_query_evidence: Vec<ReadonlyQueryEvidenceRegistration>,
+    /// Reports derived from registered query evidence. Appended only by the
+    /// native report command; empty on legacy documents.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub diagnostic_reports: Vec<DiagnosticReportRecord>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -430,6 +471,8 @@ impl DocumentStore {
                     session_link_history: Vec::new(),
                     authorizations: Vec::new(),
                     external_receipts: Vec::new(),
+                    readonly_query_evidence: Vec::new(),
+                    diagnostic_reports: Vec::new(),
                 };
                 let line = encoded_record(&document)?;
                 let mut bytes = Vec::with_capacity(HEADER.len() + line.len());
@@ -1177,6 +1220,14 @@ fn read(file: &mut File) -> Result<Document, String> {
                 || !session_link_history_preserved(before, &record.document)
                 || !authorization_history_preserved(before, &record.document)
                 || !receipt_history_preserved(before, &record.document)
+                || !record
+                    .document
+                    .readonly_query_evidence
+                    .starts_with(&before.readonly_query_evidence)
+                || !record
+                    .document
+                    .diagnostic_reports
+                    .starts_with(&before.diagnostic_reports)
                 || !before.events.iter().all(|old| {
                     record
                         .document
@@ -1193,7 +1244,9 @@ fn read(file: &mut File) -> Result<Document, String> {
                 && (!record.document.events.is_empty()
                     || !record.document.artifacts.is_empty()
                     || record.document.session_link.is_some()
-                    || !record.document.session_link_history.is_empty()))
+                    || !record.document.session_link_history.is_empty()
+                    || !record.document.readonly_query_evidence.is_empty()
+                    || !record.document.diagnostic_reports.is_empty()))
         {
             return Err(invalid());
         }
@@ -2366,7 +2419,7 @@ mod tests {
         fs::write(&store.path, text).unwrap();
         assert!(store.snapshot().is_err());
     }
-    fn history_directory() -> PathBuf {
+    pub(super) fn history_directory() -> PathBuf {
         let root = std::env::temp_dir().canonicalize().unwrap();
         let directory = root.join(format!(
             "task-history-{}-{}",
