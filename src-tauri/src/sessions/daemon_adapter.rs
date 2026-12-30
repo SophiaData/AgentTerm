@@ -302,12 +302,7 @@ impl DaemonPtySessions {
                 "agenttermd 返回的后台 PTY 会话标识不匹配（请求 {}，实际 {}）",
                 request.session_id, started.session_id
             );
-            return Err(self.cleanup_failed_start(
-                &started.session_id,
-                &request,
-                failure,
-                false,
-            ));
+            return Err(self.cleanup_failed_start(&started.session_id, &request, failure, false));
         }
 
         let subscribed = match self.backend.subscribe(&request.session_id, 0) {
@@ -347,22 +342,12 @@ impl DaemonPtySessions {
                 "后台 PTY 初始输出偏移不连续（期望 0，实际 {}）；按约束显式失败",
                 subscription.output_start_offset
             );
-            return Err(self.cleanup_failed_start(
-                &request.session_id,
-                &request,
-                failure,
-                true,
-            ));
+            return Err(self.cleanup_failed_start(&request.session_id, &request, failure, true));
         }
         let initial_bytes = match decode_output_base64(&subscription.output_base64) {
             Ok(bytes) => bytes,
             Err(error) => {
-                return Err(self.cleanup_failed_start(
-                    &request.session_id,
-                    &request,
-                    error,
-                    true,
-                ));
+                return Err(self.cleanup_failed_start(&request.session_id, &request, error, true));
             }
         };
         if initial_bytes.len() as u64
@@ -423,12 +408,7 @@ impl DaemonPtySessions {
             }
             Err(error) => {
                 let failure = format!("无法启动后台 PTY 输出线程：{error}");
-                Err(self.cleanup_failed_start(
-                    &request.session_id,
-                    &request,
-                    failure,
-                    true,
-                ))
+                Err(self.cleanup_failed_start(&request.session_id, &request, failure, true))
             }
         }
     }
@@ -469,12 +449,7 @@ impl DaemonPtySessions {
             };
         if snapshot.session.state != BackgroundPtyState::Exited {
             let failure = format!("无法订阅后台 PTY 输出流：{subscribe_error}");
-            return Err(self.cleanup_failed_start(
-                &request.session_id,
-                &request,
-                failure,
-                true,
-            ));
+            return Err(self.cleanup_failed_start(&request.session_id, &request, failure, true));
         }
         if snapshot.session.replay_start_offset != 0 {
             return Err(self.cleanup_failed_start(
@@ -487,12 +462,7 @@ impl DaemonPtySessions {
         let bytes = match decode_output_base64(&snapshot.output_base64) {
             Ok(bytes) => bytes,
             Err(error) => {
-                return Err(self.cleanup_failed_start(
-                    &request.session_id,
-                    &request,
-                    error,
-                    true,
-                ));
+                return Err(self.cleanup_failed_start(&request.session_id, &request, error, true));
             }
         };
         if bytes.len() != snapshot.session.replay_bytes {
@@ -590,12 +560,8 @@ impl DaemonPtySessions {
                 let reason = format!(
                     "{startup_failure}；清理未确认：{cleanup_detail}；已保留失败会话，快照不可信"
                 );
-                match self.retain_failed_start(
-                    daemon_session_id,
-                    request,
-                    &reason,
-                    update_existing,
-                ) {
+                match self.retain_failed_start(daemon_session_id, request, &reason, update_existing)
+                {
                     Ok(()) => reason,
                     Err(error) => format!("{reason}；无法记录失败会话：{error}"),
                 }
@@ -1746,10 +1712,7 @@ mod tests {
         *backend.start_response_session_id.lock().unwrap() = Some("pty-actual-other".to_string());
         let sessions = DaemonPtySessions::with_backend(backend.clone());
         let error = sessions
-            .start_with_sink(
-                start_request("session-requested"),
-                RecordingSink::new(),
-            )
+            .start_with_sink(start_request("session-requested"), RecordingSink::new())
             .unwrap_err();
         assert!(error.contains("标识不匹配"));
         let cleanup_sessions: Vec<_> = backend
@@ -1797,14 +1760,14 @@ mod tests {
             .iter()
             .find(|info| info.id == "session-cleanup-failed")
             .expect("failed cleanup session is discoverable");
-        assert!(failed
-            .daemon_failure_reason
-            .as_deref()
-            .is_some_and(|reason| reason.contains("清理未确认")));
+        assert!(
+            failed
+                .daemon_failure_reason
+                .as_deref()
+                .is_some_and(|reason| reason.contains("清理未确认"))
+        );
 
-        let snapshot_error = sessions
-            .snapshot("session-cleanup-failed")
-            .unwrap_err();
+        let snapshot_error = sessions.snapshot("session-cleanup-failed").unwrap_err();
         assert!(snapshot_error.contains("快照不可信"));
         sessions.stop("session-cleanup-failed").unwrap();
         sessions.forget("session-cleanup-failed").unwrap();
