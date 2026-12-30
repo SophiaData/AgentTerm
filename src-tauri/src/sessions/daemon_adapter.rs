@@ -834,14 +834,13 @@ impl DaemonPtySessions {
         ) {
             Ok(_) => Ok(()),
             Err(error) => {
-                if error.contains("未确认")
+                if (error.contains("未确认")
                     || error.contains("无法确认")
-                    || error.contains("STOP_UNCONFIRMED")
+                    || error.contains("STOP_UNCONFIRMED"))
+                    && let Ok(mut state) = session.shared.state.lock()
                 {
-                    if let Ok(mut state) = session.shared.state.lock() {
-                        state.daemon_state = BackgroundPtyState::StopFailed;
-                        state.input_blocked = true;
-                    }
+                    state.daemon_state = BackgroundPtyState::StopFailed;
+                    state.input_blocked = true;
                 }
                 Err(error)
             }
@@ -1301,6 +1300,8 @@ mod tests {
 
     use agentterm_core::protocol::{BackgroundPtyInputResult, RpcResult};
 
+    type FakeStreamEvent = Result<Option<RpcEvent>, DaemonPtyStreamError>;
+
     struct RecordingSink {
         outputs: Mutex<Vec<SessionOutput>>,
         exits: Mutex<Vec<SessionExit>>,
@@ -1334,11 +1335,11 @@ mod tests {
     }
 
     struct FakeStream {
-        receiver: Receiver<Result<Option<RpcEvent>, DaemonPtyStreamError>>,
+        receiver: Receiver<FakeStreamEvent>,
     }
 
     impl DaemonPtyStream for FakeStream {
-        fn receive(&mut self) -> Result<Option<RpcEvent>, DaemonPtyStreamError> {
+        fn receive(&mut self) -> FakeStreamEvent {
             match self.receiver.recv_timeout(Duration::from_millis(20)) {
                 Ok(result) => result,
                 Err(mpsc::RecvTimeoutError::Timeout) => Ok(None),
@@ -1360,7 +1361,7 @@ mod tests {
         start_response_session_id: Mutex<Option<String>>,
         rpc_errors: Mutex<Vec<(String, String)>>,
         calls: Mutex<Vec<(String, Value)>>,
-        event_senders: Mutex<Vec<Sender<Result<Option<RpcEvent>, DaemonPtyStreamError>>>>,
+        event_senders: Mutex<Vec<Sender<FakeStreamEvent>>>,
         snapshot_state: Mutex<BackgroundPtySession>,
     }
 
@@ -1383,7 +1384,7 @@ mod tests {
             self.calls.lock().unwrap().clone()
         }
 
-        fn send_event(&self, event: Result<Option<RpcEvent>, DaemonPtyStreamError>) {
+        fn send_event(&self, event: FakeStreamEvent) {
             let sender = self.event_senders.lock().unwrap().last().cloned();
             sender
                 .expect("PTY subscription sender")
