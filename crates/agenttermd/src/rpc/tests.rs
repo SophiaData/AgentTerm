@@ -1,6 +1,6 @@
 use super::{
     BoardService, BotCommsQuery, WorkerKey, WorkerRole, WorkflowDispatch, WorkflowRunStatus,
-    add_approval, handle_with_board, new_state, sync_approval,
+    add_approval, handle_mobile_request, handle_with_board, new_state, sync_approval,
 };
 use agentterm_core::model::{ApprovalOption, ApprovalRequest, SessionSnapshot, SessionState};
 use agentterm_core::protocol::{self, RpcRequest, RpcResponse};
@@ -3411,6 +3411,68 @@ fn mobile_permission_response_updates_the_same_session_state() {
         state.lock().unwrap().sessions[0].state,
         SessionState::Running
     );
+}
+
+#[test]
+fn mobile_approval_receipt_matches_request_and_uses_backend_revision() {
+    let state = new_state();
+    let pairing_digest = [0x63; 32];
+    let expected_revision = 7;
+    {
+        let mut guard = state.lock().unwrap();
+        guard.mobile_pairing = Some((
+            pairing_digest,
+            std::time::Instant::now() + std::time::Duration::from_secs(60),
+        ));
+        guard.sessions.push(SessionSnapshot {
+            id: "s1".into(),
+            project_id: None,
+            tool_id: "codex".into(),
+            title: None,
+            state: SessionState::WaitingApproval,
+            revision: expected_revision,
+        });
+    }
+    add_approval(
+        &state,
+        ApprovalRequest {
+            request_id: "a1".into(),
+            session_id: "s1".into(),
+            prompt: "确认".into(),
+            options: vec![ApprovalOption {
+                id: "allow".into(),
+                label: "允许".into(),
+            }],
+            revision: expected_revision,
+        },
+    )
+    .unwrap();
+    let response = handle_mobile_request(
+        RpcRequest {
+            jsonrpc: "2.0".into(),
+            id: "mobile-receipt".into(),
+            method: "acp/permissionRespond".into(),
+            params: json!({
+                "sessionId": "s1",
+                "requestId": "a1",
+                "optionId": "allow",
+                "expectedRevision": expected_revision,
+            }),
+        },
+        &state,
+        pairing_digest,
+    );
+    assert!(response.error.is_none());
+    let result = response.result.expect("Approval result");
+    assert_eq!(result["kind"], "Approval");
+    let receipt = &result["value"];
+    assert_eq!(receipt["requestId"], "a1");
+    assert_eq!(receipt["sessionId"], "s1");
+    assert_eq!(receipt["optionId"], "allow");
+    let revision = receipt["revision"].as_u64().expect("backend revision");
+    assert!(revision > 0);
+    assert_ne!(revision, expected_revision);
+    assert_eq!(state.lock().unwrap().revision, revision);
 }
 
 #[test]

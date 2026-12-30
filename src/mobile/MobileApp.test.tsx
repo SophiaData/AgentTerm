@@ -385,6 +385,55 @@ describe("MobileApp browser integration", () => {
     ).toHaveLength(1);
   });
 
+  it("treats envelopes with both result and error as invalid responses", async () => {
+    const { calls } = installRpcFetch((call) => {
+      if (call.body.method === "mobile/status") {
+        return rpcResponse(call, {
+          kind: "MobileStatus",
+          value: { paired: true, pending_approvals: 1, revision: 7 },
+        });
+      }
+      if (call.body.method === "acp/permissionList") {
+        return rpcResponse(call, {
+          kind: "Approvals",
+          value: [approval],
+        });
+      }
+      if (call.body.method === "acp/permissionRespond") {
+        return jsonResponse({
+          jsonrpc: "2.0",
+          id: call.body.id,
+          result: {
+            kind: "Approval",
+            value: {
+              requestId: "approval-1",
+              sessionId: "session-1",
+              optionId: "allow",
+              revision: 8,
+            },
+          },
+          error: {
+            code: "STALE_REVISION",
+            message: "synthetic raw error",
+            retryable: false,
+          },
+        });
+      }
+      throw new Error("unexpected method");
+    });
+
+    render(<MobileApp />);
+    fireEvent.click(await screen.findByRole("button", { name: "允许" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("审批结果待核实");
+    expect(alert.textContent).not.toContain("审批未提交");
+    expect(alert.textContent).not.toContain("synthetic raw error");
+    expect(screen.queryByText("审批已提交，待处理列表已刷新。")).toBeNull();
+    expect(
+      calls.filter((call) => call.body.method === "acp/permissionRespond"),
+    ).toHaveLength(1);
+  });
+
   it("keeps the Tauri daemon_rpc path without browser fetch", async () => {
     (
       window as Window & {

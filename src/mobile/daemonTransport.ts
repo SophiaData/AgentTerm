@@ -240,7 +240,12 @@ export function createDaemonTransport(): ControlPlaneTransport {
     ) {
       throw new ControlPlaneError("invalid-response");
     }
-    if ("error" in payload) {
+    const hasResult = "result" in payload;
+    const hasError = "error" in payload;
+    if (hasResult === hasError) {
+      throw new ControlPlaneError("invalid-response");
+    }
+    if (hasError) {
       const error = payload.error;
       if (
         !isRecord(error) ||
@@ -254,9 +259,6 @@ export function createDaemonTransport(): ControlPlaneTransport {
         throw new ControlPlaneError("pairing-unavailable");
       }
       throw new RpcRejectedError();
-    }
-    if (!("result" in payload)) {
-      throw new ControlPlaneError("invalid-response");
     }
     return payload.result;
   };
