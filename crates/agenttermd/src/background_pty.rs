@@ -97,6 +97,7 @@ pub struct StartRequest {
 
 pub struct BackgroundPtyService {
     sessions: Mutex<HashMap<String, Arc<ManagedPtySession>>>,
+    start_gate: Mutex<()>,
 }
 
 impl Default for BackgroundPtyService {
@@ -109,6 +110,7 @@ impl BackgroundPtyService {
     pub fn new() -> Self {
         Self {
             sessions: Mutex::new(HashMap::new()),
+            start_gate: Mutex::new(()),
         }
     }
 
@@ -132,25 +134,24 @@ impl BackgroundPtyService {
     }
 
     pub fn start(&self, request: StartRequest) -> Result<BackgroundPtySession, BackgroundPtyError> {
+        let _start_guard = self
+            .start_gate
+            .lock()
+            .map_err(|_| BackgroundPtyError::internal("后台 PTY 会话表暂时不可用"))?;
         let rows = validate_dimension(request.rows, "rows")?;
         let cols = validate_dimension(request.cols, "cols")?;
         let program = validate_program(&request.program)?;
         let args = validate_arguments(&request.args)?;
         let cwd = validate_cwd(&request.cwd)?;
-        let session_id = self.next_session_id()?;
 
         {
-            let sessions = self
+            let mut sessions = self
                 .sessions
                 .lock()
                 .map_err(|_| BackgroundPtyError::internal("后台 PTY 会话表暂时不可用"))?;
-            if sessions.len() >= MAX_SESSIONS {
-                return Err(BackgroundPtyError::conflict(
-                    "LIMIT_EXCEEDED",
-                    format!("后台 PTY 会话最多 {MAX_SESSIONS} 个"),
-                ));
-            }
+            evict_oldest_exited_if_full(&mut sessions)?;
         }
+        let session_id = self.next_session_id()?;
 
         let pty_system = native_pty_system();
         let pair = pty_system
@@ -252,21 +253,23 @@ impl BackgroundPtyService {
                 .sessions
                 .lock()
                 .map_err(|_| BackgroundPtyError::internal("后台 PTY 会话表暂时不可用"))?;
-            if sessions.len() >= MAX_SESSIONS {
-                Some(format!("后台 PTY 会话最多 {MAX_SESSIONS} 个"))
-            } else {
-                match sessions.entry(session_id) {
+            match evict_oldest_exited_if_full(&mut sessions) {
+                Err(error) => Some(error),
+                Ok(()) => match sessions.entry(session_id) {
                     Entry::Vacant(entry) => {
                         entry.insert(Arc::clone(&session));
                         None
                     }
-                    Entry::Occupied(_) => Some("后台 PTY 会话标识冲突，请重试".to_string()),
+                    Entry::Occupied(_) => Some(BackgroundPtyError::conflict(
+                        "LIMIT_EXCEEDED",
+                        "后台 PTY 会话标识冲突，请重试",
+                    )),
                 }
             }
         };
-        if let Some(message) = insertion_error {
+        if let Some(error) = insertion_error {
             session.force_shutdown();
-            return Err(BackgroundPtyError::conflict("LIMIT_EXCEEDED", message));
+            return Err(error);
         }
         if let Err(error) = spawn_watcher(&session) {
             if let Ok(mut sessions) = self.sessions.lock() {
@@ -504,6 +507,35 @@ impl BackgroundPtyService {
             "无法生成唯一的后台 PTY 会话标识",
         ))
     }
+}
+
+fn evict_oldest_exited_if_full(
+    sessions: &mut HashMap<String, Arc<ManagedPtySession>>,
+) -> Result<(), BackgroundPtyError> {
+    if sessions.len() < MAX_SESSIONS {
+        return Ok(());
+    }
+
+    let oldest_exited = sessions
+        .iter()
+        .filter_map(|(session_id, session)| {
+            let state = session.state.lock().ok()?;
+            if state.status == BackgroundPtyState::Exited {
+                Some((session.created_at_ms, session_id.clone()))
+            } else {
+                None
+            }
+        })
+        .min();
+
+    let Some((_, session_id)) = oldest_exited else {
+        return Err(BackgroundPtyError::conflict(
+            "LIMIT_EXCEEDED",
+            format!("后台 PTY 会话最多 {MAX_SESSIONS} 个"),
+        ));
+    };
+    sessions.remove(&session_id);
+    Ok(())
 }
 
 impl Drop for BackgroundPtyService {
@@ -1394,6 +1426,137 @@ mod tests {
             validate_input(&too_long).unwrap_err().code,
             "LIMIT_EXCEEDED"
         );
+    }
+
+    fn synthetic_session(
+        id: &str,
+        created_at_ms: u64,
+        status: BackgroundPtyState,
+    ) -> Arc<ManagedPtySession> {
+        let writer = PtyWriter::spawn(Box::new(std::io::sink())).unwrap();
+        let (exit_code, exit_reason, stop_error) = match status {
+            BackgroundPtyState::Exited => (Some(0), Some("exited".to_string()), None),
+            BackgroundPtyState::StopFailed => (None, None, Some("stop failed".to_string())),
+            BackgroundPtyState::Running => (None, None, None),
+        };
+        Arc::new(ManagedPtySession {
+            id: id.into(),
+            created_at_ms,
+            state: Mutex::new(SessionState {
+                process: None,
+                rows: 24,
+                cols: 80,
+                status,
+                root_pid: Some(123),
+                exit_code,
+                exit_reason,
+                stop_error,
+                stop_in_progress: false,
+            }),
+            writer,
+            output: Arc::new(Mutex::new(OutputBuffer::default())),
+            reader_done: Arc::new((Mutex::new(true), Condvar::new())),
+            input_in_flight: Arc::new(AtomicBool::new(false)),
+        })
+    }
+
+    #[test]
+    fn capacity_evicts_oldest_exited_session_and_allows_seventeenth_start() {
+        let service = BackgroundPtyService::new();
+        {
+            let mut sessions = service.sessions.lock().unwrap();
+            sessions.insert(
+                "pty-running-oldest".into(),
+                synthetic_session("pty-running-oldest", 1, BackgroundPtyState::Running),
+            );
+            sessions.insert(
+                "pty-stop-failed".into(),
+                synthetic_session("pty-stop-failed", 2, BackgroundPtyState::StopFailed),
+            );
+            sessions.insert(
+                "pty-exited-b".into(),
+                synthetic_session("pty-exited-b", 100, BackgroundPtyState::Exited),
+            );
+            sessions.insert(
+                "pty-exited-a".into(),
+                synthetic_session("pty-exited-a", 100, BackgroundPtyState::Exited),
+            );
+            for index in 0..12 {
+                let id = format!("pty-exited-new-{index:02}");
+                sessions.insert(
+                    id.clone(),
+                    synthetic_session(&id, 101 + index as u64, BackgroundPtyState::Exited),
+                );
+            }
+        }
+        assert_eq!(service.sessions.lock().unwrap().len(), MAX_SESSIONS);
+
+        let program = std::env::current_exe()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let cwd = std::env::current_dir()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let started = service
+            .start(StartRequest {
+                program,
+                args: vec!["--help".into()],
+                cwd,
+                rows: 24,
+                cols: 80,
+            })
+            .expect("a full table with an exited session must allow the seventeenth start");
+
+        assert_eq!(
+            service.snapshot("pty-exited-a").unwrap_err().code,
+            "NOT_FOUND"
+        );
+        assert!(service.snapshot("pty-exited-b").is_ok());
+        assert!(service.snapshot("pty-running-oldest").is_ok());
+        assert!(service.snapshot("pty-stop-failed").is_ok());
+        let listed = service.list().unwrap();
+        assert_eq!(listed.len(), MAX_SESSIONS);
+        assert!(listed.iter().any(|session| session.session_id == started.session_id));
+    }
+
+    #[test]
+    fn capacity_does_not_evict_running_or_stop_failed_sessions() {
+        let service = BackgroundPtyService::new();
+        let mut ids = Vec::new();
+        {
+            let mut sessions = service.sessions.lock().unwrap();
+            for index in 0..MAX_SESSIONS {
+                let id = format!("pty-active-{index:02}");
+                let status = if index % 2 == 0 {
+                    BackgroundPtyState::Running
+                } else {
+                    BackgroundPtyState::StopFailed
+                };
+                sessions.insert(id.clone(), synthetic_session(&id, index as u64, status));
+                ids.push(id);
+            }
+        }
+
+        let cwd = std::env::current_dir()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let error = service
+            .start(StartRequest {
+                program: "agentterm-missing-capacity-test-program".into(),
+                args: Vec::new(),
+                cwd,
+                rows: 24,
+                cols: 80,
+            })
+            .unwrap_err();
+        assert_eq!(error.code, "LIMIT_EXCEEDED");
+        assert_eq!(service.list().unwrap().len(), MAX_SESSIONS);
+        for id in ids {
+            assert!(service.snapshot(&id).is_ok(), "{id} must be retained");
+        }
     }
 
     #[test]
