@@ -67,64 +67,155 @@ pub(crate) struct Envelope {
 
 impl Envelope {
     pub(crate) fn decode(cli: Cli, bytes: &[u8]) -> Result<Self, RelayError> {
-        if bytes.len() > crate::task_process::OUTPUT_LIMIT {
-            return Err(RelayError::UnverifiedReport);
-        }
-        let envelope = match cli {
+        match cli {
             Cli::Claude => {
-                serde_json::from_slice(bytes).map_err(|_| RelayError::UnverifiedReport)?
+                if bytes.len() > crate::task_process::OUTPUT_LIMIT {
+                    return Err(RelayError::UnverifiedReport);
+                }
+                let envelope: Self =
+                    serde_json::from_slice(bytes).map_err(|_| RelayError::UnverifiedReport)?;
+                if envelope.kind != "result"
+                    || envelope.subtype != "success"
+                    || envelope.is_error
+                    || !valid_session_id(&envelope.session_id)
+                {
+                    return Err(RelayError::UnverifiedReport);
+                }
+                Ok(envelope)
             }
-            Cli::Codex => Self::decode_codex(bytes)?,
-        };
-        if envelope.kind != "result"
-            || envelope.subtype != "success"
-            || envelope.is_error
-            || envelope.session_id.trim().is_empty()
-            || envelope.session_id.len() > 256
-            || envelope.session_id.chars().any(char::is_control)
-        {
-            return Err(RelayError::UnverifiedReport);
+            Cli::Codex => Self::decode_codex(bytes),
         }
-        Ok(envelope)
     }
 
     fn decode_codex(bytes: &[u8]) -> Result<Self, RelayError> {
-        let invalid = || RelayError::UnverifiedReport;
-        let stream = std::str::from_utf8(bytes).map_err(|_| invalid())?;
+        let mut progress = CodexEnvelopeProgress::default();
+        if bytes.len() > crate::task_process::OUTPUT_LIMIT {
+            return Err(progress.error(CodexEnvelopeStage::Oversized));
+        }
+        let stream = std::str::from_utf8(bytes)
+            .map_err(|_| progress.error(CodexEnvelopeStage::InvalidUtf8))?;
         let mut session_id = None;
         let mut started = false;
         let mut completed = false;
         let mut result = None;
         for line in stream.lines().filter(|line| !line.trim().is_empty()) {
+            progress.events += 1;
             if completed {
-                return Err(invalid());
+                progress.trailing += 1;
+                return Err(progress.error(CodexEnvelopeStage::TrailingEvent));
             }
-            let event: serde_json::Value = serde_json::from_str(line).map_err(|_| invalid())?;
+            let event: serde_json::Value = serde_json::from_str(line)
+                .map_err(|_| progress.error(CodexEnvelopeStage::MalformedJson))?;
             match event["type"].as_str() {
                 Some("thread.started") if session_id.is_none() && !started => {
-                    session_id = Some(event["thread_id"].as_str().ok_or_else(invalid)?.to_owned());
+                    let thread_id = event["thread_id"]
+                        .as_str()
+                        .ok_or_else(|| progress.error(CodexEnvelopeStage::InvalidThreadId))?;
+                    if !valid_session_id(thread_id) {
+                        return Err(progress.error(CodexEnvelopeStage::InvalidThreadId));
+                    }
+                    session_id = Some(thread_id.to_owned());
                 }
                 Some("turn.started") if session_id.is_some() && !started => started = true,
                 Some("item.completed") if started => {
                     let item = &event["item"];
                     if item["type"].as_str() == Some("agent_message") {
-                        result = Some(item["text"].as_str().ok_or_else(invalid)?.to_owned());
+                        progress.messages += 1;
+                        let text = item["text"]
+                            .as_str()
+                            .ok_or_else(|| progress.error(CodexEnvelopeStage::InvalidItem))?;
+                        result = Some(text.to_owned());
+                    } else if is_codex_warning_item(&event) {
+                        progress.warnings += 1;
                     }
+                }
+                Some("item.completed")
+                    if session_id.is_some() && !started && is_codex_warning_item(&event) =>
+                {
+                    progress.warnings += 1;
+                }
+                Some("item.completed") if session_id.is_some() => {
+                    if event["item"]["type"].as_str() == Some("agent_message") {
+                        progress.messages += 1;
+                    }
+                    return Err(progress.error(CodexEnvelopeStage::UnexpectedEvent));
                 }
                 Some("item.started" | "item.updated") if started => {}
                 Some("turn.completed") if started && result.is_some() => completed = true,
-                _ => return Err(invalid()),
+                _ => return Err(progress.error(CodexEnvelopeStage::UnexpectedEvent)),
             }
         }
+        if session_id.is_none() {
+            return Err(progress.error(CodexEnvelopeStage::MissingThread));
+        }
+        if !started {
+            return Err(progress.error(CodexEnvelopeStage::MissingTurn));
+        }
+        if result.is_none() {
+            return Err(progress.error(CodexEnvelopeStage::MissingResult));
+        }
         if !completed {
-            return Err(invalid());
+            return Err(progress.error(CodexEnvelopeStage::MissingCompletion));
         }
         Ok(Self {
             kind: "result".into(),
             subtype: "success".into(),
             is_error: false,
-            result: result.ok_or_else(invalid)?,
-            session_id: session_id.ok_or_else(invalid)?,
+            result: result.expect("checked result"),
+            session_id: session_id.expect("checked session"),
+        })
+    }
+}
+
+fn valid_session_id(value: &str) -> bool {
+    !value.trim().is_empty() && value.len() <= 256 && !value.chars().any(char::is_control)
+}
+
+fn is_codex_warning_item(event: &serde_json::Value) -> bool {
+    event["item"]["type"].as_str() == Some("error")
+        && event["item"]["severity"].as_str() == Some("warning")
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CodexEnvelopeStage {
+    Oversized,
+    InvalidUtf8,
+    MalformedJson,
+    MissingThread,
+    InvalidThreadId,
+    UnexpectedEvent,
+    InvalidItem,
+    MissingTurn,
+    MissingResult,
+    MissingCompletion,
+    TrailingEvent,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CodexEnvelopeDiagnostic {
+    pub stage: CodexEnvelopeStage,
+    pub events: usize,
+    pub warnings: usize,
+    pub messages: usize,
+    pub trailing: usize,
+}
+
+#[derive(Default)]
+struct CodexEnvelopeProgress {
+    events: usize,
+    warnings: usize,
+    messages: usize,
+    trailing: usize,
+}
+
+impl CodexEnvelopeProgress {
+    fn error(&self, stage: CodexEnvelopeStage) -> RelayError {
+        RelayError::UnverifiedCodexEnvelope(CodexEnvelopeDiagnostic {
+            stage,
+            events: self.events,
+            warnings: self.warnings,
+            messages: self.messages,
+            trailing: self.trailing,
         })
     }
 }
@@ -139,6 +230,7 @@ pub enum RelayError {
     Ledger(String),
     Process(ProcessError),
     UnverifiedReport,
+    UnverifiedCodexEnvelope(CodexEnvelopeDiagnostic),
     ReusedSession,
     Document(String),
 }

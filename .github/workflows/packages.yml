@@ -512,7 +512,7 @@ jobs:
     if: inputs.platform != 'macos'
     needs: [desktop, windows-codex-reference]
     runs-on: windows-latest
-    timeout-minutes: 12
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
@@ -529,9 +529,27 @@ jobs:
           $setup = Start-Process -FilePath $installers[0].FullName -ArgumentList "/S /D=$install" -WindowStyle Hidden -Wait -PassThru
           if ($setup.ExitCode -ne 0) { throw "NSIS failed with exit code $($setup.ExitCode)" }
           "AGENTTERM_NATIVE_ACCEPTANCE_EXE=$(Join-Path $install 'agentterm.exe')" >> $env:GITHUB_ENV
+      - name: Install official Claude Code and Codex CLIs for data workbench
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $probe = Join-Path $env:RUNNER_TEMP 'agentterm-data-workbench-cli'
+          if (Test-Path -LiteralPath $probe) { throw 'Data workbench CLI probe directory already exists' }
+          New-Item -ItemType Directory -Force -Path $probe | Out-Null
+          npm install --prefix $probe --no-audit --no-fund --save-exact @anthropic-ai/claude-code@2.1.358 @openai/codex@0.180.0
+          $claude = Join-Path $probe 'node_modules/@anthropic-ai/claude-code-win32-x64/claude.exe'
+          $codex = Join-Path $probe 'node_modules/@openai/codex-win32-x64/vendor/x86_64-pc-windows-msvc/bin/codex.exe'
+          if (-not (Test-Path -LiteralPath $claude -PathType Leaf)) { throw 'Claude Code binary missing' }
+          if (-not (Test-Path -LiteralPath $codex -PathType Leaf)) { throw 'Codex CLI binary missing' }
+          $claudeVersion = (& $claude --version) -join "`n"
+          if ($claudeVersion -notmatch '2\.1\.358') { throw 'Claude Code version did not match 2.1.358' }
+          $codexVersion = (& $codex --version) -join "`n"
+          if ($codexVersion -notmatch '0\.180\.0') { throw 'Codex CLI version did not match 0.180.0' }
+          "AGENTTERM_TEAM_CLAUDE_BIN=$claude" >> $env:GITHUB_ENV
+          "AGENTTERM_TEAM_CODEX_BIN=$codex" >> $env:GITHUB_ENV
       - name: Verify installed Windows data workbench
         shell: pwsh
-        timeout-minutes: 7
+        timeout-minutes: 12
         run: python scripts/check-native-codex.py --desktop-data
 
   publish-npm:
