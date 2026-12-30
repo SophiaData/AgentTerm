@@ -147,10 +147,7 @@ function RunSource({
   source: NonNullable<ScheduledTask["runs"][number]["playbook"]>;
 }) {
   return (
-    <PlaybookParameterSource
-      binding={source}
-      prompt={source.prompt}
-    />
+    <PlaybookParameterSource binding={source} prompt={source.prompt} />
   );
 }
 
@@ -166,8 +163,7 @@ export default function PlaybookWorkspace({
   const [parameters, setParameters] = useState<Record<string, string>>({});
   const [preview, setPreview] = useState<PlaybookExpansion | null>(null);
   const [mode, setMode] = useState<"create" | "edit" | null>(null);
-  const [editor, setEditor] =
-    useState<PlaybookEditorState>(EMPTY_EDITOR);
+  const [editor, setEditor] = useState<PlaybookEditorState>(EMPTY_EDITOR);
   const [scheduleForm, setScheduleForm] =
     useState<ScheduleFormState>(EMPTY_SCHEDULE_FORM);
   const [loading, setLoading] = useState(true);
@@ -182,9 +178,7 @@ export default function PlaybookWorkspace({
       const { invoke } = await import("@tauri-apps/api/core");
       const [storedPlaybooks, snapshot] = await Promise.all([
         invoke<Playbook[]>("playbook_list"),
-        invoke<[ScheduledTask[], string | null]>(
-          "scheduled_tasks_snapshot",
-        ),
+        invoke<[ScheduledTask[], string | null]>("scheduled_tasks_snapshot"),
       ]);
       if (version !== loadVersion.current) return;
       setPlaybooks(storedPlaybooks);
@@ -246,10 +240,7 @@ export default function PlaybookWorkspace({
   const selectedPlaybook = playbooks.find(
     (playbook) => playbook.id === selectedId,
   );
-  const selectedStoredVersion = versionFor(
-    selectedPlaybook,
-    selectedVersion,
-  );
+  const selectedStoredVersion = versionFor(selectedPlaybook, selectedVersion);
   const selectedTaskCount = tasks.filter((task) => task.playbook).length;
   const canPreview = Boolean(
     selectedPlaybook &&
@@ -311,10 +302,7 @@ export default function PlaybookWorkspace({
     setFeedback(null);
   }
 
-  function updateParameter(
-    index: number,
-    patch: Partial<ParameterEditor>,
-  ) {
+  function updateParameter(index: number, patch: Partial<ParameterEditor>) {
     setEditor((current) => ({
       ...current,
       parameters: current.parameters.map((parameter, itemIndex) =>
@@ -435,15 +423,12 @@ export default function PlaybookWorkspace({
     setFeedback(null);
     try {
       const { invoke } = await import("@tauri-apps/api/core");
-      const expansion = await invoke<PlaybookExpansion>(
-        "playbook_preview",
-        {
-          id: selectedPlaybook.id,
-          version: selectedStoredVersion.version,
-          revision: selectedStoredVersion.revision,
-          parameters,
-        },
-      );
+      const expansion = await invoke<PlaybookExpansion>("playbook_preview", {
+        id: selectedPlaybook.id,
+        version: selectedStoredVersion.version,
+        revision: selectedStoredVersion.revision,
+        parameters,
+      });
       setPreview(expansion);
     } catch (cause) {
       setPreview(null);
@@ -453,17 +438,13 @@ export default function PlaybookWorkspace({
     }
   }
 
-  function updateSchedule(
-    patch: Partial<ScheduleFormState>,
-  ) {
+  function updateSchedule(patch: Partial<ScheduleFormState>) {
     setScheduleForm((current) => ({ ...current, ...patch }));
   }
 
   async function createTask() {
     if (busy || !preview) return;
-    const project = projects.find(
-      (item) => item.id === scheduleForm.projectId,
-    );
+    const project = projects.find((item) => item.id === scheduleForm.projectId);
     if (!project) {
       setError("请选择已登记的项目");
       return;
@@ -554,10 +535,7 @@ export default function PlaybookWorkspace({
       } as Partial<ScheduleFormState>);
 
   return (
-    <section
-      className="playbook-workspace"
-      aria-label="Playbook 与定时任务"
-    >
+    <section className="playbook-workspace" aria-label="Playbook 与定时任务">
       <div className="autopilot-card-heading">
         <div>
           <h2>Playbook 指令模板</h2>
@@ -586,18 +564,12 @@ export default function PlaybookWorkspace({
       </div>
 
       {error ? (
-        <div className="at-inline-error" role="alert">
-          {error}
-        </div>
+        <div className="at-inline-error" role="alert">{error}</div>
       ) : null}
       {feedback ? (
-        <div className="at-inline-feedback" role="status">
-          {feedback}
-        </div>
+        <div className="at-inline-feedback" role="status">{feedback}</div>
       ) : null}
-      {loading ? (
-        <p className="playbook-muted">正在读取本地 Playbook…</p>
-      ) : null}
+      {loading ? <p className="playbook-muted">正在读取本地 Playbook…</p> : null}
 
       {mode ? (
         <section className="autopilot-card" aria-label="编辑 Playbook">
@@ -675,10 +647,7 @@ export default function PlaybookWorkspace({
               <p className="playbook-muted">当前模板不使用参数。</p>
             )}
             {editor.parameters.map((parameter, index) => (
-              <div
-                className="playbook-parameter-row"
-                key={index}
-              >
+              <div className="playbook-parameter-row" key={index}>
                 <label className="autopilot-field">
                   <span>参数名</span>
                   <input
@@ -783,10 +752,7 @@ export default function PlaybookWorkspace({
                   {[...(selectedPlaybook?.versions ?? [])]
                     .reverse()
                     .map((version) => (
-                      <option
-                        key={version.version}
-                        value={version.version}
-                      >
+                      <option key={version.version} value={version.version}>
                         v{version.version} · r{version.revision} ·{" "}
                         {version.name}
                       </option>
@@ -829,10 +795,7 @@ export default function PlaybookWorkspace({
           {selectedStoredVersion ? (
             <>
               {selectedStoredVersion.parameters.map((parameter) => (
-                <label
-                  className="autopilot-field"
-                  key={parameter.name}
-                >
+                <label className="autopilot-field" key={parameter.name}>
                   <span>
                     {parameter.label}（{parameter.name}，最多{" "}
                     {parameter.maxLength} 字符）
@@ -852,9 +815,7 @@ export default function PlaybookWorkspace({
                 </label>
               ))}
               {selectedStoredVersion.parameters.length ? null : (
-                <p className="playbook-muted">
-                  此版本没有参数，可直接展开。
-                </p>
+                <p className="playbook-muted">此版本没有参数，可直接展开。</p>
               )}
               <button
                 type="button"
@@ -867,19 +828,13 @@ export default function PlaybookWorkspace({
               {preview ? (
                 <div className="playbook-preview" aria-live="polite">
                   <div className="playbook-preview-meta">
-                    <strong>
-                      v{preview.version} · r{preview.revision}
-                    </strong>
+                    <strong>v{preview.version} · r{preview.revision}</strong>
                     <span>
                       参数摘要 {shortDigest(preview.parametersSha256)}
                     </span>
-                    <span>
-                      指令摘要 {shortDigest(preview.promptSha256)}
-                    </span>
+                    <span>指令摘要 {shortDigest(preview.promptSha256)}</span>
                   </div>
-                  <pre aria-label="展开后的指令预览">
-                    {preview.prompt}
-                  </pre>
+                  <pre aria-label="展开后的指令预览">{preview.prompt}</pre>
                 </div>
               ) : (
                 <p className="playbook-muted">
@@ -902,10 +857,7 @@ export default function PlaybookWorkspace({
         <div className="playbook-schedule-grid">
           <label className="autopilot-field">
             <span>任务名称</span>
-            <input
-              value={scheduleForm.name}
-              onChange={inputChange("name")}
-            />
+            <input value={scheduleForm.name} onChange={inputChange("name")} />
           </label>
           <label className="autopilot-field">
             <span>项目</span>
@@ -913,9 +865,7 @@ export default function PlaybookWorkspace({
               value={scheduleForm.projectId}
               onChange={inputChange("projectId")}
             >
-              {projects.length ? null : (
-                <option value="">请先登记项目</option>
-              )}
+              {projects.length ? null : <option value="">请先登记项目</option>}
               {projects.map((project) => (
                 <option key={project.id} value={project.id}>
                   {project.name}
@@ -1054,14 +1004,10 @@ export default function PlaybookWorkspace({
                   {task.runs.length ? (
                     <div className="playbook-run-list">
                       {task.runs.map((run, index) => (
-                        <details
-                          key={`${task.id}-${run.startedAtMs}-${index}`}
-                        >
+                        <details key={`${task.id}-${run.startedAtMs}-${index}`}>
                           <summary>
                             {run.status} ·{" "}
-                            {new Date(
-                              run.finishedAtMs,
-                            ).toLocaleString("zh-CN")}
+                            {new Date(run.finishedAtMs).toLocaleString("zh-CN")}
                           </summary>
                           {run.playbook ? (
                             <RunSource source={run.playbook} />

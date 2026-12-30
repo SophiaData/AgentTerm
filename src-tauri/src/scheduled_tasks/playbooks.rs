@@ -149,11 +149,7 @@ pub(crate) fn normalize_playbook_draft(
         "Playbook 说明",
         PLAYBOOK_DESCRIPTION_LIMIT,
     )?;
-    let template = clean_visible_text(
-        &draft.template,
-        "Playbook 模板",
-        PLAYBOOK_TEMPLATE_LIMIT,
-    )?;
+    let template = clean_visible_text(&draft.template, "Playbook 模板", PLAYBOOK_TEMPLATE_LIMIT)?;
     ensure_no_embedded_credentials(&template, "Playbook 模板")?;
     if draft.parameters.len() > PLAYBOOK_PARAMETER_LIMIT {
         return Err(format!(
@@ -279,9 +275,7 @@ pub(crate) fn render_playbook(
         }
     }
     if prompt.chars().count() > TEXT_LIMIT {
-        return Err(format!(
-            "Playbook 展开后的指令超过 {TEXT_LIMIT} 个字符"
-        ));
+        return Err(format!("Playbook 展开后的指令超过 {TEXT_LIMIT} 个字符"));
     }
     if prompt.starts_with('-') {
         return Err("Playbook 展开后的指令不能以命令选项符号 - 开头".into());
@@ -345,9 +339,7 @@ pub(crate) fn validate_run_playbook(binding: &ScheduledRunPlaybook) -> Result<()
     Ok(())
 }
 
-pub(crate) fn task_binding_from_expansion(
-    expansion: &PlaybookExpansion,
-) -> ScheduledTaskPlaybook {
+pub(crate) fn task_binding_from_expansion(expansion: &PlaybookExpansion) -> ScheduledTaskPlaybook {
     ScheduledTaskPlaybook {
         playbook_id: expansion.playbook_id.clone(),
         version: expansion.version,
@@ -375,8 +367,7 @@ pub(crate) fn run_playbook_source(task: &ScheduledTask) -> Option<ScheduledRunPl
 pub(crate) fn new_playbook_id(playbooks: &[Playbook]) -> Result<String, String> {
     for _ in 0..8 {
         let mut bytes = [0_u8; 16];
-        getrandom::fill(&mut bytes)
-            .map_err(|error| format!("无法生成 Playbook 标识：{error}"))?;
+        getrandom::fill(&mut bytes).map_err(|error| format!("无法生成 Playbook 标识：{error}"))?;
         let id = format!("pb-{}", hex(&bytes));
         if playbooks.iter().all(|playbook| playbook.id != id) {
             return Ok(id);
@@ -548,10 +539,7 @@ fn normalize_parameter_values(
         .map(|parameter| parameter.name.as_str())
         .collect();
     if parameters.len() != declared.len() {
-        return Err(format!(
-            "Playbook 需要且仅需要 {} 个参数",
-            declared.len()
-        ));
+        return Err(format!("Playbook 需要且仅需要 {} 个参数", declared.len()));
     }
     for name in parameters.keys() {
         if !declared.contains(name.as_str()) {
@@ -651,10 +639,7 @@ fn parse_template(
     }
     for parameter in parameters {
         if !referenced.contains(&parameter.name) {
-            return Err(format!(
-                "Playbook 参数 {} 未在模板中引用",
-                parameter.name
-            ));
+            return Err(format!("Playbook 参数 {} 未在模板中引用", parameter.name));
         }
     }
     Ok(parts)
@@ -705,7 +690,9 @@ fn is_hidden_char(ch: char) -> bool {
 
 fn ensure_no_embedded_credentials(value: &str, label: &str) -> Result<(), String> {
     if contains_embedded_credentials(value) {
-        return Err(format!("{label}疑似包含凭据；Playbook 不存储口令、令牌或 Cookie"));
+        return Err(format!(
+            "{label}疑似包含凭据；Playbook 不存储口令、令牌或 Cookie"
+        ));
     }
     Ok(())
 }
@@ -783,8 +770,8 @@ fn valid_sha256(value: &str) -> bool {
 }
 
 fn parameters_digest(parameters: &BTreeMap<String, String>) -> Result<String, String> {
-    let bytes = serde_json::to_vec(parameters)
-        .map_err(|_| "Playbook 参数无法计算摘要".to_string())?;
+    let bytes =
+        serde_json::to_vec(parameters).map_err(|_| "Playbook 参数无法计算摘要".to_string())?;
     Ok(sha256_hex(&bytes))
 }
 

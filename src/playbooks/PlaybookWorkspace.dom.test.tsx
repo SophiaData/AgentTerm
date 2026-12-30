@@ -85,12 +85,7 @@ describe("PlaybookWorkspace", () => {
             id: "pb-test-1",
             revision: 1,
             versions: [
-              version(
-                1,
-                1,
-                "每日汇总",
-                "汇总 {{project}} 的发布状态",
-              ),
+              version(1, 1, "每日汇总", "汇总 {{project}} 的发布状态"),
             ],
           };
           stored.push(createdBook);
@@ -148,10 +143,7 @@ describe("PlaybookWorkspace", () => {
       ),
     ).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "新建 Playbook" }));
-    await user.type(
-      screen.getByLabelText("Playbook 名称"),
-      "每日汇总",
-    );
+    await user.type(screen.getByLabelText("Playbook 名称"), "每日汇总");
     fireEvent.change(screen.getByLabelText(/模板文本/), {
       target: { value: "汇总 {{project}} 的发布状态" },
     });
@@ -186,9 +178,7 @@ describe("PlaybookWorkspace", () => {
       /项目（project，最多 64 字符）/,
     );
     await user.type(parameterInput, "数据仓库");
-    await user.click(
-      screen.getByRole("button", { name: "展开并预览" }),
-    );
+    await user.click(screen.getByRole("button", { name: "展开并预览" }));
     expect(
       (await screen.findByLabelText("展开后的指令预览")).textContent,
     ).toBe("汇总 数据仓库 的发布状态");
@@ -265,10 +255,7 @@ describe("PlaybookWorkspace", () => {
     const user = userEvent.setup();
     render(<PlaybookWorkspace projects={[project]} />);
 
-    await user.selectOptions(
-      await screen.findByLabelText("版本"),
-      "1",
-    );
+    await user.selectOptions(await screen.findByLabelText("版本"), "1");
     await user.click(
       screen.getByRole("button", { name: "编辑并保存为新版本" }),
     );
@@ -297,9 +284,7 @@ describe("PlaybookWorkspace", () => {
         },
       }),
     );
-    expect(
-      await screen.findByText(/v3 · r3 · 第三版/),
-    ).toBeTruthy();
+    expect(await screen.findByText(/v3 · r3 · 第三版/)).toBeTruthy();
   });
 
   it("renders task and run provenance read-only", async () => {

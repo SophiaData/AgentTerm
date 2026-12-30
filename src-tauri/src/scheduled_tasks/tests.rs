@@ -194,7 +194,9 @@ fn playbook_scheduler(tag: &str) -> (Scheduler, std::path::PathBuf, std::path::P
     ));
     let scheduler = Scheduler::default();
     scheduler.configure(task_path.clone()).unwrap();
-    scheduler.configure_playbooks(playbook_path.clone()).unwrap();
+    scheduler
+        .configure_playbooks(playbook_path.clone())
+        .unwrap();
     (scheduler, task_path, playbook_path)
 }
 
@@ -330,7 +332,11 @@ fn playbook_preview_validates_exact_revision_parameters_and_lengths() {
             .unwrap_err()
             .contains("精确版本不存在")
     );
-    assert!(scheduler.preview_playbook("bad id", 1, 1, &parameters).is_err());
+    assert!(
+        scheduler
+            .preview_playbook("bad id", 1, 1, &parameters)
+            .is_err()
+    );
 
     let mut extra = parameters.clone();
     extra.insert("extra".into(), "多余".into());
@@ -342,7 +348,11 @@ fn playbook_preview_validates_exact_revision_parameters_and_lengths() {
     );
     let mut missing = parameters.clone();
     missing.remove("focus");
-    assert!(scheduler.preview_playbook(&playbook.id, 1, 1, &missing).is_err());
+    assert!(
+        scheduler
+            .preview_playbook(&playbook.id, 1, 1, &missing)
+            .is_err()
+    );
     let mut too_long = parameters.clone();
     too_long.insert("project".into(), "x".repeat(65));
     assert!(
@@ -377,9 +387,7 @@ fn playbook_preview_validates_exact_revision_parameters_and_lengths() {
     let long_template = format!("{} {{{{project}}}}", "字".repeat(1_900));
     let mut long_draft = playbook_draft("长模板", &long_template);
     long_draft.parameters[0].max_length = 200;
-    let long_playbook = scheduler
-        .create_playbook(long_draft)
-        .unwrap();
+    let long_playbook = scheduler.create_playbook(long_draft).unwrap();
     let long_parameters = BTreeMap::from([("project".to_string(), "字".repeat(200))]);
     assert!(
         scheduler

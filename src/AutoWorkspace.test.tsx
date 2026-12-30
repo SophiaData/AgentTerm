@@ -68,9 +68,7 @@ describe("AutoWorkspace", () => {
       ),
     ).toBeTruthy();
     expect(mocks.invoke).toHaveBeenCalledWith("playbook_list");
-    expect(mocks.invoke).toHaveBeenCalledWith(
-      "scheduled_tasks_snapshot",
-    );
+    expect(mocks.invoke).toHaveBeenCalledWith("scheduled_tasks_snapshot");
   });
 
   it("loads rules and exposes the dry-run safety path as feedback, not an error", async () => {

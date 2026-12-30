@@ -292,8 +292,7 @@ impl Scheduler {
     ) -> Result<PlaybookExpansion, String> {
         let mut inner = self.lock()?;
         load_playbooks_if_configured(&mut inner)?;
-        let (playbook, stored) =
-            find_playbook_version(&inner.playbooks, id, version, revision)?;
+        let (playbook, stored) = find_playbook_version(&inner.playbooks, id, version, revision)?;
         render_playbook(playbook, stored, parameters)
     }
 
@@ -373,8 +372,7 @@ impl Scheduler {
         if is_head_rule(&existing) && existing.runs.iter().any(|run| run.status == "待核实") {
             return Err("Git 事件存在待核实的派发，请先核对原运行".into());
         }
-        let mut updated =
-            normalize_draft_with_playbooks(draft, Some(&existing), &inner.playbooks)?;
+        let mut updated = normalize_draft_with_playbooks(draft, Some(&existing), &inner.playbooks)?;
         if is_head_rule(&updated) || is_head_rule(&existing) {
             // Any edit of an event rule requires explicit re-enablement.
             updated.enabled = false;
@@ -834,8 +832,7 @@ fn normalize_draft_with_playbooks(
                 binding.version,
                 binding.revision,
             )?;
-            let expansion =
-                render_playbook(stored_playbook, stored_version, &binding.parameters)?;
+            let expansion = render_playbook(stored_playbook, stored_version, &binding.parameters)?;
             if !draft.prompt.trim().is_empty() && draft.prompt != expansion.prompt {
                 return Err("Playbook 展开预览已过期，请重新预览后再保存".into());
             }
@@ -931,14 +928,14 @@ mod storage;
 pub(crate) use autopilot_dispatch::*;
 use git_events::{GIT_HEAD_EVENT, event_intent, lookup_event_run, valid_head};
 pub(crate) use git_events::{is_head_rule, registered_head};
-pub use playbooks::{
-    Playbook, PlaybookDraft, PlaybookExpansion, PlaybookParameter, PlaybookParameterKind,
-    PlaybookTaskBindingDraft, PlaybookVersion, ScheduledRunPlaybook, ScheduledTaskPlaybook,
-};
 pub(crate) use playbooks::{
     PLAYBOOK_VERSION_LIMIT, find_playbook_version, new_playbook_id, normalize_playbook_draft,
     read_playbook_store, render_playbook, run_playbook_source, task_binding_from_expansion,
     validate_playbooks, validate_run_playbook, validate_task_playbook, write_playbook_store,
+};
+pub use playbooks::{
+    Playbook, PlaybookDraft, PlaybookExpansion, PlaybookParameter, PlaybookParameterKind,
+    PlaybookTaskBindingDraft, PlaybookVersion, ScheduledRunPlaybook, ScheduledTaskPlaybook,
 };
 pub(crate) use schedule::*;
 pub(crate) use storage::*;

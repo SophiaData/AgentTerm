@@ -1117,8 +1117,8 @@ mod tests {
         process_request,
     };
     use crate::scheduled_tasks::{
-        PlaybookDraft, PlaybookParameter, PlaybookParameterKind, ScheduleSpec,
-        ScheduledTaskDraft, Scheduler,
+        PlaybookDraft, PlaybookParameter, PlaybookParameterKind, ScheduleSpec, ScheduledTaskDraft,
+        Scheduler,
     };
     use serde_json::{Value, json};
     use std::collections::HashMap;
@@ -1215,7 +1215,9 @@ mod tests {
         ));
         let scheduler = Scheduler::default();
         scheduler.configure(task_path.clone()).unwrap();
-        scheduler.configure_playbooks(playbook_path.clone()).unwrap();
+        scheduler
+            .configure_playbooks(playbook_path.clone())
+            .unwrap();
         let playbook = scheduler
             .create_playbook(PlaybookDraft {
                 name: "Agent Playbook".into(),
