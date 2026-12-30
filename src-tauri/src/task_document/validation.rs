@@ -10,8 +10,9 @@ use serde::Serialize;
 
 use super::{
     Artifact, Assignment, AttemptEvent, AttemptState, AuthorizationRecord, DiagnosticReportRecord,
-    Document, EVIDENCE_CHECKER_VERSION, ExternalReceipt, FILE_LIMIT, MANUAL_VERIFIED_FAILED,
-    MANUAL_VERIFIED_SUCCEEDED, ManualReconciliation, ProcessIdentity, ReadonlyQueryEvidenceOrigin,
+    Document, EVIDENCE_CHECKER_VERSION, EvidenceGate, ExternalReceipt, FILE_LIMIT,
+    MANUAL_VERIFIED_FAILED, MANUAL_VERIFIED_SUCCEEDED, ManualDecisionKind, ManualReconciliation,
+    ManualReleaseDecision, ProcessIdentity, ReadonlyQueryEvidenceOrigin,
     ReadonlyQueryEvidenceRegistration, SessionLink, TEAM_EVIDENCE_CHECKER_VERSION, TaskPlan,
     TaskSourceIdentity, hash, invalid, io_error, safe_relative, text,
 };
@@ -35,6 +36,59 @@ fn is_team_document(document: &Document) -> bool {
         .events
         .iter()
         .any(|event| event.team.is_some() || is_team_step(&event.step_id))
+}
+
+fn valid_evidence_gate(evidence: &EvidenceGate) -> bool {
+    text(&evidence.checker_version, 120)
+        && evidence.generated_at_ms > 0
+        && evidence.worker_passed
+        && evidence.reviewer_passed
+        && [
+            &evidence.plan_sha256,
+            &evidence.attempt_sha256,
+            &evidence.artifact_sha256,
+        ]
+        .iter()
+        .all(|value| valid_sha(value))
+}
+
+fn manual_completion_checker_allowed(evidence: &EvidenceGate, document: &Document) -> bool {
+    if evidence.checker_version == EVIDENCE_CHECKER_VERSION {
+        true
+    } else if evidence.checker_version == TEAM_EVIDENCE_CHECKER_VERSION {
+        is_team_document(document)
+    } else {
+        false
+    }
+}
+
+fn evidence_matches_plan_and_artifact_prefix(
+    evidence: &EvidenceGate,
+    document: &Document,
+    prefix_len: u64,
+) -> bool {
+    let Ok(prefix_len) = usize::try_from(prefix_len) else {
+        return false;
+    };
+    let Some(artifacts) = document.artifacts.get(..prefix_len) else {
+        return false;
+    };
+    let Ok(plan) = serde_json::to_vec(&document.plan) else {
+        return false;
+    };
+    // Match evidence_gate and evidence_valid_document: each artifact is
+    // serialized to bytes before the vector itself is hashed.
+    let Ok(artifacts) = artifacts
+        .iter()
+        .map(serde_json::to_vec)
+        .collect::<Result<Vec<_>, _>>()
+    else {
+        return false;
+    };
+    let Ok(artifacts) = serde_json::to_vec(&artifacts) else {
+        return false;
+    };
+    evidence.plan_sha256 == hash(&plan) && evidence.artifact_sha256 == hash(&artifacts)
 }
 
 #[derive(Serialize)]
@@ -720,26 +774,17 @@ pub(super) fn validate_document(document: &Document) -> Result<(), String> {
         || document.session_link_history.len() > 32
         || document.readonly_query_evidence.len() > 32
         || document.diagnostic_reports.len() > 32
+        || document.manual_decisions.len() > 32
+        || (document.manual_decisions.len() == 32
+            && !document
+                .manual_decisions
+                .last()
+                .is_some_and(|decision| decision.kind == ManualDecisionKind::ManualEnd))
     {
         return Err(invalid());
     }
     if let Some(evidence) = &document.evidence
-        && (!text(&evidence.checker_version, 120)
-            || evidence.generated_at_ms == 0
-            || !evidence.worker_passed
-            || !evidence.reviewer_passed
-            || ![
-                &evidence.plan_sha256,
-                &evidence.attempt_sha256,
-                &evidence.artifact_sha256,
-            ]
-            .iter()
-            .all(|value| {
-                value.len() == 64
-                    && value
-                        .bytes()
-                        .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
-            }))
+        && !valid_evidence_gate(evidence)
     {
         return Err(invalid());
     }
@@ -847,6 +892,64 @@ pub(super) fn validate_document(document: &Document) -> Result<(), String> {
         validate_diagnostic_report_record(report, document)?;
         if !report_ids.insert(&report.artifact_id) {
             return Err(invalid());
+        }
+    }
+    let mut decision_ids = std::collections::HashSet::new();
+    let mut previous_decision_revision = 0;
+    for decision in &document.manual_decisions {
+        if decision.document_revision <= previous_decision_revision {
+            return Err(invalid());
+        }
+        previous_decision_revision = decision.document_revision;
+        validate_manual_release_decision(decision, document)?;
+        if !decision_ids.insert(&decision.decision_id) {
+            return Err(invalid());
+        }
+    }
+    Ok(())
+}
+
+fn validate_manual_release_decision(
+    decision: &ManualReleaseDecision,
+    document: &Document,
+) -> Result<(), String> {
+    if decision.task_id != document.plan.task_id
+        || decision.generation != document.plan.generation
+        || decision.project_id != document.plan.project_id
+        || decision.document_revision == 0
+        || decision.document_revision >= document.revision
+        || decision.ledger_revision == 0
+        || decision.decided_at_ms == 0
+    {
+        return Err(invalid());
+    }
+    if decision.decision_id != decision.calculated_decision_id().map_err(|_| invalid())? {
+        return Err(invalid());
+    }
+    match decision.kind {
+        ManualDecisionKind::ManualCompletion => {
+            let Some(evidence) = decision.evidence.as_ref() else {
+                return Err(invalid());
+            };
+            let Some(binding) = decision.artifact_binding.as_ref() else {
+                return Err(invalid());
+            };
+            if !valid_evidence_gate(evidence)
+                || !manual_completion_checker_allowed(evidence, document)
+                || !binding.prefix_matches_document(document)
+                || !evidence_matches_plan_and_artifact_prefix(
+                    evidence,
+                    document,
+                    binding.prefix_len,
+                )
+            {
+                return Err(invalid());
+            }
+        }
+        ManualDecisionKind::ManualEnd => {
+            if decision.evidence.is_some() || decision.artifact_binding.is_some() {
+                return Err(invalid());
+            }
         }
     }
     Ok(())

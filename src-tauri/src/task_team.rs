@@ -634,6 +634,7 @@ mod tests {
             external_receipts: Vec::new(),
             readonly_query_evidence: Vec::new(),
             diagnostic_reports: Vec::new(),
+            manual_decisions: Vec::new(),
         }
     }
 
