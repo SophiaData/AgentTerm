@@ -84,3 +84,7 @@
 <!-- 任务 71 保持独立编号。 -->
 
 71. **Daemon 后台 PTY 契约扩展（待创建独立 PR）**。在默认关闭的后台 PTY 服务上增加可选客户端 `sessionId`、持久 `pty/blockInput`、仅限 `Exited` 的 `pty/forget`，以及 WebSocket 独占的 `pty/subscribe`/`pty/unsubscribe` 和 `pty/output`/`pty/exit` 事件。订阅返回 128 KiB 有界回放、偏移区间和 reset 标志，输出按最多 8 KiB 原始字节块和连续偏移发送，保留跨事件 UTF-8 字节；每会话 8 个订阅、每连接 16 个订阅，每订阅最多缓存 256 KiB 原始输出，连续小分块合并为一个有界缓冲并在消费时切分，超预算或偏移缺口时明确溢出并以 WebSocket `1013` 失败关闭。退出事件在全部输出后发送一次，断连取消连接自有订阅；默认关闭和桌面默认 PTY、Scheduler、ACP、远程/移动权限边界保持不变。验证由独立 PR 的 GitHub Actions 完成。
+
+<!-- 任务 72 保持独立编号。 -->
+
+73. **Desktop daemon PTY 适配层（待创建独立 PR）**。新增默认关闭的隐藏开关 `AGENTTERM_DESKTOP_DAEMON_PTY=1`/`true`，仅将 Claude Code、Codex、Agy 等非 ACP 直接手动会话映射到 daemon；`start_session`、`list_sessions`、`session_snapshot`、`write_session_input`、`resize_session`、`stop_session`、`block_session_input`、`forget_session` 兼容映射到 `pty/*`，保持返回字段与 `session-output-{id}`/`session-exit-{id}` 事件语义。启动前必须确认 `pty/direct` 能力，缺失时直接失败，不回退本地启动；`outputBase64` 原始字节在 Rust 中做增量 UTF-8 解码并按前端字节偏移拼接，输入按 UTF-8 字符边界切到 16 KiB 内。初始 reset、偏移缺口和 WebSocket `1013` 溢出显式失败，不静默重置、重订阅或丢字节。daemon 会话不签发或注入 `schedule_task` MCP 参数、令牌或 Agy 配置，`SessionInfo` 增加可选 `scheduleTaskAvailable=false` 并在会话栏显示“定时任务不可用”。默认 PTY、托盘退出、`stop_all`、Scheduler 和 ACP 审批保持不变；补 Rust 适配层回归、真实 daemon 契约回归和最小前端测试，验证由独立 PR 的 GitHub Actions 完成。

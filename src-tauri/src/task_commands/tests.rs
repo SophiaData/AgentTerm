@@ -2567,6 +2567,7 @@ fn controlled_dispatch_fixture(link: Option<SessionLink>) -> (Snapshot, Document
             project_path,
             title: None,
             cli_session_id: None,
+            schedule_task_available: None,
         },
     )
 }

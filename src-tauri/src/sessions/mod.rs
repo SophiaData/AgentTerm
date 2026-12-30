@@ -21,11 +21,15 @@ use crate::tools::{
 };
 
 mod cli_history;
+mod daemon_adapter;
 #[cfg(test)]
 mod native_claude_tests;
 mod pty_process;
 
 use cli_history::*;
+use daemon_adapter::{
+    DaemonPtySessions, DaemonPtyStartRequest, route_through_daemon,
+};
 #[cfg(windows)]
 pub(crate) use pty_process::WinJob;
 #[cfg(unix)]
@@ -62,6 +66,8 @@ pub struct SessionInfo {
     pub title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cli_session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schedule_task_available: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -659,6 +665,29 @@ fn build_tool_launch_args(
     }
 }
 
+fn resolve_tool_binary(
+    tool_id: &str,
+) -> Result<(&'static crate::tools::ToolDefinition, PathBuf), String> {
+    let tool = TOOL_DEFINITIONS
+        .iter()
+        .find(|definition| definition.id == tool_id)
+        .ok_or_else(|| format!("不支持的工具：{tool_id}"))?;
+    let binary = match resolve_binary(tool.binaries, &candidate_search_dirs()) {
+        ResolveResult::Found(path) => path,
+        ResolveResult::NotExecutable(path) => {
+            return Err(format!(
+                "{} 已找到但没有执行权限：{}",
+                tool.name,
+                path.display()
+            ));
+        }
+        ResolveResult::Missing => {
+            return Err(format!("未安装 {}，无法启动", tool.name));
+        }
+    };
+    Ok((tool, binary))
+}
+
 #[derive(Clone)]
 pub struct SessionManager {
     sessions: Arc<Mutex<HashMap<String, PtySession>>>,
@@ -674,6 +703,7 @@ pub struct SessionManager {
     /// orphan a running CLI, so callers keep the session and log the failure.
     history: Arc<Mutex<Option<SessionHistory>>>,
     checked_history_ids: Arc<Mutex<HashSet<String>>>,
+    daemon_pty: DaemonPtySessions,
 }
 
 #[derive(Serialize)]
@@ -696,6 +726,7 @@ impl Default for SessionManager {
             finished_acp: Arc::new(Mutex::new(HashMap::new())),
             history: Arc::new(Mutex::new(None)),
             checked_history_ids: Arc::new(Mutex::new(HashSet::new())),
+            daemon_pty: DaemonPtySessions::default(),
         }
     }
 }
@@ -836,6 +867,7 @@ impl SessionManager {
         if pending.contains_key(id)
             || self.lock()?.contains_key(id)
             || self.lock_acp()?.contains_key(id)
+            || self.daemon_pty.contains(id)
         {
             return Err("会话已存在，请换一个会话再启动".into());
         }
@@ -945,23 +977,7 @@ impl SessionManager {
             .filter(|value| !value.trim().is_empty())
             .map(normalize_session_title)
             .transpose()?;
-        let tool = TOOL_DEFINITIONS
-            .iter()
-            .find(|definition| definition.id == tool_id)
-            .ok_or_else(|| format!("不支持的工具：{tool_id}"))?;
-        let binary = match resolve_binary(tool.binaries, &candidate_search_dirs()) {
-            ResolveResult::Found(path) => path,
-            ResolveResult::NotExecutable(path) => {
-                return Err(format!(
-                    "{} 已找到但没有执行权限：{}",
-                    tool.name,
-                    path.display()
-                ));
-            }
-            ResolveResult::Missing => {
-                return Err(format!("未安装 {}，无法启动", tool.name));
-            }
-        };
+        let (tool, binary) = resolve_tool_binary(tool_id)?;
 
         if tool.id == "dsh" {
             let info = SessionInfo {
@@ -971,6 +987,7 @@ impl SessionManager {
                 project_path: project_dir.display().to_string(),
                 title: normalized_title.clone(),
                 cli_session_id: cli_session_id.clone(),
+                schedule_task_available: None,
             };
             let emit_id = session_id.to_string();
             let approval_state = self.clone();
@@ -1128,6 +1145,7 @@ impl SessionManager {
             project_path: project_dir.display().to_string(),
             title: normalized_title.clone(),
             cli_session_id: cli_session_id.clone(),
+            schedule_task_available: None,
         };
         let root_identity = child.process_id().and_then(|pid| {
             crate::task_process::process_start_token(pid).map(|token| (pid, token))
@@ -1360,6 +1378,12 @@ impl SessionManager {
     }
 
     pub fn snapshot(&self, session_id: &str) -> Result<SessionSnapshot, String> {
+        if self.daemon_pty.contains(session_id) {
+            return self
+                .daemon_pty
+                .snapshot(session_id)?
+                .ok_or_else(|| "会话不存在或已结束".to_string());
+        }
         // Running session: return what we have so far, still running.
         {
             let sessions = self.lock()?;
@@ -1402,6 +1426,9 @@ impl SessionManager {
         if let Some(session) = self.lock_acp()?.get(session_id) {
             return Ok(session.info.clone());
         }
+        if let Some(info) = self.daemon_pty.info(session_id)? {
+            return Ok(info);
+        }
         Err("会话不存在或已结束".to_string())
     }
 
@@ -1419,10 +1446,14 @@ impl SessionManager {
         }
         drop(sessions);
         let acp = self.lock_acp()?;
-        let Some(session) = acp.get(session_id) else {
-            return Err("会话不存在或已结束".to_string());
-        };
-        write(&session.info)
+        if let Some(session) = acp.get(session_id) {
+            return write(&session.info);
+        }
+        drop(acp);
+        if let Some(info) = self.daemon_pty.info(session_id)? {
+            return write(&info);
+        }
+        Err("会话不存在或已结束".to_string())
     }
 
     /// The renderer uses this snapshot to recover tabs after a WebView reload
@@ -1438,6 +1469,7 @@ impl SessionManager {
                 .values()
                 .map(|session| session.info.clone()),
         );
+        result.extend(self.daemon_pty.list_live());
         result.sort_by(|left, right| left.id.cmp(&right.id));
         Ok(result)
     }
@@ -1598,6 +1630,9 @@ impl SessionManager {
     }
 
     pub fn write(&self, session_id: &str, data: &str) -> Result<(), String> {
+        if self.daemon_pty.contains(session_id) {
+            return self.daemon_pty.write(session_id, data);
+        }
         // Clone the write channel under the lock, then write with the lock
         // released. A stuck CLI can no longer block every other session
         // operation or the shutdown path (#87).
@@ -1642,6 +1677,9 @@ impl SessionManager {
     }
 
     pub fn block_input(&self, session_id: &str) -> Result<(), String> {
+        if self.daemon_pty.contains(session_id) {
+            return self.daemon_pty.block_input(session_id);
+        }
         let sessions = self.lock()?;
         let session = sessions
             .get(session_id)
@@ -1651,6 +1689,9 @@ impl SessionManager {
     }
 
     pub fn resize(&self, session_id: &str, rows: u16, cols: u16) -> Result<(), String> {
+        if self.daemon_pty.contains(session_id) {
+            return self.daemon_pty.resize(session_id, rows, cols);
+        }
         let sessions = self.lock()?;
         let session = sessions
             .get(session_id)
@@ -1675,6 +1716,9 @@ impl SessionManager {
             return Err("会话标识无效".to_string());
         }
         let normalized = normalize_session_title(title)?;
+        if self.daemon_pty.contains(session_id) {
+            return self.daemon_pty.rename(session_id, normalized);
+        }
         let history = self
             .history
             .lock()
@@ -1716,6 +1760,9 @@ impl SessionManager {
     }
 
     fn stop_with_reason(&self, session_id: &str, reason: &str) -> Result<(), String> {
+        if self.daemon_pty.contains(session_id) {
+            return self.daemon_pty.stop(session_id);
+        }
         {
             let acp_sessions = self.lock_acp()?;
             if let Some(acp_session) = acp_sessions.get(session_id) {
@@ -1798,6 +1845,9 @@ impl SessionManager {
     }
 
     pub fn forget(&self, session_id: &str) -> Result<(), String> {
+        if self.daemon_pty.contains(session_id) {
+            return self.daemon_pty.forget(session_id);
+        }
         // Hold the live-session lock while releasing replay data. A caller may
         // forget an ended tab, but must never detach a running process.
         let sessions = self.lock()?;
@@ -1859,6 +1909,11 @@ impl SessionManager {
                 .lock()
                 .map(|guard| guard.contains_key(session_id))
                 .unwrap_or(false)
+            || self.daemon_pty.is_running(session_id)
+    }
+
+    pub(crate) fn is_daemon_session(&self, session_id: &str) -> bool {
+        self.daemon_pty.contains(session_id)
     }
 }
 
@@ -1890,6 +1945,55 @@ pub fn start_session(
             .map(|id| worktrees.launch_path(id, &project_path))
             .transpose()?
             .unwrap_or(project_dir);
+        if route_through_daemon(&tool_id)? {
+            let reservation = state.reserve_start(
+                &session_id,
+                &tool_id,
+                &launch_dir.to_string_lossy(),
+                resume.then_some(cli_session_id.as_deref()).flatten(),
+                recovery_source_id.as_deref(),
+            )?;
+            let confirmed_recovery_source_id = reservation.recovery_source_id.clone();
+            let (tool, binary) = resolve_tool_binary(&tool_id)?;
+            let normalized_title = title
+                .as_deref()
+                .filter(|value| !value.trim().is_empty())
+                .map(normalize_session_title)
+                .transpose()?;
+            let (resolved_cli_id, tool_args) = build_tool_launch_args(
+                &tool_id,
+                Vec::new(),
+                cli_session_id.as_deref(),
+                resume,
+                model_override.as_deref(),
+            )?;
+            let session_project_path = launch_dir.to_string_lossy().into_owned();
+            let info = state.daemon_pty.start(
+                app,
+                DaemonPtyStartRequest {
+                    session_id: session_id.clone(),
+                    tool_id: tool_id.clone(),
+                    tool_name: tool.name.to_string(),
+                    project_path: session_project_path,
+                    cwd: launch_dir,
+                    binary,
+                    args: tool_args,
+                    rows,
+                    cols,
+                    cli_session_id: resolved_cli_id,
+                    title: normalized_title,
+                },
+            )?;
+            drop(reservation);
+            if let Some(source_id) = confirmed_recovery_source_id {
+                state.record_end(
+                    &source_id,
+                    Some("已确认接续，原结果待核实".into()),
+                    None,
+                );
+            }
+            return Ok(info);
+        }
         // Reserve only after project authorization; unregistered paths must not
         // receive an MCP token or mutate the shared Agy configuration.
         let resume_cli_session_id = resume.then_some(cli_session_id.as_deref()).flatten();
@@ -2007,6 +2111,9 @@ pub fn forget_session(
     schedule_mcp: tauri::State<'_, ScheduleMcp>,
     session_id: String,
 ) -> Result<(), String> {
+    if state.is_daemon_session(&session_id) {
+        return state.forget(&session_id);
+    }
     state.forget(&session_id)?;
     schedule_mcp.revoke_session(&session_id);
     Ok(())
@@ -2018,6 +2125,9 @@ pub fn stop_session(
     schedule_mcp: tauri::State<'_, ScheduleMcp>,
     session_id: String,
 ) -> Result<(), String> {
+    if state.is_daemon_session(&session_id) {
+        return state.stop(&session_id);
+    }
     state.stop(&session_id)?;
     schedule_mcp.revoke_session(&session_id);
     Ok(())
@@ -2275,6 +2385,7 @@ mod tests {
                     project_path: std::env::current_dir().unwrap().to_string_lossy().into(),
                     title: None,
                     cli_session_id: None,
+                    schedule_task_available: None,
                 },
                 master: Box::new(FakeMaster),
                 #[cfg(unix)]
@@ -3533,6 +3644,7 @@ mod tests {
             project_path: history_project(),
             title: None,
             cli_session_id: None,
+            schedule_task_available: None,
         };
         let record = super::SessionRecord {
             id: info.id.clone(),
@@ -4314,6 +4426,7 @@ mod tests {
             project_path: project.clone(),
             title: None,
             cli_session_id: Some("sess_original".into()),
+            schedule_task_available: None,
         };
         assert!(!super::session_recovery_gate(&ended, &[live]).0);
 
@@ -4728,6 +4841,7 @@ mod tests {
             project_path: history_project(),
             title: None,
             cli_session_id: None,
+            schedule_task_available: None,
         };
         let mut command = std::process::Command::new(std::env::current_exe().unwrap());
         command

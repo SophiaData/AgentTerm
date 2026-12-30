@@ -128,6 +128,24 @@ describe("SessionPanel compact session bar", () => {
     expect(diff.disabled).toBe(true);
   });
 
+  it("shows when a daemon-backed session has no scheduling tool", () => {
+    render(
+      <SessionPanel
+        {...makeProps({
+          session: {
+            id: "s-daemon",
+            toolId: "codex",
+            toolName: "Codex",
+            projectPath: "E:\\AgentTerm",
+            scheduleTaskAvailable: false,
+          },
+          viewMode: "terminal",
+        })}
+      />,
+    );
+    expect(screen.getByText("定时任务不可用")).toBeTruthy();
+  });
+
   it("offers a manual handoff action for ready sources and respects disabling", () => {
     const onOpenHandoff = vi.fn();
     const view = render(

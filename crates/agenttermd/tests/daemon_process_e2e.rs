@@ -2242,11 +2242,207 @@ fn background_pty_client_ids_block_input_forget_and_ordered_streaming() {
 }
 
 #[test]
+fn background_pty_adapter_contract_preserves_split_utf8_and_explicit_offsets() {
+    let harness = Harness::new("background-pty-adapter-contract");
+    let mut daemon = harness.start_daemon_with_env(&[
+        ("AGENTTERM_BACKGROUND_PTY", "1"),
+        ("AGENTTERM_PTY_UTF8_FIXTURE", "1"),
+    ]);
+    let health = http_raw(
+        daemon.port,
+        "GET",
+        "/healthz",
+        Some(&daemon.token),
+        None,
+    );
+    assert_eq!(health.status, 200);
+    let health: Value = serde_json::from_str(&health.body).expect("healthz JSON");
+    assert!(health["features"]
+        .as_array()
+        .expect("healthz feature list")
+        .iter()
+        .any(|feature| feature.as_str() == Some(protocol::FEATURE_BACKGROUND_PTY)));
+
+    let client = daemon.client();
+    let session_id = "session-73adapter-contract";
+    let started = client.ok(
+        protocol::BACKGROUND_PTY_START,
+        json!({
+            "sessionId": session_id,
+            "program": pty_fixture_program(),
+            "args": [
+                "--exact",
+                "background_pty_utf8_fixture",
+                "--nocapture",
+                "--quiet",
+            ],
+            "cwd": harness.project_id(),
+            "rows": 24,
+            "cols": 80,
+        }),
+    );
+    assert_eq!(started["sessionId"], session_id);
+
+    let mut ws = WsClient::connect(daemon.port, &daemon.token);
+    ws.hello();
+    let subscribe = ws.request(
+        "pty-adapter-subscribe",
+        protocol::BACKGROUND_PTY_SUBSCRIBE,
+        json!({"sessionId": session_id, "afterOffset": 0}),
+    );
+    assert!(subscribe.get("error").is_none(), "{subscribe}");
+    assert_eq!(subscribe["result"]["kind"], "BackgroundPtySubscription");
+    let subscription = &subscribe["result"]["value"];
+    let subscription_id = subscription["subscriptionId"]
+        .as_str()
+        .expect("adapter subscriptionId")
+        .to_owned();
+    assert_eq!(subscription["resetRequired"], false);
+    assert_eq!(subscription["outputStartOffset"], 0);
+    let mut next_offset = subscription["outputEndOffset"]
+        .as_u64()
+        .expect("adapter outputEndOffset");
+    let mut all_bytes = decode_base64(subscription);
+    assert_eq!(all_bytes.len() as u64, next_offset);
+    let mut terminal_queries_answered = [false; 3];
+    answer_pty_terminal_queries_in_bytes(
+        &client,
+        session_id,
+        &all_bytes,
+        &mut terminal_queries_answered,
+    );
+
+    let deadline = Instant::now() + WAIT_TIMEOUT;
+    while !all_bytes
+        .windows(b"UTF8_READY".len())
+        .any(|window| window == b"UTF8_READY")
+    {
+        let remaining = deadline
+            .checked_duration_since(Instant::now())
+            .expect("PTY adapter fixture ready before timeout");
+        let event = ws.read_event(protocol::BACKGROUND_PTY_OUTPUT, remaining);
+        let bytes = decode_pty_output_event(
+            &event,
+            session_id,
+            &subscription_id,
+            &mut next_offset,
+        );
+        answer_pty_terminal_queries_in_bytes(
+            &client,
+            session_id,
+            &bytes,
+            &mut terminal_queries_answered,
+        );
+        all_bytes.extend_from_slice(&bytes);
+    }
+
+    client.ok(
+        protocol::BACKGROUND_PTY_INPUT,
+        json!({"sessionId": session_id, "data": "emit\r"}),
+    );
+    let mut emitted = Vec::new();
+    let mut saw_split_utf8_event = false;
+    while !emitted
+        .windows(b"UTF8_DONE".len())
+        .any(|window| window == b"UTF8_DONE")
+    {
+        let remaining = deadline
+            .checked_duration_since(Instant::now())
+            .expect("PTY adapter UTF-8 stream before timeout");
+        let event = ws.read_event(protocol::BACKGROUND_PTY_OUTPUT, remaining);
+        let bytes = decode_pty_output_event(
+            &event,
+            session_id,
+            &subscription_id,
+            &mut next_offset,
+        );
+        saw_split_utf8_event |= std::str::from_utf8(&bytes).is_err();
+        emitted.extend_from_slice(&bytes);
+    }
+    let emitted_text = String::from_utf8(emitted).expect("stream is valid UTF-8 when rejoined");
+    assert!(
+        saw_split_utf8_event,
+        "at least one daemon output event must split a multi-byte UTF-8 character"
+    );
+    assert!(emitted_text.contains("你".repeat(4000).as_str()));
+    assert!(!emitted_text.contains('\u{FFFD}'));
+
+    client.ok(
+        protocol::BACKGROUND_PTY_INPUT,
+        json!({"sessionId": session_id, "data": "quit\r"}),
+    );
+    loop {
+        let message = read_ws_message(&mut ws, "PTY adapter exit notification");
+        match message.get("method").and_then(Value::as_str) {
+            Some(protocol::BACKGROUND_PTY_OUTPUT) => {
+                let _ = decode_pty_output_event(
+                    &message,
+                    session_id,
+                    &subscription_id,
+                    &mut next_offset,
+                );
+            }
+            Some(protocol::BACKGROUND_PTY_EXIT) => {
+                assert_eq!(message["params"]["sessionId"], session_id);
+                assert_eq!(message["params"]["subscriptionId"], subscription_id);
+                assert_eq!(
+                    message["params"]["session"]["offset"].as_u64(),
+                    Some(next_offset)
+                );
+                break;
+            }
+            _ => {}
+        }
+    }
+    let forgot = client.rpc(
+        protocol::BACKGROUND_PTY_FORGET,
+        json!({"sessionId": session_id}),
+    );
+    assert!(forgot.get("error").is_none(), "{forgot}");
+    daemon.stop();
+}
+
+#[test]
 fn background_pty_fixture_leaf() {
     if std::env::var_os("AGENTTERM_PTY_FIXTURE_LEAF").is_none() {
         return;
     }
     thread::sleep(Duration::from_secs(60));
+}
+
+#[test]
+fn background_pty_utf8_fixture() {
+    if std::env::var_os("AGENTTERM_PTY_UTF8_FIXTURE").is_none() {
+        return;
+    }
+    let stdout = io::stdout();
+    let mut output = stdout.lock();
+    writeln!(output, "UTF8_READY").expect("write UTF8_READY");
+    output.flush().expect("flush UTF8_READY");
+    let stdin = io::stdin();
+    let mut input = stdin.lock();
+    let mut line = String::new();
+    loop {
+        line.clear();
+        let count = input.read_line(&mut line).expect("read UTF8 fixture line");
+        if count == 0 {
+            thread::sleep(Duration::from_millis(20));
+            continue;
+        }
+        match line.trim() {
+            "emit" => {
+                output
+                    .write_all("你".repeat(4000).as_bytes())
+                    .expect("write UTF-8 fixture payload");
+                output
+                    .write_all(b"UTF8_DONE\r\n")
+                    .expect("write UTF8_DONE");
+                output.flush().expect("flush UTF-8 fixture payload");
+            }
+            "quit" => return,
+            _ => {}
+        }
+    }
 }
 
 #[test]

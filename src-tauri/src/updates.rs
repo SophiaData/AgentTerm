@@ -1008,6 +1008,7 @@ mod tests {
                     project_path: "E:\\AgentTerm".into(),
                     title: Some("修登录".into()),
                     cli_session_id: Some("01234567-89ab-4cde-8123-456789abcdef".into()),
+                    schedule_task_available: None,
                 },
                 super::SessionInfo {
                     id: "s-2".into(),
@@ -1016,6 +1017,7 @@ mod tests {
                     project_path: "E:\\Other".into(),
                     title: None,
                     cli_session_id: None,
+                    schedule_task_available: None,
                 },
             ],
             dispatch_active: true,
@@ -1115,6 +1117,7 @@ mod tests {
                 project_path: "E:\\AgentTerm".into(),
                 title: Some("多开调查".into()),
                 cli_session_id: None,
+                schedule_task_available: None,
             }],
             dispatch_active: false,
             scheduled_task_id: None,
