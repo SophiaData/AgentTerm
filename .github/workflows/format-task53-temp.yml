@@ -27,11 +27,9 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Generate exact formatting patch
         run: |
-          git diff --binary 74254b12986cd8254b85939148f987743f38e70e...HEAD -- . ':!.github/workflows/format-task53-temp.yml' > task53-content.patch
-          git apply --binary task53-content.patch
           pnpm exec prettier --write README.md CLAUDE.md CHANGELOG.md docs src scripts/*.mjs index.html package.json vite.config.ts tsconfig.json tsconfig.test.json eslint.config.js src-tauri/*.json
           cargo fmt --all
-          git diff --binary > format-task53.patch
+          git diff --binary HEAD -- . ':!.github/workflows/format-task53-temp.yml' > format-task53.patch
           git diff --stat
       - name: Upload exact formatting patch
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
