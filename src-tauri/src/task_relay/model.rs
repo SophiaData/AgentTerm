@@ -129,11 +129,14 @@ impl Envelope {
                         progress.warnings += 1;
                     }
                 }
+                Some("item.completed")
+                    if session_id.is_some() && !started && is_codex_warning_item(&event) =>
+                {
+                    progress.warnings += 1;
+                }
                 Some("item.completed") if session_id.is_some() => {
                     if event["item"]["type"].as_str() == Some("agent_message") {
                         progress.messages += 1;
-                    } else if is_codex_warning_item(&event) {
-                        progress.warnings += 1;
                     }
                     return Err(progress.error(CodexEnvelopeStage::UnexpectedEvent));
                 }
@@ -165,9 +168,7 @@ impl Envelope {
 }
 
 fn valid_session_id(value: &str) -> bool {
-    !value.trim().is_empty()
-        && value.len() <= 256
-        && !value.chars().any(char::is_control)
+    !value.trim().is_empty() && value.len() <= 256 && !value.chars().any(char::is_control)
 }
 
 fn is_codex_warning_item(event: &serde_json::Value) -> bool {
