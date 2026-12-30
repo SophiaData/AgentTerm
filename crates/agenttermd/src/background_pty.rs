@@ -107,6 +107,37 @@ pub struct BackgroundPtyStream {
     pub(crate) overflowed: Arc<AtomicBool>,
 }
 
+#[derive(Default)]
+pub(crate) struct OutputWake {
+    generation: Mutex<u64>,
+    changed: Condvar,
+}
+
+impl OutputWake {
+    pub(crate) fn generation(&self) -> u64 {
+        match self.generation.lock() {
+            Ok(value) => *value,
+            Err(_) => 0,
+        }
+    }
+
+    pub(crate) fn notify(&self) {
+        if let Ok(mut generation) = self.generation.lock() {
+            *generation = generation.wrapping_add(1);
+            self.changed.notify_all();
+        }
+    }
+
+    pub(crate) fn wait_for_change(&self, observed: u64, timeout: Duration) {
+        let Ok(generation) = self.generation.lock() else {
+            return;
+        };
+        if *generation == observed {
+            let _ = self.changed.wait_timeout(generation, timeout);
+        }
+    }
+}
+
 pub struct BackgroundPtyService {
     sessions: Mutex<HashMap<String, Arc<ManagedPtySession>>>,
     start_gate: Mutex<()>,
@@ -372,6 +403,15 @@ impl BackgroundPtyService {
         session_id: &str,
         after_offset: Option<u64>,
     ) -> Result<BackgroundPtyStream, BackgroundPtyError> {
+        self.subscribe_with_wake(session_id, after_offset, Arc::new(OutputWake::default()))
+    }
+
+    pub(crate) fn subscribe_with_wake(
+        &self,
+        session_id: &str,
+        after_offset: Option<u64>,
+        wake: Arc<OutputWake>,
+    ) -> Result<BackgroundPtyStream, BackgroundPtyError> {
         let session = self.session(session_id)?;
         let state = session
             .state
@@ -401,6 +441,7 @@ impl BackgroundPtyService {
                 sender,
                 overflowed: Arc::clone(&overflowed),
                 next_offset: output_end_offset,
+                wake,
             },
         );
         Ok(BackgroundPtyStream {
@@ -876,6 +917,7 @@ struct OutputSubscriber {
     sender: SyncSender<RpcEvent>,
     overflowed: Arc<AtomicBool>,
     next_offset: u64,
+    wake: Arc<OutputWake>,
 }
 
 impl OutputBuffer {
@@ -920,9 +962,13 @@ impl OutputBuffer {
                 }),
             };
             match subscriber.sender.try_send(event) {
-                Ok(()) => subscriber.next_offset = end_offset,
+                Ok(()) => {
+                    subscriber.next_offset = end_offset;
+                    subscriber.wake.notify();
+                }
                 Err(TrySendError::Full(_)) => {
                     subscriber.overflowed.store(true, Ordering::SeqCst);
+                    subscriber.wake.notify();
                     failed.push(subscription_id.clone());
                 }
                 Err(TrySendError::Disconnected(_)) => {
@@ -982,9 +1028,10 @@ fn notify_exit_locked(session: &ManagedPtySession, state: &mut SessionState) {
             }),
         };
         match subscriber.sender.try_send(event) {
-            Ok(()) => {}
+            Ok(()) => subscriber.wake.notify(),
             Err(TrySendError::Full(_)) => {
                 subscriber.overflowed.store(true, Ordering::SeqCst);
+                subscriber.wake.notify();
                 failed.push(subscription_id);
             }
             Err(TrySendError::Disconnected(_)) => failed.push(subscription_id),

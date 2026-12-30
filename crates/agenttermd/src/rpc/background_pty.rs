@@ -4,13 +4,14 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError};
+use std::time::Duration;
 
 use agentterm_core::protocol::{self, RpcError, RpcEvent, RpcResult};
 use serde::Deserialize;
 use serde_json::Value;
 
 use super::SharedState;
-use crate::background_pty::{BackgroundPtyError, BackgroundPtyService, StartRequest};
+use crate::background_pty::{BackgroundPtyError, BackgroundPtyService, OutputWake, StartRequest};
 
 const DEFAULT_ROWS: u16 = 24;
 const DEFAULT_COLS: u16 = 80;
@@ -86,6 +87,7 @@ struct UnsubscribeParams {
 #[derive(Default)]
 pub(crate) struct WebsocketPtyStreams {
     subscriptions: HashMap<String, WebsocketPtySubscription>,
+    wake: Arc<OutputWake>,
 }
 
 struct WebsocketPtySubscription {
@@ -98,6 +100,14 @@ struct WebsocketPtySubscription {
 impl WebsocketPtyStreams {
     pub(crate) fn is_empty(&self) -> bool {
         self.subscriptions.is_empty()
+    }
+
+    pub(crate) fn wake_generation(&self) -> u64 {
+        self.wake.generation()
+    }
+
+    pub(crate) fn wait_for_activity(&self, observed: u64) {
+        self.wake.wait_for_change(observed, Duration::from_millis(1));
     }
 
     pub(crate) fn has_overflow(&self) -> bool {
@@ -162,7 +172,11 @@ impl WebsocketPtyStreams {
                 }
                 let params: SubscribeParams = parse_params(params)?;
                 let stream = service
-                    .subscribe(&params.session_id, params.after_offset)
+                    .subscribe_with_wake(
+                        &params.session_id,
+                        params.after_offset,
+                        Arc::clone(&self.wake),
+                    )
                     .map_err(map_error)?;
                 let subscription_id = stream.response.subscription_id.clone();
                 let session_id = stream.response.session.session_id.clone();

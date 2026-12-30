@@ -14,7 +14,7 @@
 2. 新增 `pty/blockInput`，设置会话写入端的持久封锁状态；重复调用幂等，跨客户端和 WebSocket 断开保持，后续输入返回 `INPUT_BLOCKED`。
 3. 新增 `pty/forget`，只删除 `Exited` 会话并清理订阅；运行中返回 `SESSION_RUNNING`，`StopFailed` 返回 `STOP_UNCONFIRMED`，不存在返回 `NOT_FOUND`，删除后旧快照返回 `NOT_FOUND` 并释放会话容量。
 4. 新增 WebSocket 独占的 `pty/subscribe`/`pty/unsubscribe`。订阅响应返回 `subscriptionId`、当前会话快照、有界回放、`requestedOffset`、`outputStartOffset`、`outputEndOffset` 和 `resetRequired`；`pty/output` 按最多 8 KiB 原始字节块 base64 发送并携带连续 `startOffset`/`endOffset`，保留任意原始字节，多字节 UTF-8 可以跨事件拆分。
-5. 每会话最多 8 个订阅，每连接最多 16 个订阅，每订阅事件队列容量为 16。队列满或订阅偏移不连续时设置显式溢出标志并移除订阅，不阻塞 PTY reader，也不静默丢字节；连接循环随后以 WebSocket `1013` 和原因 `PTY stream queue full` 关闭。活跃订阅期间缩短 WebSocket 读取轮询间隔以持续排空队列；连接断开时 Drop 取消该连接持有的全部订阅。
+5. 每会话最多 8 个订阅，每连接最多 16 个订阅，每订阅事件队列容量为 16。队列满或订阅偏移不连续时设置显式溢出标志并移除订阅，不阻塞 PTY reader，也不静默丢字节；连接循环随后以 WebSocket `1013` 和原因 `PTY stream queue full` 关闭。输出入队与溢出会唤醒连接级 Condvar，活跃订阅期间 WebSocket 以非阻塞读取尽快排空队列；连接断开时 Drop 取消该连接持有的全部订阅。
 6. 自然退出和已确认停止在状态转为 `Exited` 的同一状态锁临界区内发送一次 `pty/exit`，附带最终会话快照，保证位于已产生的全部输出之后；`forget`、容量淘汰和 daemon shutdown 清理对应订阅。
 
 ## 安全与范围边界

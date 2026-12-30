@@ -790,7 +790,6 @@ fn handle_websocket(
         .set_read_timeout(Some(Duration::from_millis(50)))
         .map_err(|error| error.to_string())?;
     let mut pty_streams = rpc::WebsocketPtyStreams::default();
-    let mut pty_stream_fast_read = false;
     loop {
         if pty_streams.has_overflow() {
             let _ = socket.close(Some(CloseFrame {
@@ -798,18 +797,6 @@ fn handle_websocket(
                 reason: "PTY stream queue full".into(),
             }));
             return Ok(());
-        }
-        let fast_read = !pty_streams.is_empty();
-        if fast_read != pty_stream_fast_read {
-            socket
-                .get_ref()
-                .set_read_timeout(Some(if fast_read {
-                    Duration::from_millis(1)
-                } else {
-                    Duration::from_millis(50)
-                }))
-                .map_err(|error| error.to_string())?;
-            pty_stream_fast_read = fast_read;
         }
         while let Ok(event) = board_events.try_recv() {
             let text = serde_json::to_string(&event).map_err(|error| error.to_string())?;
@@ -820,6 +807,7 @@ fn handle_websocket(
                 .send(Message::Text(text.into()))
                 .map_err(|error| error.to_string())?;
         }
+        let observed_wake = pty_streams.wake_generation();
         for event in pty_streams.drain_events() {
             let text = serde_json::to_string(&event).map_err(|error| error.to_string())?;
             if text.len() > agentterm_core::limits::MAX_EVENT_BYTES {
@@ -832,7 +820,21 @@ fn handle_websocket(
         if rpc::stopping(state) {
             break;
         }
-        let message = match socket.read() {
+        let pty_read = !pty_streams.is_empty();
+        if pty_read {
+            socket
+                .get_ref()
+                .set_nonblocking(true)
+                .map_err(|error| error.to_string())?;
+        }
+        let read_result = socket.read();
+        if pty_read {
+            socket
+                .get_ref()
+                .set_nonblocking(false)
+                .map_err(|error| error.to_string())?;
+        }
+        let message = match read_result {
             Ok(message) => message,
             Err(tungstenite::Error::Io(error))
                 if matches!(
@@ -840,6 +842,9 @@ fn handle_websocket(
                     io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
                 ) =>
             {
+                if pty_read {
+                    pty_streams.wait_for_activity(observed_wake);
+                }
                 continue;
             }
             Err(error) => return Err(format!("WS 读取失败：{error}")),
