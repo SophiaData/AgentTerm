@@ -2813,7 +2813,13 @@ mod tests {
             codex_warning_item(),
             std::str::from_utf8(&valid).unwrap()
         );
-        let parsed = parse(Cli::Codex, orphan_warning.as_bytes(), &ticket(), "agent-1", "3:9:3");
+        let parsed = parse(
+            Cli::Codex,
+            orphan_warning.as_bytes(),
+            &ticket(),
+            "agent-1",
+            "3:9:3",
+        );
         let error = parsed.unwrap_err();
         match error {
             RelayError::UnverifiedCodexEnvelope(diagnostic) => {
