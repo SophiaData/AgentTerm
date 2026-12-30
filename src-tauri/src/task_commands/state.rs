@@ -739,53 +739,21 @@ impl TaskLedgerState {
         } else {
             ManualDecisionKind::ManualCompletion
         };
-        let mut failure = None;
-        let mut document_guard: Option<crate::journal::JournalLock> = None;
-        let mut decision_recorded = false;
-        let mut decision_changed = false;
-        let mut decision_document_revision = 0;
-        let ledger = self.ledger_without_notification()?;
-        let verify_release = |active| {
-            let guard = match store.lock_for_release() {
-                Ok(guard) => guard,
-                Err(message) => {
-                    failure = Some(format!("任务文档无法锁定，占用继续保留：{message}"));
-                    return Err(LedgerError::DocumentGate);
-                }
-            };
-            let document = match store.snapshot_for_release(&guard) {
-                Ok(document) => document,
-                Err(error) => {
-                    failure = Some(format!("任务文档无法核实，占用继续保留：{error}"));
-                    return Err(LedgerError::DocumentGate);
-                }
-            };
-            if let Err(message) =
-                verify_release_document(&store, &document, active, task_id, generation, manual)
-            {
-                failure = Some(message);
-                return Err(LedgerError::DocumentGate);
-            }
-            match store.record_manual_release_decision_locked(
-                &guard,
-                expected_document_revision,
-                kind,
-                revision,
-                now_millis(),
-            ) {
-                Ok((document, changed)) => {
-                    decision_recorded = true;
-                    decision_changed = changed;
-                    decision_document_revision = document.revision;
-                    document_guard = Some(guard);
-                    Ok(())
-                }
-                Err(message) => {
-                    failure = Some(format!("{message}；任务占用继续保留"));
-                    Err(LedgerError::DocumentGate)
-                }
-            }
+        let mut recorder = ReleaseDecisionRecorder {
+            store: &store,
+            task_id,
+            generation,
+            manual,
+            expected_document_revision,
+            kind,
+            revision,
+            failure: None,
+            decision_recorded: false,
+            decision_changed: false,
+            decision_document_revision: 0,
+            document_guard: None,
         };
+        let ledger = self.ledger_without_notification()?;
         #[cfg(test)]
         let released = if self
             .test_fail_next_release_append
@@ -796,7 +764,7 @@ impl TaskLedgerState {
                 task_id,
                 generation,
                 revision,
-                verify_release,
+                |active| recorder.verify(active),
             )
         } else {
             ledger.release_completed_or_recovered_checked(
@@ -804,7 +772,7 @@ impl TaskLedgerState {
                 task_id,
                 generation,
                 revision,
-                verify_release,
+                |active| recorder.verify(active),
             )
         };
         #[cfg(not(test))]
@@ -813,17 +781,18 @@ impl TaskLedgerState {
             task_id,
             generation,
             revision,
-            verify_release,
+            |active| recorder.verify(active),
         );
-        drop(document_guard);
+        drop(recorder.document_guard);
         if let Err(error) = released {
             drop(runtime);
-            self.notify_workbench_change_if(decision_changed);
-            if let Some(message) = failure {
+            self.notify_workbench_change_if(recorder.decision_changed);
+            if let Some(message) = recorder.failure {
                 return Err(message);
             }
-            if decision_recorded {
-                return Err(if decision_changed {
+            if recorder.decision_recorded {
+                let decision_document_revision = recorder.decision_document_revision;
+                return Err(if recorder.decision_changed {
                     format!(
                         "人工决定已写入任务文档 r{decision_document_revision}，但账本占用释放未确认成功；请刷新核对占用状态。若仍保持占用，重试会复用该决定，不会重复追加；若仍失败请核对账本或存储状态。"
                     )
@@ -1830,6 +1799,70 @@ fn manual_completion_decision_state(
         return TaskHistoryManualDecisionState::EvidenceInvalidated;
     }
     TaskHistoryManualDecisionState::ManualCompletionVerified
+}
+
+struct ReleaseDecisionRecorder<'a> {
+    store: &'a DocumentStore,
+    task_id: &'a str,
+    generation: u64,
+    manual: bool,
+    expected_document_revision: u64,
+    kind: ManualDecisionKind,
+    revision: u64,
+    failure: Option<String>,
+    decision_recorded: bool,
+    decision_changed: bool,
+    decision_document_revision: u64,
+    document_guard: Option<crate::journal::JournalLock>,
+}
+
+impl ReleaseDecisionRecorder<'_> {
+    fn verify(&mut self, active: &ActiveTask) -> Result<(), LedgerError> {
+        let guard = match self.store.lock_for_release() {
+            Ok(guard) => guard,
+            Err(message) => {
+                self.failure = Some(format!("任务文档无法锁定，占用继续保留：{message}"));
+                return Err(LedgerError::DocumentGate);
+            }
+        };
+        let document = match self.store.snapshot_for_release(&guard) {
+            Ok(document) => document,
+            Err(error) => {
+                self.failure = Some(format!("任务文档无法核实，占用继续保留：{error}"));
+                return Err(LedgerError::DocumentGate);
+            }
+        };
+        if let Err(message) = verify_release_document(
+            self.store,
+            &document,
+            active,
+            self.task_id,
+            self.generation,
+            self.manual,
+        ) {
+            self.failure = Some(message);
+            return Err(LedgerError::DocumentGate);
+        }
+        match self.store.record_manual_release_decision_locked(
+            &guard,
+            self.expected_document_revision,
+            self.kind,
+            self.revision,
+            now_millis(),
+        ) {
+            Ok((document, changed)) => {
+                self.decision_recorded = true;
+                self.decision_changed = changed;
+                self.decision_document_revision = document.revision;
+                self.document_guard = Some(guard);
+                Ok(())
+            }
+            Err(message) => {
+                self.failure = Some(format!("{message}；任务占用继续保留"));
+                Err(LedgerError::DocumentGate)
+            }
+        }
+    }
 }
 
 fn verify_release_document(
