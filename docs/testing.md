@@ -1,5 +1,14 @@
 # Testing policy
 
+## 2026-12-30 · Windows 安装态自动团队与可回看证据验收（任务 62，待验证）
+
+- 复用 `windows-data-workbench` 与仅 Windows 的 `Build packages`，在 GitHub hosted Windows runner 临时安装并校验官方 Claude Code 2.1.358 与 Codex 0.180.0；不新增打包作业、不发布 npm、不恢复 macOS。
+- 对两款官方 CLI 分别执行安装态 UIA 流程：保留普通计划、Teambition 来源、查询续查、建模、首份含两条待核实事项的排障报告；关联当前会话后触发自动拆解并派发，隔离回环 fixture 按真实 `materials` / `response_contract` 协议回报，在首轮 `backendGate.canPass=false` 时故意返回 `pass`，等待后端强制显示“后端诊断材料门禁未通过”。
+- 阻塞态通过任务卡正常入口生成待核实为空的新报告并提交回复，验证只出现 `planner → agent-1 → team-reviewer → team-reviewer` 四次团队 CLI 调用；首轮 `pendingCount=2`、`canPass=false`、`latestReportIndex=0`，重试轮 `pendingCount=0`、`blockerCount=0`、`latestReportIndex=1`、`historyCount=1`、`qaCount=1`、新派发 ID。
+- 退出后只读解析任务文档与账本：两份固定 `pendingReview` 报告和十二份产物真实哈希一致，新报告完整替代旧待核实事项；事件链为 planner/agent 回报、首轮 reviewer 被后端写成 `blocked`、只重试 reviewer 后回报 `pass`；四个会话哈希互不相同，两次 reviewer 输入摘要不同，最终证据为 `team-evidence-v1`，流程结束仍为 `waitingInput`。
+- 人工确认后核对账本最后一条为 idle 且仅释放一次，人工完成决定绑定精确任务/代次/项目、文档 revision、等待账本 revision、当前证据、完整产物 ID 序列与 `serde_json::to_vec` 等价格式摘要，并重新计算 `decisionId`；历史界面显示人工决定、人工确认完成、人工已确认本地验收与证据已核验。测试仅使用合成数据与本地回环服务，不访问真实账号、凭据、线上模型或业务数据。
+- 本机未运行测试、构建、lint、格式、检查、安装或打包；完整验证由独立 PR 的 GitHub Actions 与仅 Windows `Build packages` 完成。
+
 ## 2026-12-30 · 人工确认完成与人工结束的可回看证据（任务 61，待验证）
 
 - 文档回归覆盖人工完成决定绑定证据与全部产物前缀的紧凑 ID/长度/哈希摘要、历史投影从只追加产物还原、人工结束不绑定通过证据、决定字段不参与旧证据摘要且记录后证据仍有效、旧文档缺省字段兼容、32 条上限与日志压实后继续保留。

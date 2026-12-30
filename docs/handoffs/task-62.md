@@ -1,0 +1,24 @@
+# Windows 安装态 Claude Code 与 Codex 自动团队验收（任务 62）
+
+- 状态：脚本、工作流和文档已完成，已同步最新 `main`；独立 PR 待创建，完整验证待 GitHub Actions。
+- 负责人：DeepSeek Flash 为执行者；主代理负责审核、PR 安排和合并决策。
+- 分支与基线：`feat/task62-windows-team-e2e-20261230`，基线 `main` `d9b8b118f90e620ee98e608cd34431afca9ce66a`（包含任务 59 / PR #243 与任务 61 / PR #244）。
+- 工作树：独立 `E:\AgentTerm-task62-windows-team-e2e-20261230-codex`。
+- 修改前备份：`backups/task62-before/`，`backups/` 不提交。
+- 修改范围：`.github/workflows/packages.yml`、`scripts/check-native-codex.py`、`scripts/check-native-file-reference.ps1` 与任务 62 文档；不修改生产代码。
+- 共享资源：不操作其他 worktree、全局配置、真实账号、凭据、线上模型、业务数据、生产环境或 npm 发布；macOS 保持暂停。
+- 验证方式：本机不运行测试、构建、lint、格式、检查、安装或打包；完整验收只走 GitHub Actions。
+
+## 交付范围
+
+1. 复用现有 `windows-data-workbench`，在作业临时目录安装并校验官方 `@anthropic-ai/claude-code@2.1.358` 与 `@openai/codex@0.180.0`，通过 `AGENTTERM_TEAM_CLAUDE_BIN`、`AGENTTERM_TEAM_CODEX_BIN` 注入安装态验收。只调整该作业超时，不新增打包作业、不发布 npm、不恢复 macOS。
+2. `check-native-codex.py --desktop-data` 依次运行 Claude 与 Codex 两个隔离场景。每个场景建立独立的 `HOME`、配置目录、`PATH`、回环模型服务和项目目录，启动官方 CLI 会话，保留任务 57/58/60 的来源导入、显式预留、只读查询续查、建模和待核实报告流程。
+3. 验收通过正常 UIA 按钮关联当前会话并触发自动拆解。回环模型解析真实 `materials` 与 `response_contract`，回报 planner 与单个有序分工；首轮最终审查收到两条待核实事项、`backendGate.canPass=false` 与非空阻塞原因后故意返回 `pass`，验证后端仍强制持久化为可重试 `blocked`。
+4. 阻塞态通过正常报告表单提交待核实为空的新报告并回复，断言只重试 `team-reviewer`。核对四次调用顺序、两轮不同的 reviewer 输入摘要、四个不同会话哈希、首轮和重试轮的 `reportIndex` / 历史摘要 / 问答计数、后端阻塞文案、新报告完整替代旧待核实事项，以及最终 `team-evidence-v1` 证据。
+5. 重试通过后核对任务仍是 `waitingInput` 占用，人工点击确认完成后账本只释放一次。退出后解析账本和任务文档，校验两份报告、十二份产物、完整团队事件链、人工完成决定的精确任务/代次/项目/文档与账本 revision、当前证据、完整产物前缀 ID/长度/摘要，并重新计算决定 ID；最后打开“查看历史”，核对人工决定、人工确认完成、人工已确认本地验收与证据已核验。
+6. 同步 README、CHANGELOG、架构、测试策略、任务台账、12 月任务日志和本交接。验收只使用合成 Teambition 响应、回环模型、隔离本地网关和临时目录，不访问真实账号、凭据、线上模型或业务数据。
+
+## 验证状态
+
+- 本机未运行测试、构建、lint、格式、检查、安装或打包。
+- 独立 PR 创建后运行 Project quality 与仅 Windows 的 `Build packages`（`platform=windows`、`include_tui=false`、`publish_npm=false`、`publish_prerelease=false`），结果待回填；macOS 保持暂停。

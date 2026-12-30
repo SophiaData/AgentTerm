@@ -108,13 +108,14 @@ class ResponsesFixture(BaseHTTPRequestHandler):
         self.write_response(reply)
 
     def write_response(self, reply, allow_disconnect=False):
-        response_id = f"resp-{reply}"
+        digest = sha256(reply.encode("utf-8")).hexdigest()[:16]
+        response_id = f"resp-{digest}"
         events = [
             {"type": "response.created", "response": {"id": response_id}},
             {
                 "type": "response.output_item.done",
                 "item": {
-                    "id": f"msg-{reply}",
+                    "id": f"msg-{digest}",
                     "type": "message",
                     "role": "assistant",
                     "content": [{"type": "output_text", "text": reply}],
@@ -1550,6 +1551,8 @@ def check_team_fixture_calls(calls):
         or first_review["pendingCount"] != 2
         or first_review["blockerCount"] < 1
         or first_review["latestReportIndex"] != 0
+        or first_review["diagnosticRequired"] is not True
+        or first_review["historyCount"] != 0
         or first_review["qaCount"] != 0
     ):
         raise RuntimeError(f"Initial reviewer fixture did not receive the pending report and deliberately return pass: {first_review!r}")
@@ -1559,6 +1562,8 @@ def check_team_fixture_calls(calls):
         or retry_review["pendingCount"] != 0
         or retry_review["blockerCount"] != 0
         or retry_review["latestReportIndex"] != 1
+        or retry_review["diagnosticRequired"] is not True
+        or retry_review["historyCount"] != 1
         or retry_review["qaCount"] != 1
         or retry_review["replyCount"] != 1
         or retry_review["dispatchId"] == first_review["dispatchId"]
@@ -1676,9 +1681,12 @@ def build_team_fixture_report(prompt, server):
     pending_items = latest_report.get("pendingItems", []) if latest_report else []
     backend_gate = diagnostics.get("backendGate") if diagnostics else None
     can_pass = backend_gate.get("canPass") if backend_gate else None
+    diagnostic_required = diagnostics.get("required") if diagnostics else None
     blockers = backend_gate.get("blockers", []) if backend_gate else []
     qa_history = materials.get("qaHistory", [])
     if step == "planner":
+        if diagnostics is not None:
+            raise RuntimeError("Planner prompt unexpectedly contained diagnosticReview")
         report["status"] = "ready"
         report["assignments"] = [{
             "title": "核对最新排障报告与原生查询证据",
@@ -1687,10 +1695,12 @@ def build_team_fixture_report(prompt, server):
         }]
         report["summary"] = "规划完成：安排一名报告核对员核对排障报告与原生查询证据。"
     elif step == "agent-1":
+        if diagnostics is not None:
+            raise RuntimeError("Worker prompt unexpectedly contained diagnosticReview")
         report["status"] = "ready"
         report["summary"] = "已完成排障报告与原生查询证据核对，等待独立最终审查。"
     else:
-        if not diagnostics or not isinstance(can_pass, bool):
+        if not diagnostics or diagnostic_required is not True or not isinstance(can_pass, bool):
             raise RuntimeError("Final reviewer prompt lacked diagnosticReview backendGate")
         reply_answers = [
             item for item in qa_history
@@ -1715,6 +1725,8 @@ def build_team_fixture_report(prompt, server):
         "pendingCount": len(pending_items),
         "blockerCount": len(blockers),
         "latestReportIndex": latest_report.get("reportIndex") if latest_report else None,
+        "diagnosticRequired": diagnostic_required,
+        "historyCount": len(diagnostics.get("previousReports", [])) if diagnostics else 0,
         "qaCount": len(qa_history),
         "replyCount": len([
             item for item in qa_history
@@ -2159,6 +2171,20 @@ def check_task_documents(root, project, cli_name):
     artifact_digest = sha256(
         json.dumps(artifacts, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     ).hexdigest()
+    decision_identity = {
+        "taskId": decision.get("taskId"),
+        "generation": decision.get("generation"),
+        "projectId": decision.get("projectId"),
+        "kind": decision.get("kind"),
+        "documentRevision": decision.get("documentRevision"),
+        "ledgerRevision": decision.get("ledgerRevision"),
+        "decidedAtMs": decision.get("decidedAtMs"),
+        "evidence": decision.get("evidence"),
+        "artifactBinding": binding,
+    }
+    expected_decision_id = sha256(
+        json.dumps(decision_identity, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
     if (
         decision.get("kind") != "manualCompletion"
         or decision.get("taskId") != expected_task_id
@@ -2170,6 +2196,7 @@ def check_task_documents(root, project, cli_name):
         or decision["decidedAtMs"] <= 0
         or len(decision_id) != 64
         or any(ch not in "0123456789abcdef" for ch in decision_id)
+        or decision_id != expected_decision_id
         or decision.get("evidence") != document.get("evidence")
         or not isinstance(binding, dict)
         or binding.get("prefixLen") != len(artifacts)
