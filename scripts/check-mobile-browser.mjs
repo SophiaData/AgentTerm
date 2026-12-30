@@ -316,7 +316,9 @@ async function main() {
       optionId: "allow",
       expectedRevision: allowRevision,
     });
-    await page.getByText("审批已提交，待处理列表已刷新。", { exact: true }).waitFor();
+    await page
+      .getByText("审批已提交，待处理列表已刷新。", { exact: true })
+      .waitFor();
     await page
       .getByText(allowPrompt, { exact: true })
       .waitFor({ state: "detached" });
@@ -429,7 +431,10 @@ async function main() {
     await page
       .getByText(revokePrompt, { exact: true })
       .waitFor({ timeout: 6000 });
-    const revokeButton = page.getByRole("button", { name: "允许", exact: true });
+    const revokeButton = page.getByRole("button", {
+      name: "允许",
+      exact: true,
+    });
     await waitUntil(
       () => revokeButton.isEnabled(),
       "revocation approval button",
@@ -475,7 +480,10 @@ async function main() {
     );
     await wait(300);
     const manualCalls = calls.slice(callsAfterRevoke);
-    assert.deepEqual(manualCalls.map((call) => call.method), ["mobile/status"]);
+    assert.deepEqual(
+      manualCalls.map((call) => call.method),
+      ["mobile/status"],
+    );
     const manualResponse = await responseOf(manualCalls[0]);
     assert.equal(manualResponse.status, 401);
     assert.equal(
@@ -576,7 +584,9 @@ async function main() {
       .getByText(disconnectPrompt, { exact: true })
       .waitFor({ state: "detached" });
     assert.equal(
-      await secondPage.getByRole("button", { name: "允许", exact: true }).count(),
+      await secondPage
+        .getByRole("button", { name: "允许", exact: true })
+        .count(),
       0,
     );
     assert.equal(await secondPage.getByText(/连接已核实 · 待审批/).count(), 0);
@@ -585,10 +595,9 @@ async function main() {
     assert.equal(interceptedStatus, 200);
     const disconnectResponds = respondsFor(secondCalls, disconnectRequestId);
     assert.equal(disconnectResponds.length, 1);
-    const disconnectReceipts = await adminCall(
-      "acp/drainPermissionResponses",
-      { sessionId: "browser-disconnect" },
-    );
+    const disconnectReceipts = await adminCall("acp/drainPermissionResponses", {
+      sessionId: "browser-disconnect",
+    });
     assert.equal(disconnectReceipts.length, 1);
     assert.equal(disconnectReceipts[0].requestId, disconnectRequestId);
     assert.equal(disconnectReceipts[0].sessionId, "browser-disconnect");
@@ -616,11 +625,15 @@ async function main() {
       [],
     );
     await secondPage.unroute("**/rpc");
-    await secondPage.getByRole("button", { name: "核对连接", exact: true }).click();
+    await secondPage
+      .getByRole("button", { name: "核对连接", exact: true })
+      .click();
     await secondPage
       .getByText("当前没有待处理审批。", { exact: true })
       .waitFor({ timeout: 6000 });
-    await secondPage.getByText("连接已核实，待处理列表已刷新。", { exact: true }).waitFor();
+    await secondPage
+      .getByText("连接已核实，待处理列表已刷新。", { exact: true })
+      .waitFor();
     assert.equal(respondsFor(secondCalls, disconnectRequestId).length, 1);
     assert.deepEqual(await adminCall("acp/permissionList"), []);
     await assertNoSecrets(secondPage);
