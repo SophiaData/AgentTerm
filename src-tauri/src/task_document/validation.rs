@@ -14,7 +14,7 @@ use super::{
     MANUAL_VERIFIED_FAILED, MANUAL_VERIFIED_SUCCEEDED, ManualDecisionKind, ManualReconciliation,
     ManualReleaseDecision, ProcessIdentity, ReadonlyQueryEvidenceOrigin,
     ReadonlyQueryEvidenceRegistration, SessionLink, TEAM_EVIDENCE_CHECKER_VERSION, TaskPlan,
-    TaskSourceIdentity, hash, invalid, io_error, manual_decision_id, safe_relative, text,
+    TaskSourceIdentity, hash, invalid, io_error, safe_relative, text,
 };
 
 fn valid_sha(value: &str) -> bool {
@@ -851,7 +851,12 @@ pub(super) fn validate_document(document: &Document) -> Result<(), String> {
         }
     }
     let mut decision_ids = std::collections::HashSet::new();
+    let mut previous_decision_revision = 0;
     for decision in &document.manual_decisions {
+        if decision.document_revision <= previous_decision_revision {
+            return Err(invalid());
+        }
+        previous_decision_revision = decision.document_revision;
         validate_manual_release_decision(decision, document)?;
         if !decision_ids.insert(&decision.decision_id) {
             return Err(invalid());
@@ -874,18 +879,7 @@ fn validate_manual_release_decision(
     {
         return Err(invalid());
     }
-    let expected_id = manual_decision_id(
-        &decision.task_id,
-        decision.generation,
-        &decision.project_id,
-        decision.kind,
-        decision.document_revision,
-        decision.ledger_revision,
-        decision.evidence.as_ref(),
-        &decision.artifacts,
-    )
-    .map_err(|_| invalid())?;
-    if decision.decision_id != expected_id {
+    if decision.decision_id != decision.calculated_decision_id().map_err(|_| invalid())? {
         return Err(invalid());
     }
     match decision.kind {
@@ -894,18 +888,16 @@ fn validate_manual_release_decision(
                 .evidence
                 .as_ref()
                 .is_some_and(valid_evidence_gate)
-                || decision.artifacts.len() > document.artifacts.len()
                 || !decision
-                    .artifacts
-                    .iter()
-                    .zip(&document.artifacts)
-                    .all(|(bound, artifact)| bound.matches_artifact(artifact))
+                    .artifact_binding
+                    .as_ref()
+                    .is_some_and(|binding| binding.prefix_matches_document(document))
             {
                 return Err(invalid());
             }
         }
         ManualDecisionKind::ManualEnd => {
-            if decision.evidence.is_some() || !decision.artifacts.is_empty() {
+            if decision.evidence.is_some() || decision.artifact_binding.is_some() {
                 return Err(invalid());
             }
         }

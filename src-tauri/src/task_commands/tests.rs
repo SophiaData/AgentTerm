@@ -1293,20 +1293,17 @@ fn manual_release_retries_reuse_decision_for_old_and_new_document_revisions() {
             .set_phase(&state.owner_id, &task_id, 1, 1, Phase::WaitingInput)
             .unwrap();
         let before = store.snapshot().unwrap();
-        let guard = store.lock_for_release().unwrap();
-        let (written, changed) = store
-            .record_manual_release_decision_locked(
-                &guard,
-                before.revision,
-                ManualDecisionKind::ManualCompletion,
-                waiting.revision,
-                12_345,
-            )
-            .unwrap();
-        drop(guard);
-        assert!(changed);
+        state.fail_next_release_append_for_test();
+        let error = state
+            .release_completed(&task_id, 1, waiting.revision, before.revision)
+            .unwrap_err();
+        assert!(error.contains("人工决定已写入任务文档"), "{error}");
+        assert!(error.contains("重试会复用"), "{error}");
+        assert_eq!(state.ledger().unwrap().snapshot().unwrap(), waiting);
+        let written = store.snapshot().unwrap();
         assert_eq!(written.revision, before.revision + 1);
         assert_eq!(written.manual_decisions.len(), 1);
+        assert!(store.evidence_valid_for_document(&written));
 
         let expected_document_revision = if refreshed {
             written.revision
@@ -1324,6 +1321,73 @@ fn manual_release_retries_reuse_decision_for_old_and_new_document_revisions() {
         assert!(released.ledger.active.is_none());
         assert_eq!(store.snapshot().unwrap(), written);
     }
+}
+
+#[test]
+fn release_retries_after_document_lock_contention_without_duplicate_decision() {
+    let (_workdir, state, projects, project) = configured();
+    let created = state
+        .create_task(&projects, input(project.clone()))
+        .unwrap();
+    let task_id = created.ledger.active.unwrap().task_id;
+    let store = state.document_store(&task_id, 1).unwrap();
+    complete_team_document(&store, 1, Some(exited_process_identity()));
+    let waiting = state
+        .ledger()
+        .unwrap()
+        .set_phase(&state.owner_id, &task_id, 1, 1, Phase::WaitingInput)
+        .unwrap();
+    let before = store.snapshot().unwrap();
+    let guard = store.lock_for_release().unwrap();
+    let error = state
+        .release_completed(&task_id, 1, waiting.revision, before.revision)
+        .unwrap_err();
+    assert!(error.contains("任务文档无法锁定"), "{error}");
+    assert_eq!(state.ledger().unwrap().snapshot().unwrap(), waiting);
+    drop(guard);
+    assert_eq!(store.snapshot().unwrap(), before);
+
+    let released = state
+        .release_completed(&task_id, 1, waiting.revision, before.revision)
+        .unwrap();
+    assert!(released.ledger.active.is_none());
+    let recorded = store.snapshot().unwrap();
+    assert_eq!(recorded.manual_decisions.len(), 1);
+}
+
+#[test]
+fn manual_end_retries_after_ledger_lock_contention_without_decision() {
+    let (_workdir, state, projects, project) = configured();
+    let created = state.create_task(&projects, input(project)).unwrap();
+    let task_id = created.ledger.active.unwrap().task_id;
+    let store = state.document_store(&task_id, 1).unwrap();
+    blocked_team_document(&store, 1, AttemptState::Blocked);
+    let waiting = state
+        .ledger()
+        .unwrap()
+        .set_phase(&state.owner_id, &task_id, 1, 1, Phase::WaitingInput)
+        .unwrap();
+    let before = store.snapshot().unwrap();
+    let ledger_path = state.path.lock().unwrap().clone().unwrap();
+    let ledger_file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(ledger_path)
+        .unwrap();
+    ledger_file.try_lock().unwrap();
+    let error = state
+        .manual_end(&task_id, 1, waiting.revision, before.revision)
+        .unwrap_err();
+    assert!(error.contains("账本正在被另一操作占用"), "{error}");
+    assert_eq!(store.snapshot().unwrap(), before);
+    drop(ledger_file);
+    assert_eq!(state.ledger().unwrap().snapshot().unwrap(), waiting);
+
+    let ended = state
+        .manual_end(&task_id, 1, waiting.revision, before.revision)
+        .unwrap();
+    assert!(ended.ledger.active.is_none());
+    assert_eq!(store.snapshot().unwrap().manual_decisions.len(), 1);
 }
 
 #[test]
@@ -2712,7 +2776,7 @@ fn release_completed_accepts_valid_team_evidence_and_records_manual_decision() {
     assert_eq!(decision.document_revision, before_document.revision);
     assert_eq!(decision.ledger_revision, waiting.revision);
     assert_eq!(decision.evidence, before_document.evidence);
-    assert!(decision.artifacts_match_document(&recorded));
+    assert!(decision.artifact_binding_matches(&recorded));
     assert!(store.evidence_valid_for_document(&recorded));
 }
 
@@ -2780,7 +2844,7 @@ fn manual_end_accepts_blocked_and_failed_waiting_tasks_without_evidence() {
         assert_eq!(decision.document_revision, before_document.revision);
         assert_eq!(decision.ledger_revision, waiting.revision);
         assert!(decision.evidence.is_none());
-        assert!(decision.artifacts.is_empty());
+        assert!(decision.artifact_binding.is_none());
     }
 }
 

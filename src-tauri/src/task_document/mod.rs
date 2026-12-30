@@ -34,6 +34,7 @@ const HEADER: &str = "AGENTTERM_TASK_DOCUMENT\t1\n";
 const JOURNAL_LIMIT: u64 = 8 * 1024 * 1024;
 const FILE_LIMIT: u64 = 1024 * 1024;
 const RECORD_LIMIT: usize = 512 * 1024;
+const MANUAL_END_RESERVE: usize = 16 * 1024;
 const HISTORY_SCAN_LIMIT: usize = 4096;
 const HISTORY_FILE_PREFIX: &str = "agentterm-task-";
 pub const TEAMBITION_PLAN_TASK_PREFIX: &str = "teambition-plan:";
@@ -250,14 +251,65 @@ impl ManualDecisionArtifact {
             label: artifact.label.clone(),
         }
     }
+}
 
-    pub(crate) fn matches_artifact(&self, artifact: &Artifact) -> bool {
-        self.artifact_id == artifact.id
-            && self.relative_path == artifact.relative_path
-            && self.sha256 == artifact.sha256
-            && self.bytes == artifact.bytes
-            && self.version == artifact.version
-            && self.label == artifact.label
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ManualDecisionArtifactBinding {
+    pub prefix_len: u64,
+    pub artifact_ids: Vec<String>,
+    pub artifacts_sha256: String,
+}
+
+impl ManualDecisionArtifactBinding {
+    pub(crate) fn from_artifacts(artifacts: &[Artifact]) -> Result<Self, String> {
+        let artifact_ids = artifacts
+            .iter()
+            .map(|artifact| artifact.id.clone())
+            .collect();
+        let artifacts_sha256 = hash(&serde_json::to_vec(artifacts).map_err(io_error)?);
+        Ok(Self {
+            prefix_len: artifacts.len() as u64,
+            artifact_ids,
+            artifacts_sha256,
+        })
+    }
+
+    pub(crate) fn prefix_matches_document(&self, document: &Document) -> bool {
+        let Ok(prefix_len) = usize::try_from(self.prefix_len) else {
+            return false;
+        };
+        if prefix_len != self.artifact_ids.len() || prefix_len > document.artifacts.len() {
+            return false;
+        }
+        let prefix = &document.artifacts[..prefix_len];
+        self.artifact_ids
+            .iter()
+            .zip(prefix)
+            .all(|(artifact_id, artifact)| artifact_id == &artifact.id)
+            && serde_json::to_vec(prefix)
+                .is_ok_and(|encoded| hash(&encoded) == self.artifacts_sha256)
+    }
+
+    pub(crate) fn matches_document(&self, document: &Document) -> bool {
+        usize::try_from(self.prefix_len).ok() == Some(document.artifacts.len())
+            && self.prefix_matches_document(document)
+    }
+
+    pub(crate) fn restore_artifacts(
+        &self,
+        document: &Document,
+    ) -> Option<Vec<ManualDecisionArtifact>> {
+        if !self.prefix_matches_document(document) {
+            return None;
+        }
+        let prefix_len = usize::try_from(self.prefix_len).ok()?;
+        Some(
+            document.artifacts[..prefix_len]
+                .iter()
+                .map(ManualDecisionArtifact::from_artifact)
+                .collect(),
+        )
     }
 }
 
@@ -274,8 +326,8 @@ pub struct ManualReleaseDecision {
     pub decided_at_ms: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub evidence: Option<EvidenceGate>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub artifacts: Vec<ManualDecisionArtifact>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artifact_binding: Option<ManualDecisionArtifactBinding>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -374,29 +426,22 @@ struct ManualDecisionIdentity<'a> {
     kind: ManualDecisionKind,
     document_revision: u64,
     ledger_revision: u64,
+    decided_at_ms: u64,
     evidence: Option<&'a EvidenceGate>,
-    artifacts: &'a [ManualDecisionArtifact],
+    artifact_binding: Option<&'a ManualDecisionArtifactBinding>,
 }
 
-pub(crate) fn manual_decision_id(
-    task_id: &str,
-    generation: u64,
-    project_id: &str,
-    kind: ManualDecisionKind,
-    document_revision: u64,
-    ledger_revision: u64,
-    evidence: Option<&EvidenceGate>,
-    artifacts: &[ManualDecisionArtifact],
-) -> Result<String, String> {
+fn manual_decision_id(decision: &ManualReleaseDecision) -> Result<String, String> {
     let identity = ManualDecisionIdentity {
-        task_id,
-        generation,
-        project_id,
-        kind,
-        document_revision,
-        ledger_revision,
-        evidence,
-        artifacts,
+        task_id: &decision.task_id,
+        generation: decision.generation,
+        project_id: &decision.project_id,
+        kind: decision.kind,
+        document_revision: decision.document_revision,
+        ledger_revision: decision.ledger_revision,
+        decided_at_ms: decision.decided_at_ms,
+        evidence: decision.evidence.as_ref(),
+        artifact_binding: decision.artifact_binding.as_ref(),
     };
     Ok(hash(&serde_json::to_vec(&identity).map_err(io_error)?))
 }
@@ -407,22 +452,21 @@ impl ManualReleaseDecision {
         ledger_revision: u64,
         decided_at_ms: u64,
     ) -> Result<Self, String> {
+        if !document_evidence_valid(document) {
+            return Err("任务没有通过核验的完整独立证据，不能记录确认完成".into());
+        }
         let evidence = document
             .evidence
             .clone()
             .ok_or_else(|| "任务文档未记录可绑定的独立证据".to_string())?;
-        let artifacts = document
-            .artifacts
-            .iter()
-            .map(ManualDecisionArtifact::from_artifact)
-            .collect::<Vec<_>>();
+        let artifact_binding = ManualDecisionArtifactBinding::from_artifacts(&document.artifacts)?;
         Self::new(
             document,
             ManualDecisionKind::ManualCompletion,
             ledger_revision,
             decided_at_ms,
             Some(evidence),
-            artifacts,
+            Some(artifact_binding),
         )
     }
 
@@ -437,7 +481,7 @@ impl ManualReleaseDecision {
             ledger_revision,
             decided_at_ms,
             None,
-            Vec::new(),
+            None,
         )
     }
 
@@ -447,23 +491,13 @@ impl ManualReleaseDecision {
         ledger_revision: u64,
         decided_at_ms: u64,
         evidence: Option<EvidenceGate>,
-        artifacts: Vec<ManualDecisionArtifact>,
+        artifact_binding: Option<ManualDecisionArtifactBinding>,
     ) -> Result<Self, String> {
         if document.revision == 0 || ledger_revision == 0 || decided_at_ms == 0 {
             return Err("人工决定的版本或时间无效".into());
         }
-        let decision_id = manual_decision_id(
-            &document.plan.task_id,
-            document.plan.generation,
-            &document.plan.project_id,
-            kind,
-            document.revision,
-            ledger_revision,
-            evidence.as_ref(),
-            &artifacts,
-        )?;
-        Ok(Self {
-            decision_id,
+        let mut decision = Self {
+            decision_id: String::new(),
             kind,
             task_id: document.plan.task_id.clone(),
             generation: document.plan.generation,
@@ -472,17 +506,25 @@ impl ManualReleaseDecision {
             ledger_revision,
             decided_at_ms,
             evidence,
-            artifacts,
-        })
+            artifact_binding,
+        };
+        decision.refresh_decision_id()?;
+        Ok(decision)
     }
 
-    pub(crate) fn artifacts_match_document(&self, document: &Document) -> bool {
-        self.artifacts.len() == document.artifacts.len()
-            && self
-                .artifacts
-                .iter()
-                .zip(&document.artifacts)
-                .all(|(bound, artifact)| bound.matches_artifact(artifact))
+    pub(crate) fn refresh_decision_id(&mut self) -> Result<(), String> {
+        self.decision_id = self.calculated_decision_id()?;
+        Ok(())
+    }
+
+    pub(crate) fn calculated_decision_id(&self) -> Result<String, String> {
+        manual_decision_id(self)
+    }
+
+    pub(crate) fn artifact_binding_matches(&self, document: &Document) -> bool {
+        self.artifact_binding
+            .as_ref()
+            .is_some_and(|binding| binding.matches_document(document))
     }
 }
 
@@ -808,7 +850,7 @@ impl DocumentStore {
                 && existing.project_id == expected.project_id
                 && existing.ledger_revision == expected.ledger_revision
                 && existing.evidence == expected.evidence
-                && existing.artifacts == expected.artifacts
+                && existing.artifact_binding == expected.artifact_binding
         }) {
             if expected_document_revision == existing.document_revision
                 || expected_document_revision == document.revision
@@ -827,7 +869,12 @@ impl DocumentStore {
         document.revision = document.revision.checked_add(1).ok_or_else(invalid)?;
         validate_document(&document)?;
         drop(file);
-        append_or_compact(&self.path, &document)?;
+        let limit = if kind == ManualDecisionKind::ManualEnd {
+            RECORD_LIMIT
+        } else {
+            RECORD_LIMIT.saturating_sub(MANUAL_END_RESERVE)
+        };
+        append_or_compact_with_limit(&self.path, &document, limit)?;
         Ok((document, true))
     }
 
@@ -1282,6 +1329,14 @@ impl DocumentStore {
         document_evidence_valid(document) && self.artifacts_verified(document)
     }
 
+    pub(crate) fn evidence_valid_for_document_with_artifacts(
+        &self,
+        document: &Document,
+        artifacts_verified: bool,
+    ) -> bool {
+        document_evidence_valid(document) && artifacts_verified
+    }
+
     pub(crate) fn artifacts_verified(&self, document: &Document) -> bool {
         let mut checked_paths = std::collections::HashSet::new();
         document.artifacts.iter().rev().all(|artifact| {
@@ -1665,8 +1720,39 @@ fn authorization_history_preserved(old: &Document, current: &Document) -> bool {
 fn manual_decision_history_preserved(old: &Document, current: &Document) -> bool {
     let old_len = old.manual_decisions.len();
     let current_len = current.manual_decisions.len();
-    (current_len == old_len || current_len == old_len.saturating_add(1))
-        && current.manual_decisions.starts_with(&old.manual_decisions)
+    if current_len == old_len {
+        return current.manual_decisions == old.manual_decisions;
+    }
+    if current_len != old_len.saturating_add(1)
+        || old.revision.checked_add(1) != Some(current.revision)
+        || current.plan != old.plan
+        || current.source != old.source
+        || current.events != old.events
+        || current.artifacts != old.artifacts
+        || current.evidence != old.evidence
+        || current.session_link != old.session_link
+        || current.session_link_history != old.session_link_history
+        || current.authorizations != old.authorizations
+        || current.external_receipts != old.external_receipts
+        || !current.manual_decisions.starts_with(&old.manual_decisions)
+    {
+        return false;
+    }
+    let decision = &current.manual_decisions[old_len];
+    if decision.document_revision != old.revision {
+        return false;
+    }
+    match decision.kind {
+        ManualDecisionKind::ManualCompletion => {
+            decision.evidence == old.evidence
+                && document_evidence_valid(old)
+                && decision.artifact_binding
+                    == ManualDecisionArtifactBinding::from_artifacts(&old.artifacts).ok()
+        }
+        ManualDecisionKind::ManualEnd => {
+            decision.evidence.is_none() && decision.artifact_binding.is_none()
+        }
+    }
 }
 fn receipt_history_preserved(old: &Document, current: &Document) -> bool {
     current.external_receipts.len() >= old.external_receipts.len()
@@ -1755,6 +1841,10 @@ fn evidence_gate(
     })
 }
 fn encoded_record(document: &Document) -> Result<Vec<u8>, String> {
+    encoded_record_with_limit(document, RECORD_LIMIT.saturating_sub(MANUAL_END_RESERVE))
+}
+
+fn encoded_record_with_limit(document: &Document, limit: usize) -> Result<Vec<u8>, String> {
     let encoded = serde_json::to_vec(document).map_err(io_error)?;
     let record = Record {
         document: document.clone(),
@@ -1762,14 +1852,22 @@ fn encoded_record(document: &Document) -> Result<Vec<u8>, String> {
     };
     let mut line = serde_json::to_vec(&record).map_err(io_error)?;
     line.push(b'\n');
-    if line.len() > RECORD_LIMIT {
+    if line.len() > limit {
         return Err("任务文档容量已满，请人工归档".into());
     }
     Ok(line)
 }
 
 fn append_or_compact(path: &Path, document: &Document) -> Result<(), String> {
-    let line = encoded_record(document)?;
+    append_or_compact_with_limit(path, document, RECORD_LIMIT.saturating_sub(MANUAL_END_RESERVE))
+}
+
+fn append_or_compact_with_limit(
+    path: &Path,
+    document: &Document,
+    limit: usize,
+) -> Result<(), String> {
+    let line = encoded_record_with_limit(document, limit)?;
     let existing_len = path.metadata().map_err(io_error)?.len();
     if existing_len.saturating_add(line.len() as u64) > JOURNAL_LIMIT {
         let mut compacted = Vec::with_capacity(HEADER.len() + line.len());
@@ -2511,7 +2609,19 @@ mod tests {
         assert_eq!(decision.document_revision, evidenced.revision);
         assert_eq!(decision.ledger_revision, 3);
         assert_eq!(decision.evidence, evidenced.evidence);
-        assert!(decision.artifacts_match_document(&recorded));
+        assert!(decision.artifact_binding_matches(&recorded));
+        assert_eq!(
+            decision
+                .artifact_binding
+                .as_ref()
+                .and_then(|binding| binding.restore_artifacts(&recorded))
+                .unwrap(),
+            recorded
+                .artifacts
+                .iter()
+                .map(ManualDecisionArtifact::from_artifact)
+                .collect::<Vec<_>>()
+        );
 
         let mut legacy_shape = recorded.clone();
         legacy_shape.manual_decisions.clear();
@@ -2600,6 +2710,274 @@ mod tests {
         let reopened = store.snapshot().unwrap();
         assert_eq!(reopened.manual_decisions.len(), 32);
         assert!(store.evidence_valid_for_document(&reopened));
+    }
+
+    fn write_document_records(path: &Path, documents: &[Document]) {
+        let mut bytes = HEADER.as_bytes().to_vec();
+        for document in documents {
+            let encoded = serde_json::to_vec(document).unwrap();
+            let record = Record {
+                document: document.clone(),
+                sha256: hash(&encoded),
+            };
+            bytes.extend_from_slice(&serde_json::to_vec(&record).unwrap());
+            bytes.push(b'\n');
+        }
+        fs::write(path, bytes).unwrap();
+    }
+
+    fn completed_record_len(document: &Document) -> usize {
+        let decision =
+            ManualReleaseDecision::manual_completion(document, 1, 1_700_000_000_000).unwrap();
+        let mut candidate = document.clone();
+        candidate.revision += 1;
+        candidate.manual_decisions.push(decision);
+        encoded_record_with_limit(&candidate, RECORD_LIMIT).unwrap().len()
+    }
+
+    #[test]
+    fn manual_decision_append_binds_exact_snapshot_and_compacted_history_is_independent() {
+        let (store, plan) = fixture();
+        store.create(plan.clone()).unwrap();
+        for name in ["manual-a.md", "manual-b.md"] {
+            let path = Path::new(&plan.output_dir).join(name);
+            fs::write(&path, name).unwrap();
+            store.reference(name, name).unwrap();
+        }
+        store.record(event(false)).unwrap();
+        store.record(event(true)).unwrap();
+        let before = store
+            .record_evidence("evidence-gate-v1", true, true)
+            .unwrap();
+        assert_eq!(before.artifacts.len(), 2);
+
+        let decision = ManualReleaseDecision::manual_completion(&before, 5, 100).unwrap();
+        let mut after = before.clone();
+        after.revision += 1;
+        after.manual_decisions.push(decision);
+        write_document_records(&store.path, &[before.clone(), after.clone()]);
+        assert_eq!(store.snapshot().unwrap(), after);
+
+        let mut wrong_revision = after.clone();
+        let forged = &mut wrong_revision.manual_decisions[0];
+        forged.document_revision = before.revision - 1;
+        forged.refresh_decision_id().unwrap();
+        write_document_records(&store.path, &[before.clone(), wrong_revision]);
+        assert!(store.snapshot().is_err());
+
+        let mut forged_evidence = after.clone();
+        let forged = &mut forged_evidence.manual_decisions[0];
+        forged.evidence = Some(EvidenceGate {
+            checker_version: "evidence-gate-v1".into(),
+            plan_sha256: "f".repeat(64),
+            attempt_sha256: "e".repeat(64),
+            artifact_sha256: "d".repeat(64),
+            generated_at_ms: 1,
+            worker_passed: true,
+            reviewer_passed: true,
+        });
+        forged.refresh_decision_id().unwrap();
+        write_document_records(&store.path, &[before.clone(), forged_evidence]);
+        assert!(store.snapshot().is_err());
+
+        let mut partial_binding = after.clone();
+        let forged = &mut partial_binding.manual_decisions[0];
+        forged.artifact_binding =
+            Some(ManualDecisionArtifactBinding::from_artifacts(&before.artifacts[..1]).unwrap());
+        forged.refresh_decision_id().unwrap();
+        write_document_records(&store.path, &[before.clone(), partial_binding]);
+        assert!(store.snapshot().is_err());
+
+        let mut changed_other_field = after.clone();
+        let relative_path = "later.md".to_string();
+        let sha256 = "1".repeat(64);
+        changed_other_field.artifacts.push(Artifact {
+            id: hash(format!("{relative_path}\0{sha256}").as_bytes()),
+            relative_path: relative_path.clone(),
+            sha256: sha256.clone(),
+            bytes: 1,
+            version: 1,
+            label: "later".into(),
+        });
+        write_document_records(&store.path, &[before.clone(), changed_other_field]);
+        assert!(store.snapshot().is_err());
+
+        let mut appended = after.clone();
+        appended.revision += 1;
+        appended.artifacts.push(Artifact {
+            id: hash(format!("{relative_path}\0{sha256}").as_bytes()),
+            relative_path,
+            sha256,
+            bytes: 1,
+            version: 1,
+            label: "later".into(),
+        });
+        write_document_records(&store.path, &[before.clone(), after.clone(), appended.clone()]);
+        assert_eq!(store.snapshot().unwrap(), appended);
+        assert!(!appended.manual_decisions[0].artifact_binding_matches(&appended));
+        assert_eq!(
+            appended.manual_decisions[0]
+                .artifact_binding
+                .as_ref()
+                .unwrap()
+                .restore_artifacts(&appended)
+                .unwrap()
+                .len(),
+            2
+        );
+
+        let end = ManualReleaseDecision::manual_end(&appended, 6, 200).unwrap();
+        let mut compacted = appended;
+        compacted.revision += 1;
+        compacted.manual_decisions.push(end);
+        write_document_records(&store.path, &[compacted.clone()]);
+        assert_eq!(store.snapshot().unwrap(), compacted);
+
+        let mut reordered = compacted.clone();
+        reordered.manual_decisions.swap(0, 1);
+        write_document_records(&store.path, &[reordered]);
+        assert!(store.snapshot().is_err());
+
+        let mut tampered_binding = compacted;
+        let forged = &mut tampered_binding.manual_decisions[0];
+        forged.artifact_binding.as_mut().unwrap().artifacts_sha256 = "0".repeat(64);
+        forged.refresh_decision_id().unwrap();
+        write_document_records(&store.path, &[tampered_binding]);
+        assert!(store.snapshot().is_err());
+
+        let mut bad_evidence = before.clone();
+        bad_evidence.evidence = Some(EvidenceGate {
+            checker_version: "evidence-gate-v1".into(),
+            plan_sha256: "1".repeat(64),
+            attempt_sha256: "2".repeat(64),
+            artifact_sha256: "3".repeat(64),
+            generated_at_ms: 1,
+            worker_passed: true,
+            reviewer_passed: true,
+        });
+        assert!(ManualReleaseDecision::manual_completion(&bad_evidence, 5, 100).is_err());
+
+        let mut invalid_before = before.clone();
+        invalid_before.evidence.as_mut().unwrap().artifact_sha256 = "0".repeat(64);
+        let mut invalid_after = invalid_before.clone();
+        invalid_after.revision += 1;
+        let mut invalid_decision = after.manual_decisions[0].clone();
+        invalid_decision.evidence = invalid_before.evidence.clone();
+        invalid_decision.refresh_decision_id().unwrap();
+        invalid_after.manual_decisions.push(invalid_decision);
+        write_document_records(&store.path, &[invalid_before, invalid_after]);
+        assert!(store.snapshot().is_err());
+    }
+
+    #[test]
+    fn compact_manual_decisions_reserve_room_for_manual_end_in_large_documents() {
+        let (store, plan) = fixture();
+        store.create(plan).unwrap();
+        let mut document = store.snapshot().unwrap();
+        document.artifacts = (0..32)
+            .map(|index| {
+                let relative_path = format!("{index:02}/{}", "x".repeat(3800));
+                let sha256 = format!("{index:064x}");
+                Artifact {
+                    id: hash(format!("{relative_path}\0{sha256}").as_bytes()),
+                    relative_path,
+                    sha256,
+                    bytes: 1,
+                    version: 1,
+                    label: format!("artifact-{index}"),
+                }
+            })
+            .collect();
+        let ordinary_limit = RECORD_LIMIT - MANUAL_END_RESERVE;
+        let target = ordinary_limit - 4096;
+        let mut revision = 2_u64;
+        loop {
+            let current_len = encoded_record_with_limit(&document, RECORD_LIMIT).unwrap().len();
+            let remaining = target.saturating_sub(current_len);
+            if remaining < 512 {
+                break;
+            }
+            let summary_len = remaining.saturating_sub(300).min(8000);
+            let attempt_id = format!("1:{revision}:0");
+            document.events.push(AttemptEvent {
+                id: format!("{attempt_id}:result"),
+                sequence: revision * 2 + 1,
+                attempt_id,
+                step_id: "worker".into(),
+                state: AttemptState::Reported,
+                summary: "x".repeat(summary_len),
+                process_identity: None,
+                stop: None,
+                team: None,
+            });
+            revision += 1;
+        }
+        let attempt_id = format!("1:{revision}:0");
+        document.events.push(AttemptEvent {
+            id: format!("{attempt_id}:result"),
+            sequence: revision * 2 + 1,
+            attempt_id,
+            step_id: "worker".into(),
+            state: AttemptState::Reported,
+            summary: "x".into(),
+            process_identity: None,
+            stop: None,
+            team: None,
+        });
+        document.revision = 2;
+        document.evidence = Some(
+            evidence_gate(&document, EVIDENCE_CHECKER_VERSION, true, true).unwrap(),
+        );
+        let target_completion = ordinary_limit - 16;
+        let baseline_completion = completed_record_len(&document);
+        let extra = target_completion.saturating_sub(baseline_completion);
+        assert!(extra > 0 && extra <= 8190);
+        document.events.last_mut().unwrap().summary = "x".repeat(1 + extra);
+        document.evidence = Some(
+            evidence_gate(&document, EVIDENCE_CHECKER_VERSION, true, true).unwrap(),
+        );
+        validate_document(&document).unwrap();
+        write_document_records(&store.path, &[document.clone()]);
+
+        let guard = store.lock_for_release().unwrap();
+        let (completed, changed) = store
+            .record_manual_release_decision_locked(
+                &guard,
+                document.revision,
+                ManualDecisionKind::ManualCompletion,
+                1,
+                100,
+            )
+            .unwrap();
+        assert!(changed);
+        let binding = completed.manual_decisions[0].artifact_binding.as_ref().unwrap();
+        assert_eq!(binding.prefix_len, 32);
+        assert_eq!(binding.artifact_ids.len(), 32);
+        let encoded_binding = serde_json::to_string(binding).unwrap();
+        assert!(!encoded_binding.contains("relativePath"));
+        assert!(!encoded_binding.contains("label"));
+        let completed_len = encoded_record_with_limit(&completed, RECORD_LIMIT)
+            .unwrap()
+            .len();
+        assert!(completed_len >= target_completion - 32);
+        assert!(completed_len <= ordinary_limit);
+
+        let (ended, changed) = store
+            .record_manual_release_decision_locked(
+                &guard,
+                completed.revision,
+                ManualDecisionKind::ManualEnd,
+                2,
+                200,
+            )
+            .unwrap();
+        assert!(changed);
+        assert_eq!(ended.manual_decisions.len(), 2);
+        let ended_len = encoded_record_with_limit(&ended, RECORD_LIMIT).unwrap().len();
+        assert!(ended_len > ordinary_limit);
+        assert!(ended_len <= RECORD_LIMIT);
+        drop(guard);
+        assert_eq!(store.snapshot().unwrap(), ended);
     }
 
     #[test]

@@ -806,6 +806,51 @@ impl Ledger {
     where
         F: FnOnce(&ActiveTask) -> Result<(), LedgerError>,
     {
+        self.release_completed_or_recovered_inner(
+            new_owner,
+            task_id,
+            generation,
+            expected_revision,
+            verify,
+            append,
+        )
+    }
+
+    #[cfg(feature = "test-faults")]
+    pub fn release_completed_or_recovered_checked_with_append_failure<F>(
+        &self,
+        new_owner: &str,
+        task_id: &str,
+        generation: u64,
+        expected_revision: u64,
+        verify: F,
+    ) -> Result<Snapshot, LedgerError>
+    where
+        F: FnOnce(&ActiveTask) -> Result<(), LedgerError>,
+    {
+        self.release_completed_or_recovered_inner(
+            new_owner,
+            task_id,
+            generation,
+            expected_revision,
+            verify,
+            |_, _| Err(LedgerError::Io(std::io::Error::other("injected ledger append failure"))),
+        )
+    }
+
+    fn release_completed_or_recovered_inner<F, A>(
+        &self,
+        new_owner: &str,
+        task_id: &str,
+        generation: u64,
+        expected_revision: u64,
+        verify: F,
+        append_state: A,
+    ) -> Result<Snapshot, LedgerError>
+    where
+        F: FnOnce(&ActiveTask) -> Result<(), LedgerError>,
+        A: FnOnce(&mut File, &LedgerState) -> Result<(), LedgerError>,
+    {
         validate_field(new_owner)?;
         self.with_locked_change(|file| {
             let mut state = read_state(file)?;
@@ -826,7 +871,7 @@ impl Ledger {
             verify(&task)?;
             state.active = None;
             state.revision = next(state.revision)?;
-            append(file, &state)?;
+            append_state(file, &state)?;
             Ok((state.snapshot(), true))
         })
     }
