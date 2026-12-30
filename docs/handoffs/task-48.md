@@ -1,6 +1,6 @@
 # 外部 Codex 操作后可恢复的只读核对（任务 48）
 
-- 状态：实现、回归用例与本轮文档已完成；本机未运行验证，完整验证待 PR 的 GitHub Actions。
+- 状态：PR #229 已合入 `main`（`4313cf0842da637d09651b4d4fe64954ae928559`）；最终源码提交 `8956985125572a029bbb8245ed552d8f41c1cc2c` 的 Project quality `52637256400` 与主线 Project quality `52638496144` 全部启用项通过，独立复审为 `APPROVE`，macOS 保持暂停。
 - 负责人：DeepSeek Flash 为执行者；主会话负责规划、只读审查与 CI 跟踪。
 - 分支与基线：`feat/codex-verification-recovery-20261230`，基线 `main` `d76050da10a5e2a08961621bde27347dda8ebbdf`。
 - 修改范围：新增 `src/codexVerifications.ts`，更新 `src/CodexSessions.tsx`、`src/WorkspaceStartView.test.tsx`、`README.md`、`CHANGELOG.md`、`docs/tasks.md`、`docs/testing.md`、`docs/task-log/2026-12.md`、`docs/handoffs/task-47.md` 与本交接。不修改 Rust 后端。
@@ -24,4 +24,4 @@
 - 回归：`src/WorkspaceStartView.test.tsx` 补齐上述恢复、去重、溢出、裁剪、取消、移除、迟到回执与异常存储路径，旧测试改用合规 UUID 并隔离每个用例的项目路径。
 - 文档与验证：已同步 README、CHANGELOG、任务台账、测试记录和任务 47 合入证据。本机未运行测试、构建、lint、格式、检查或打包，完整验证等待 PR 的 GitHub Actions；macOS 保持暂停。
 - 提交与 PR：本轮改动提交至当前分支并推送，PR 信息以 GitHub 页面为准。
-- 下一步：串行提交并推送当前分支，创建 PR 后仅跟踪 GitHub Actions；失败时按 CI 输出做最小修复，不运行本地检查，不合并、不发布、不部署。
+- 完成状态：无本任务代码侧待办；npm Trusted Publisher 与 macOS 暂停仍是全局外部事项。
