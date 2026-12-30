@@ -479,7 +479,8 @@ fn validate_directory_chain_no_links(path: &Path, label: &str) -> Result<(), Str
         return Err(format!("{label}路径无效"));
     }
     for ancestor in normalized.ancestors() {
-        let metadata = fs::symlink_metadata(ancestor).map_err(|_| format!("{label}不存在或无法访问"))?;
+        let metadata =
+            fs::symlink_metadata(ancestor).map_err(|_| format!("{label}不存在或无法访问"))?;
         if is_link_or_reparse(&metadata) {
             return Err(format!("{label}路径不能包含符号链接或重解析点"));
         }
@@ -493,7 +494,9 @@ fn validate_directory_chain_no_links(path: &Path, label: &str) -> Result<(), Str
 fn canonical_worktree_base(manager: &WorktreeManager) -> Result<PathBuf, String> {
     let raw = manager.base_dir()?;
     validate_directory_chain_no_links(&raw, "Worktree 数据目录")?;
-    let canonical = raw.canonicalize().map_err(|_| "Worktree 数据目录不可用".to_string())?;
+    let canonical = raw
+        .canonicalize()
+        .map_err(|_| "Worktree 数据目录不可用".to_string())?;
     validate_directory_chain_no_links(&canonical, "Worktree 数据目录")?;
     Ok(canonical)
 }
@@ -512,7 +515,9 @@ fn validate_managed_worktree_components(
     let canonical_root = project_root
         .canonicalize()
         .map_err(|_| "项目路径不存在".to_string())?;
-    let canonical = raw.canonicalize().map_err(|_| "Worktree 路径不存在或无法访问".to_string())?;
+    let canonical = raw
+        .canonicalize()
+        .map_err(|_| "Worktree 路径不存在或无法访问".to_string())?;
     if canonical == canonical_base
         || canonical == canonical_root
         || (!canonical.starts_with(&canonical_base) && !canonical.starts_with(&canonical_root))
@@ -814,7 +819,9 @@ fn managed_worktree_path(
         return Err("Worktree 路径必须是绝对路径".to_string());
     }
     validate_directory_chain_no_links(&path, "Worktree 路径")?;
-    let canonical = path.canonicalize().map_err(|_| "Worktree 路径不存在".to_string())?;
+    let canonical = path
+        .canonicalize()
+        .map_err(|_| "Worktree 路径不存在".to_string())?;
     let canonical_base = canonical_worktree_base(manager)?;
     if canonical != canonical_base
         && canonical.starts_with(&canonical_base)

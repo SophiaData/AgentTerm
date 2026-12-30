@@ -190,8 +190,10 @@ impl DaemonCheckpointStore {
         match store_path_state(&path)? {
             StorePathState::Empty => Ok((0, Vec::new())),
             StorePathState::EmptyWithLock | StorePathState::Initialized => {
-                let _lock = journal::lock_with_retry(&companion(&path, ".lock"), false)
-                    .map_err(|_| "桌面 daemon 会话 checkpoint 正被另一操作使用，请重试".to_string())?;
+                let _lock =
+                    journal::lock_with_retry(&companion(&path, ".lock"), false).map_err(|_| {
+                        "桌面 daemon 会话 checkpoint 正被另一操作使用，请重试".to_string()
+                    })?;
                 let (state, _) = read_locked(&path)?;
                 Ok((state.revision, state.sessions))
             }
@@ -205,11 +207,9 @@ impl DaemonCheckpointStore {
     ) -> Result<u64, String> {
         let path = self.path()?;
         let state = store_path_state(&path)?;
-        let _lock = journal::lock_with_retry(
-            &companion(&path, ".lock"),
-            state == StorePathState::Empty,
-        )
-        .map_err(|_| "桌面 daemon 会话 checkpoint 正被另一操作使用，请重试".to_string())?;
+        let _lock =
+            journal::lock_with_retry(&companion(&path, ".lock"), state == StorePathState::Empty)
+                .map_err(|_| "桌面 daemon 会话 checkpoint 正被另一操作使用，请重试".to_string())?;
         let (current, _) = read_locked(&path)?;
         if current.revision != expected_revision {
             return Err(

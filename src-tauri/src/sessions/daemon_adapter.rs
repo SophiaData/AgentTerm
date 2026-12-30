@@ -30,6 +30,7 @@ use crate::tools::{is_windows_batch, windows_cmd_executable};
 pub(super) const DAEMON_PTY_ENV: &str = "AGENTTERM_DESKTOP_DAEMON_PTY";
 const MAX_INPUT_REQUEST_BYTES: usize = 16 * 1024;
 const SNAPSHOT_EXIT_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
+const STOP_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
 const CHECKPOINT_COALESCE_DELAY: Duration = Duration::from_millis(250);
 const CHECKPOINT_WRITER_RUNNING: u64 = 1 << 63;
 
@@ -195,7 +196,20 @@ struct SharedDaemonState {
 struct DaemonSession {
     shared: Arc<SharedDaemonState>,
     stop: Arc<AtomicBool>,
+    thread_finished: AtomicBool,
     thread: Mutex<Option<JoinHandle<()>>>,
+}
+
+struct SubscriptionFinishGuard {
+    session: Arc<DaemonSession>,
+}
+
+impl Drop for SubscriptionFinishGuard {
+    fn drop(&mut self) {
+        self.session.thread_finished.store(true, Ordering::Release);
+        let _state = self.session.shared.state.lock();
+        self.session.shared.changed.notify_all();
+    }
 }
 
 #[derive(Clone)]
@@ -450,6 +464,7 @@ impl DaemonPtySessions {
                 changed: Condvar::new(),
             }),
             stop: Arc::new(AtomicBool::new(false)),
+            thread_finished: AtomicBool::new(false),
             thread: Mutex::new(None),
         });
         self.sessions
@@ -470,9 +485,13 @@ impl DaemonPtySessions {
         let start_gate = Arc::new(Barrier::new(2));
         let thread_gate = Arc::clone(&start_gate);
         let thread_sink = Arc::clone(&sink);
+        let finish_session = Arc::clone(&session);
         let handle = thread::Builder::new()
             .name(format!("agentterm-pty-{session_id}"))
             .spawn(move || {
+                let _finish = SubscriptionFinishGuard {
+                    session: finish_session,
+                };
                 thread_gate.wait();
                 run_subscription(
                     session_id,
@@ -493,6 +512,10 @@ impl DaemonPtySessions {
                 Ok(info)
             }
             Err(error) => {
+                session.thread_finished.store(true, Ordering::Release);
+                if let Ok(_state) = session.shared.state.lock() {
+                    session.shared.changed.notify_all();
+                }
                 let failure = format!("无法启动后台 PTY 输出线程：{error}");
                 Err(self.cleanup_failed_start(&request.session_id, &request, failure, true))
             }
@@ -637,6 +660,7 @@ impl DaemonPtySessions {
                 changed: Condvar::new(),
             }),
             stop: Arc::new(AtomicBool::new(false)),
+            thread_finished: AtomicBool::new(true),
             thread: Mutex::new(None),
         });
         self.sessions
@@ -774,6 +798,7 @@ impl DaemonPtySessions {
                 changed: Condvar::new(),
             }),
             stop: Arc::new(AtomicBool::new(false)),
+            thread_finished: AtomicBool::new(true),
             thread: Mutex::new(None),
         });
         self.sessions
@@ -962,6 +987,7 @@ impl DaemonPtySessions {
                 changed: Condvar::new(),
             }),
             stop: Arc::new(AtomicBool::new(false)),
+            thread_finished: AtomicBool::new(true),
             thread: Mutex::new(None),
         }))
     }
@@ -993,6 +1019,7 @@ impl DaemonPtySessions {
                 changed: Condvar::new(),
             }),
             stop: Arc::new(AtomicBool::new(false)),
+            thread_finished: AtomicBool::new(true),
             thread: Mutex::new(None),
         }))
     }
@@ -1314,6 +1341,7 @@ impl DaemonPtySessions {
                             changed: Condvar::new(),
                         }),
                         stop: Arc::new(AtomicBool::new(false)),
+                        thread_finished: AtomicBool::new(false),
                         thread: Mutex::new(None),
                     });
                     installed.push((
@@ -1360,9 +1388,13 @@ impl DaemonPtySessions {
             let thread_sink = sink
                 .clone()
                 .unwrap_or_else(|| Arc::new(NullSessionEventSink));
+            let finish_session = Arc::clone(&session);
             let handle = thread::Builder::new()
                 .name(format!("agentterm-pty-{id}"))
                 .spawn(move || {
+                    let _finish = SubscriptionFinishGuard {
+                        session: finish_session,
+                    };
                     run_subscription(
                         id,
                         subscription_id,
@@ -1380,6 +1412,10 @@ impl DaemonPtySessions {
                 }
                 Err(error) => {
                     eprintln!("AgentTerm could not restart reattached PTY thread: {error}");
+                    session.thread_finished.store(true, Ordering::Release);
+                    if let Ok(_state) = session.shared.state.lock() {
+                        session.shared.changed.notify_all();
+                    }
                     let reason = format!("无法启动重附着输出线程：{error}");
                     let mut state = session
                         .shared
@@ -1627,6 +1663,11 @@ impl DaemonPtySessions {
         let Some(session) = self.get(session_id)? else {
             return Err("会话不存在或已结束".to_string());
         };
+        let has_thread = session
+            .thread
+            .lock()
+            .map(|slot| slot.is_some())
+            .unwrap_or(false);
         {
             let state = session
                 .shared
@@ -1645,19 +1686,80 @@ impl DaemonPtySessions {
                 let stopped =
                     decode_rpc_result::<BackgroundPtySession>(value, "BackgroundPtySession").ok();
                 if let Ok(mut state) = session.shared.state.lock() {
-                    if let Some(stopped) = stopped {
-                        state.raw_offset = state.raw_offset.max(stopped.offset);
-                        state.checkpoint.output_offset = state.raw_offset;
-                    }
-                    state.daemon_state = BackgroundPtyState::Exited;
-                    state.local_status = LocalStatus::Exited;
                     state.input_blocked = true;
-                    state.checkpoint.lifecycle_state = DaemonCheckpointLifecycle::Exited;
-                    state.checkpoint.lifecycle_ended_at_ms = Some(
-                        crate::session_history::now_ms()
-                            .max(state.checkpoint.lifecycle_started_at_ms),
-                    );
-                    state.checkpoint.error_summary = None;
+                    session.shared.changed.notify_all();
+                }
+                if !has_thread {
+                    if let Ok(mut state) = session.shared.state.lock() {
+                        if let Some(stopped) = stopped {
+                            state.raw_offset = state.raw_offset.max(stopped.offset);
+                            state.checkpoint.output_offset = state.raw_offset;
+                        }
+                        state.daemon_state = BackgroundPtyState::Exited;
+                        state.local_status = LocalStatus::Exited;
+                        state.input_blocked = true;
+                        state.checkpoint.lifecycle_state = DaemonCheckpointLifecycle::Exited;
+                        state.checkpoint.lifecycle_ended_at_ms = Some(
+                            crate::session_history::now_ms()
+                                .max(state.checkpoint.lifecycle_started_at_ms),
+                        );
+                        state.checkpoint.error_summary = None;
+                        session.shared.changed.notify_all();
+                    }
+                    if let Err(error) = self.persist_checkpoint() {
+                        eprintln!("AgentTerm could not persist stopped daemon checkpoint: {error}");
+                    }
+                    return Ok(());
+                }
+                if let Err(error) = wait_for_subscription_finish(&session) {
+                    let should_persist = session
+                        .shared
+                        .state
+                        .lock()
+                        .is_ok_and(|state| matches!(&state.local_status, LocalStatus::Failed(_)));
+                    if should_persist {
+                        if let Err(persist_error) = self.persist_checkpoint() {
+                            eprintln!(
+                                "AgentTerm could not persist failed stopped daemon checkpoint: {persist_error}"
+                            );
+                        }
+                    }
+                    return Err(error);
+                }
+                let failure = {
+                    let state = session
+                        .shared
+                        .state
+                        .lock()
+                        .map_err(|_| "无法读取后台 PTY 会话停止状态".to_string())?;
+                    match &state.local_status {
+                        LocalStatus::Exited => None,
+                        LocalStatus::Failed(reason) => {
+                            Some(format!("后台 PTY 已停止，但输出流失败：{reason}"))
+                        }
+                        LocalStatus::Running => {
+                            Some("后台 PTY 已停止，但订阅线程未收到最终退出事件".to_string())
+                        }
+                    }
+                };
+                if let Some(failure) = failure {
+                    let should_persist = if let Ok(mut state) = session.shared.state.lock() {
+                        if matches!(&state.local_status, LocalStatus::Running) {
+                            mark_failed_state(&mut state, &failure);
+                            session.shared.changed.notify_all();
+                        }
+                        matches!(&state.local_status, LocalStatus::Failed(_))
+                    } else {
+                        false
+                    };
+                    if should_persist {
+                        if let Err(error) = self.persist_checkpoint() {
+                            eprintln!(
+                                "AgentTerm could not persist failed stopped daemon checkpoint: {error}"
+                            );
+                        }
+                    }
+                    return Err(failure);
                 }
                 if let Err(error) = self.persist_checkpoint() {
                     eprintln!("AgentTerm could not persist stopped daemon checkpoint: {error}");
@@ -2088,6 +2190,50 @@ fn run_subscription(
             }
         }
     }
+}
+
+fn wait_for_subscription_finish(session: &DaemonSession) -> Result<(), String> {
+    let deadline = Instant::now() + STOP_DRAIN_TIMEOUT;
+    let mut state = session
+        .shared
+        .state
+        .lock()
+        .map_err(|_| "无法等待后台 PTY 订阅线程收敛".to_string())?;
+    while !session.thread_finished.load(Ordering::Acquire) {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(
+                "等待后台 PTY 订阅线程排空输出超时；未写入退出 checkpoint，需核实".to_string(),
+            );
+        }
+        let (next, wait_result) = session
+            .shared
+            .changed
+            .wait_timeout(state, remaining)
+            .map_err(|_| "等待后台 PTY 订阅线程收敛时状态锁中断".to_string())?;
+        state = next;
+        if wait_result.timed_out() && !session.thread_finished.load(Ordering::Acquire) {
+            return Err(
+                "等待后台 PTY 订阅线程排空输出超时；未写入退出 checkpoint，需核实".to_string(),
+            );
+        }
+    }
+    drop(state);
+    let handle = match session.thread.lock() {
+        Ok(mut slot) => slot.take(),
+        Err(poisoned) => poisoned.into_inner().take(),
+    };
+    if let Some(handle) = handle && handle.join().is_err() {
+        if let Ok(mut state) = session.shared.state.lock()
+            && matches!(&state.local_status, LocalStatus::Running)
+        {
+            mark_failed_state(&mut state, "后台 PTY 输出线程异常退出");
+            state.exit_emitted = true;
+            session.shared.changed.notify_all();
+        }
+        return Err("后台 PTY 输出线程异常退出；后台状态待核实".to_string());
+    }
+    Ok(())
 }
 
 fn apply_output_event(
@@ -3199,6 +3345,114 @@ mod tests {
         assert!(!snapshot.running);
         assert!(snapshot.input_blocked);
         assert_eq!(snapshot.data, "bye");
+    }
+
+    #[test]
+    fn stop_waits_for_queued_tail_output_and_exit_before_checkpointing_exited() {
+        let (store, _) = checkpoint_store("stop-drain-tail");
+        let backend = FakeBackend::new(Vec::new());
+        let sessions = DaemonPtySessions::with_backend(backend.clone());
+        sessions.configure_checkpoint(store.clone()).unwrap();
+        let sink = RecordingSink::new();
+        sessions
+            .start_with_sink(start_request("session-stop-tail"), sink.clone())
+            .unwrap();
+        {
+            let mut snapshot = backend.snapshot_state.lock().unwrap();
+            snapshot.state = BackgroundPtyState::Exited;
+            snapshot.offset = 4;
+            snapshot.exit_code = Some(0);
+            snapshot.exit_reason = Some("stopped".to_string());
+        }
+
+        let stop_sessions = sessions.clone();
+        let (done_tx, done_rx) = mpsc::channel();
+        let stop_thread = thread::spawn(move || {
+            done_tx
+                .send(stop_sessions.stop("session-stop-tail"))
+                .unwrap();
+        });
+        wait_until(|| {
+            backend
+                .calls()
+                .iter()
+                .any(|(method, _)| method == protocol::BACKGROUND_PTY_STOP)
+        });
+        assert!(done_rx.try_recv().is_err());
+
+        backend.send_event(Ok(Some(output_event(
+            "session-stop-tail",
+            "pty-sub-fake",
+            0,
+            b"tail",
+        ))));
+        let mut exited = synthetic_session("session-stop-tail", 4);
+        exited.state = BackgroundPtyState::Exited;
+        exited.exit_code = Some(0);
+        exited.exit_reason = Some("stopped".to_string());
+        backend.send_event(Ok(Some(RpcEvent {
+            jsonrpc: "2.0".to_string(),
+            method: protocol::BACKGROUND_PTY_EXIT.to_string(),
+            params: json!({
+                "sessionId": "session-stop-tail",
+                "subscriptionId": "pty-sub-fake",
+                "session": exited,
+            }),
+        })));
+
+        let result = done_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(result.is_ok(), "{result:?}");
+        stop_thread.join().unwrap();
+        assert_eq!(sink.outputs().last().unwrap().data, "tail");
+        assert_eq!(sink.exits().remove(0).reason, "已停止");
+        let snapshot = sessions.snapshot("session-stop-tail").unwrap().unwrap();
+        assert!(!snapshot.running);
+        assert!(snapshot.input_blocked);
+        assert_eq!(snapshot.data, "tail");
+        assert_eq!(snapshot.offset, 4);
+        let (_, saved) = store.snapshot().unwrap();
+        assert_eq!(saved[0].lifecycle_state, DaemonCheckpointLifecycle::Exited);
+        assert_eq!(saved[0].output_offset, 4);
+    }
+
+    #[test]
+    fn stop_reports_subscription_failure_without_writing_exited_checkpoint() {
+        let (store, _) = checkpoint_store("stop-drain-failure");
+        let backend = FakeBackend::new(Vec::new());
+        let sessions = DaemonPtySessions::with_backend(backend.clone());
+        sessions.configure_checkpoint(store.clone()).unwrap();
+        let sink = RecordingSink::new();
+        sessions
+            .start_with_sink(start_request("session-stop-failure"), sink.clone())
+            .unwrap();
+        backend.set_snapshot_state(BackgroundPtyState::Exited, 0);
+
+        let stop_sessions = sessions.clone();
+        let (done_tx, done_rx) = mpsc::channel();
+        let stop_thread = thread::spawn(move || {
+            done_tx
+                .send(stop_sessions.stop("session-stop-failure"))
+                .unwrap();
+        });
+        wait_until(|| {
+            backend
+                .calls()
+                .iter()
+                .any(|(method, _)| method == protocol::BACKGROUND_PTY_STOP)
+        });
+        backend.send_event(Err(DaemonPtyStreamError::new(
+            DaemonPtyStreamErrorKind::Overflow,
+            "PTY stream queue full（WebSocket 1013）",
+        )));
+
+        let result = done_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(result.is_err());
+        stop_thread.join().unwrap();
+        assert_eq!(sink.exits().len(), 1);
+        let (_, saved) = store.snapshot().unwrap();
+        assert_eq!(saved[0].lifecycle_state, DaemonCheckpointLifecycle::StopFailed);
+        assert_ne!(saved[0].lifecycle_state, DaemonCheckpointLifecycle::Exited);
+        assert!(saved[0].error_summary.is_some());
     }
 
     #[test]

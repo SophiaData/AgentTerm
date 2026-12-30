@@ -2191,8 +2191,7 @@ pub fn start_session(
     projects.with_registered_project(&project_path, |project_dir, project_path| {
         let resume = resume.unwrap_or(false);
         let model_override = normalize_model_override(&tool_id, model_override.as_deref(), resume)?;
-        let checkpoint_project_path =
-            strip_windows_verbatim(&project_dir).display().to_string();
+        let checkpoint_project_path = strip_windows_verbatim(&project_dir).display().to_string();
         let launch_dir = worktree_id
             .as_deref()
             .map(|id| worktrees.launch_path(id, &project_path))
