@@ -47,6 +47,30 @@ beforeEach(() => {
 afterEach(() => cleanup());
 
 describe("AutoWorkspace", () => {
+  it("opens the Playbook workspace on demand and loads it from backend commands", async () => {
+    mocks.invoke.mockImplementation((command: string) => {
+      if (command === "autopilot_list") return Promise.resolve([]);
+      if (command === "playbook_list") return Promise.resolve([]);
+      if (command === "scheduled_tasks_snapshot") {
+        return Promise.resolve([[], null]);
+      }
+      return Promise.resolve([]);
+    });
+    const user = userEvent.setup();
+    render(<AutoWorkspace projects={projects} />);
+    await user.click(
+      screen.getByRole("button", { name: "Playbook 与定时任务" }),
+    );
+
+    expect(
+      await screen.findByText(
+        "还没有本地 Playbook，先新建一个可复用指令模板。",
+      ),
+    ).toBeTruthy();
+    expect(mocks.invoke).toHaveBeenCalledWith("playbook_list");
+    expect(mocks.invoke).toHaveBeenCalledWith("scheduled_tasks_snapshot");
+  });
+
   it("loads rules and exposes the dry-run safety path as feedback, not an error", async () => {
     mocks.invoke.mockImplementation((command: string) => {
       if (command === "autopilot_list") return Promise.resolve([makeRule()]);

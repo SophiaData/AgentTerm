@@ -4,6 +4,11 @@ import type { ThemeId } from "../theme";
 import type { ActiveSession, RenameResult } from "./useLauncher";
 import type { SessionActivity } from "./useSessionActivity";
 import type { FileReferenceRequest } from "../files/ProjectFiles";
+import {
+  manualHandoffSourceError,
+  sameWorkspacePath,
+  type ManualHandoffDraftRequest,
+} from "../handoff/manualHandoff";
 
 type Props = {
   sessions: ActiveSession[];
@@ -34,6 +39,8 @@ type Props = {
   canSplit?: boolean;
   onToggleSplit?: () => void;
   fileReference?: FileReferenceRequest;
+  onOpenHandoff?: (sessionId: string) => void;
+  handoffDraft?: ManualHandoffDraftRequest;
 };
 
 export function clampSplitRatio(value: number): number {
@@ -67,6 +74,8 @@ export default function SessionWorkspace({
   canSplit,
   onToggleSplit,
   fileReference,
+  onOpenHandoff,
+  handoffDraft,
 }: Props) {
   const host = useRef<HTMLDivElement | null>(null);
   const [ratio, setRatio] = useState(50);
@@ -125,6 +134,11 @@ export default function SessionWorkspace({
         const position = paneIds.indexOf(session.info.id);
         const visible = showing && position >= 0;
         const focused = visible && activeId === session.info.id;
+        const handoffDisabled =
+          Boolean(handoffDraft) ||
+          manualHandoffSourceError(session, {
+            closingSource: closingId === session.info.id,
+          }) !== null;
         return (
           <div
             key={session.info.id}
@@ -174,6 +188,19 @@ export default function SessionWorkspace({
                 fileReference?.sessionId === session.info.id &&
                 fileReference.projectPath === session.info.projectPath
                   ? fileReference
+                  : undefined
+              }
+              onOpenHandoff={
+                onOpenHandoff ? () => onOpenHandoff(session.info.id) : undefined
+              }
+              handoffDisabled={handoffDisabled}
+              handoffDraft={
+                handoffDraft?.targetSessionId === session.info.id &&
+                sameWorkspacePath(
+                  handoffDraft.targetProjectPath,
+                  session.info.projectPath,
+                )
+                  ? handoffDraft
                   : undefined
               }
               viewMode={

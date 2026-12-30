@@ -2512,6 +2512,70 @@ h2 {
   font-size: 13px;
   line-height: 1.9;
 }
+.workspace-model-field {
+  display: grid;
+  gap: 6px;
+  margin: 0 0 18px;
+}
+.workspace-model-label-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+.workspace-model-label-row label {
+  color: var(--color-text-strong);
+  font-size: 12px;
+}
+.workspace-model-label-row span {
+  color: var(--color-text-dim);
+  font-size: 11px;
+}
+.workspace-model-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.workspace-model-input {
+  flex: 1;
+  min-width: 0;
+  min-height: 32px;
+  padding: 5px 10px;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  background: var(--color-background);
+  color: var(--color-foreground);
+  font: inherit;
+  font-size: 12px;
+}
+.workspace-model-input:focus {
+  outline: 1px solid var(--color-primary);
+  border-color: var(--color-primary);
+}
+.workspace-model-input:disabled {
+  opacity: 0.6;
+}
+.workspace-model-input[aria-invalid="true"] {
+  border-color: var(--color-danger);
+}
+.workspace-model-input::placeholder {
+  color: var(--color-text-dim);
+}
+.workspace-model-default {
+  min-height: 32px;
+  padding: 4px 10px;
+  white-space: nowrap;
+}
+.workspace-model-hint,
+.workspace-model-error {
+  margin: 0;
+  color: var(--color-text-dim);
+  font-size: 11px;
+  line-height: 1.6;
+}
+.workspace-model-error {
+  color: var(--color-danger);
+}
 .workspace-agent-options {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -2743,6 +2807,9 @@ h2 {
   }
   .workspace-start h1 {
     font-size: 21px;
+  }
+  .workspace-model-controls {
+    flex-wrap: wrap;
   }
   .workspace-agent-options {
     grid-template-columns: minmax(0, 1fr);
@@ -3472,6 +3539,46 @@ h2 {
 }
 .schedule-source {
   color: var(--color-primary);
+}
+.schedule-playbook {
+  margin: 0;
+  color: var(--color-primary);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+.schedule-playbook-provenance {
+  display: grid;
+  gap: 5px;
+  margin: 8px 0;
+  padding: 8px;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  background: var(--color-panel);
+  color: var(--color-muted);
+  font-size: 11px;
+}
+.schedule-playbook-provenance strong {
+  color: var(--color-foreground);
+  overflow-wrap: anywhere;
+}
+.schedule-playbook-provenance p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.schedule-playbook-provenance summary {
+  color: var(--color-muted);
+  cursor: pointer;
+}
+.schedule-playbook-provenance pre {
+  max-height: 160px;
+  margin: 6px 0 0;
+  overflow: auto;
+  padding: 6px;
+  border-radius: 5px;
+  background: var(--color-background);
+  color: var(--color-text-strong);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 .schedule-meta i {
   margin: 0 6px;
@@ -8288,10 +8395,209 @@ kbd {
   font-size: 12px;
   line-height: 1.55;
 }
+.autopilot-heading-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.playbook-workspace {
+  display: grid;
+  gap: 16px;
+  max-width: 1440px;
+  margin: 16px auto 0;
+  padding-top: 16px;
+  border-top: var(--at-border-width) solid var(--at-border-subtle);
+}
+.playbook-workspace .autopilot-card-heading > div {
+  display: grid;
+  gap: 3px;
+}
+.playbook-workspace .autopilot-card-heading > div > span {
+  color: var(--at-text-secondary);
+  font-size: 12px;
+}
+.playbook-heading-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.playbook-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+.playbook-schedule-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px 12px;
+}
+.playbook-schedule-grid .autopilot-field {
+  margin-bottom: 0;
+}
+.playbook-parameter-editor {
+  display: grid;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+.playbook-parameter-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  color: var(--at-text-secondary);
+  font-size: 12px;
+}
+.playbook-parameter-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr 1fr 130px auto auto;
+  gap: 8px;
+  align-items: end;
+  padding: 10px;
+  border: var(--at-border-width) solid var(--at-border-subtle);
+  border-radius: var(--at-radius-md);
+  background: var(--at-surface);
+}
+.playbook-parameter-row .autopilot-field {
+  margin-bottom: 0;
+}
+.playbook-parameter-kind {
+  padding: 8px 10px;
+  color: var(--at-text-secondary);
+  font-size: 12px;
+  text-align: center;
+}
+.playbook-version-card,
+.playbook-provenance,
+.playbook-preview {
+  display: grid;
+  gap: 7px;
+  padding: 10px;
+  border: var(--at-border-width) solid var(--at-border-subtle);
+  border-radius: var(--at-radius-md);
+  background: var(--at-surface);
+  color: var(--at-text-secondary);
+  font-size: 12px;
+}
+.playbook-version-card strong,
+.playbook-provenance strong,
+.playbook-preview strong {
+  color: var(--at-text-primary);
+}
+.playbook-version-card p,
+.playbook-provenance p,
+.playbook-preview p,
+.playbook-preview-meta span {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.playbook-version-card pre,
+.playbook-provenance pre,
+.playbook-preview pre {
+  max-height: 240px;
+  margin: 0;
+  overflow: auto;
+  padding: 8px;
+  border-radius: var(--at-radius-sm);
+  background: var(--at-surface-canvas);
+  color: var(--at-text-primary);
+  font-size: 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.playbook-preview-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  color: var(--at-text-secondary);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.playbook-provenance details summary,
+.playbook-run-list summary {
+  color: var(--at-text-secondary);
+  cursor: pointer;
+  font-size: 12px;
+}
+.playbook-provenance details pre {
+  margin-top: 6px;
+}
+.playbook-muted {
+  margin: 0;
+  color: var(--at-text-secondary);
+  font-size: 12px;
+  line-height: 1.55;
+}
+.playbook-task-list {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.playbook-task-list > li {
+  display: grid;
+  gap: 8px;
+  padding: 12px;
+  border: var(--at-border-width) solid var(--at-border-subtle);
+  border-radius: var(--at-radius-md);
+  background: var(--at-surface);
+}
+.playbook-task-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.playbook-task-heading > div {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+.playbook-task-heading strong {
+  color: var(--at-text-primary);
+  font-size: 13px;
+}
+.playbook-task-heading span {
+  color: var(--at-text-secondary);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.playbook-run-list {
+  display: grid;
+  gap: 6px;
+}
+.playbook-run-list details {
+  padding: 8px;
+  border: var(--at-border-width) solid var(--at-border-subtle);
+  border-radius: var(--at-radius-sm);
+  background: var(--at-surface-canvas);
+}
+.playbook-run-list details > .playbook-provenance,
+.playbook-run-list details > pre {
+  margin-top: 8px;
+}
+.playbook-run-list details > pre {
+  max-height: 200px;
+  margin-bottom: 0;
+  overflow: auto;
+  padding: 8px;
+  border-radius: var(--at-radius-sm);
+  background: var(--at-background);
+  color: var(--at-text-primary);
+  font-size: 11px;
+  white-space: pre-wrap;
+}
 @media (max-width: 1360px) {
   .autopilot-grid {
     grid-template-columns: 1fr;
     max-width: 960px;
+  }
+  .playbook-schedule-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 @media (max-width: 960px) {
@@ -8304,6 +8610,19 @@ kbd {
   }
   .autopilot-budget-row {
     grid-template-columns: 1fr;
+  }
+  .autopilot-heading-actions,
+  .playbook-heading-actions {
+    align-items: flex-end;
+    flex-direction: column;
+  }
+  .playbook-grid,
+  .playbook-schedule-grid,
+  .playbook-parameter-row {
+    grid-template-columns: 1fr;
+  }
+  .playbook-parameter-kind {
+    text-align: left;
   }
 }
 

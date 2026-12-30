@@ -1,20 +1,44 @@
 # Testing policy
 
-## 2026-12-30 · 移动审批真实浏览器交互验收（任务 64，待 GitHub Actions）
+## 2026-12-30 · 本地版本化 Playbook 与定时任务来源绑定（任务 67，Project quality 通过）
+
+- Rust 回归覆盖首版创建、编辑只追加不可变新版本、旧版本逐字段保持不变、过期 revision 拒绝且不写入新版本、非法 ID/精确版本/revision、参数数量/名称/类型/最大长度/缺失与多余参数、模板未闭合/嵌套/未知或未使用引用、展开后总长度、控制字符与隐藏/双向控制字符，以及名称、说明、模板、参数显示名、参数说明和值中的明显凭据样式拒绝。
+- 渲染回归确认参数中的 `$(...)`、反引号、`${...}` 和 `{{other}}` 只按传入文本出现，不会二次展开或交给模板/命令解析；后端会重新计算展开结果，伪造或过期预览被拒绝。
+- 定时任务与运行回归确认保存精确 Playbook ID、版本、revision、参数、参数摘要、模板摘要、展开指令与摘要；执行结果复制同一来源快照，重载后保持；Playbook 升版不改变既有排期或运行来源；旧任务、旧运行和旧存储摘要继续兼容；损坏 Playbook 日志 fail-closed，且不会阻断旧通用任务读取或运行。
+- 权限回归确认 Playbook 不改变 CLI 或工具参数，不自动授予权限或自动批准；通用 Tauri 直建命令仅接受精确 Playbook 绑定并强制 `enabled=false`、`approvalPending=false`、`sourceSessionId=null`，拒绝自由文本；Agent `schedule_task` 仍默认待确认，Autopilot 规则拒绝 Playbook 绑定。
+- 前端回归覆盖按需打开 Playbook 工作台、保存模板与参数、编辑旧版本时使用当前 aggregate revision 新建版本并保留参数说明、填写参数并显示后端展开预览、从预览传入默认停用的定时任务字段、启用任务，以及任务详情和运行历史只读显示版本、摘要、参数和实际指令内容。
+- PR #250 实现 head `a70f67f569d5cedbdceb759fea03c02955bc49eb` 的 Project quality `52768215401` 通过：`changes`、`frontend`（格式、ESLint、TypeScript、前端测试、构建与契约检查）和 `rust-windows`（Rust fmt、clippy、测试及既有真实 CLI/HTTPS 验收）成功，macOS `quality (macos-latest)` 按暂停策略跳过。本机未运行测试、构建、lint、格式、检查、安装或打包；测试只使用临时存储、合成项目和合成指令，不访问真实凭据、网络、生产数据或其他工作树。
+
+## 2026-12-30 · 手动新建会话的本次模型选择（任务 65，PR #248 已合入）
+
+- `sessionModel` 与 `WorkspaceStartView` 回归覆盖留空/空白使用 CLI 默认、模型别名/完整 ID/自有代理 ID 接受、选项样式与空白/控制字符/Windows cmd 元字符/长度边界拒绝、仅 Claude Code 与 Codex 可指定模型、非法输入禁用对应启动并显示明确错误、点击「使用 CLI 默认」清空、切换项目自动清理，以及不支持工具与历史接续不接收模型。
+- `useLauncher` 回归确认 `modelOverride` 只随单次新建 `start_session` 调用传递，默认启动、历史接续与空值路径不携带该字段，也不写入会话状态；App 仅把启动页新建会话的第三参数转发给 launcher。
+- Rust 回归覆盖 `normalize_model_override` 与 `build_tool_launch_args`：Claude Code / Codex 新建会话的 `--model` 作为独立 argv 放在既有权限参数之后、MCP bridge 参数之前；默认参数与旧路径不变；历史接续（含合法 CLI 会话 ID）、Agy/DSH 及空白、超长、选项样式、控制字符与 Windows cmd 元字符的拒绝；项目登记校验保留，模型校验先于会话预占和 MCP 权限颁发。
+- PR #248 的实现 head `a936f14848e742858a98b82c4d39cca3162d068e` 与文档回填 head `85495b770e0b8ff95a709c400c6883e9c15589d6` 的 Project quality 均通过：`changes`、`frontend` 与 `rust-windows` 成功，`quality (macos-latest)` 按暂停策略跳过（实现 head 运行 `52745064342`，文档回填 head 运行 `52746470157`）；PR #248 已合入 `main`（`cb1ee5d2bfeb340b0e2f440695c49f4440aad904`）。本机未运行测试、构建、lint、格式、检查、安装或打包；macOS 保持暂停。全部测试使用合成项目、模型 ID 与参数，不访问真实 CLI 登录、网络模型列表或业务数据。
+
+## 2026-12-30 · 普通手动会话草稿交接（任务 66，PR #249 待主审）
+
+- 纯函数与对话框回归覆盖：Windows verbatim/大小写规范化与 POSIX 区分、来源/目标等待或关闭状态拒绝、跨项目/工作树与同会话拒绝、目标仅限 ACP、UTF-8 32 KiB 上限、空白说明、已有草稿不覆盖追加，以及预览不含本地绝对路径、终端输出、凭据或原生上下文。
+- 对话框回归覆盖：只列同项目或同工作树会话；用户必须显式选择一个就绪 ACP 目标并填写说明；未就绪、退出、非 ACP 目标禁用并显示原因；跨项目目标不出现；实时预览和确认传值；空白说明禁用；目标退出后已选目标与确认立即失效；Escape 取消。
+- ACP 输入区回归覆盖：对话 Composer 与 Raw 输入区都保留已有草稿并追加交接文字，一次请求只完成一次；连接中等待就绪，目标不匹配、项目不一致或 `validate()` 失败时以 `false` 完成；不调用 `onSendPrompt`、`acp_send_prompt` 或 `worktree_handoff`。Raw 输入区在 ACP 轮次忙时仍可编辑草稿，但发送保持禁用。
+- 会话与集成回归覆盖：`ActiveSession.connectionPhase` 记录 connecting/ready/error/exited；会话面板提供「交接任务」并遵循禁用态；`App` 明确选择同项目 ACP 目标、预览、确认后只切换目标并传递待放入请求，收到 `complete(true)` 后提示已放入；离开会话空间时取消待放入请求；目标退出后对话框立即禁用确认；不调用 `startHandoff`、`acp_send_prompt` 或 `worktree_handoff`。
+- PR #249 源码提交 `c9803fa` 的 [Project quality `52746977525`](https://github.com/SophiaData/AgentTerm/actions/runs/52746977525)、文档回填提交 `bcc85e6` 的 [Project quality `52748477107`](https://github.com/SophiaData/AgentTerm/actions/runs/52748477107) 与同步 `main` 的合并提交 `db717e6819edce912fab65cd6b418861ac2b5b01` 的 [Project quality `52759413811`](https://github.com/SophiaData/AgentTerm/actions/runs/52759413811) 均通过：前端 70 个文件、791 项测试通过，Rust workspace 与既有真实 CLI/HTTPS 验收通过，`quality (macos-latest)` 按暂停策略跳过。本机未运行测试、构建、lint、格式、检查、安装或打包；测试只使用合成会话与草稿，不读取真实登录、终端输出、凭据、外部系统或其他工作树。最终文档回填提交的 Project quality 由 PR #249 当前 head 复核，主审仍待完成。
+
+## 2026-12-30 · 移动审批真实浏览器交互验收（任务 64，PR #247 已合入）
 
 - 复用 `scripts/check-mobile-https.py` 的真实临时 TLS daemon、双进程控制器、临时数据目录与随包移动页：默认无 `--browser` 时仍执行原 HTTPS、一次性配对、审批回执与撤销检查，`--bundled` 行为保持；传入 `--browser <playwright-probe-dir>` 后在最后一个撤销步骤之后追加真实浏览器验收。
 - 新增 `scripts/check-mobile-browser.mjs`：从 `RUNNER_TEMP` 的独立 Playwright 探测目录加载 `playwright@1.66.1` 无头 Chromium，使用 `390×844` 移动视口、`isMobile` 与 `hasTouch` 打开 `/?mobile=1#endpoint=...&token=...` 的真实打包页面；管理员 RPC 端点与令牌经 stdin 传入，不在命令行、日志或文件中出现。
 - DOM 交互覆盖：呈现两条待处理审批；等待完成一次新的 `acp/permissionList` 刷新且无在途 RPC 后再单次触发，允许采用同步双击验证只发一次请求并核对原始 `expectedRevision=4`、请求参数、后端 `Approval` 回执、`acp/drainPermissionResponses` 与列表/状态刷新；拒绝核对请求显式携带 `optionId: null`、后端回执 `optionId: null`、待处理列表清空与状态变为 0。
 - 撤销与断连覆盖：桌面 `mobile/pairingRevoke` 后页面提示配对不可用、旧选项与状态消失，2.5 秒内没有自动请求；手动“核对连接”只发 `mobile/status` 并收到 401，后端原审批仍未提交。响应中断用例经 `route.fetch()` 让后端真实处理一次 `acp/permissionRespond` 后再 `route.abort("failed")`，页面显示“审批结果待核实…请勿重复提交”，后端恰好一条原始修订回执，随后 2.5 秒无自动重发，手动核对只刷新状态和列表。
 - 安全与隔离：脚本只在内存中记录临时管理员令牌与配对令牌，断言页面文本和 DOM 不含令牌、配对链接或 `Bearer `；JavaScript 与 Python 对子进程失败输出再次脱敏完整配对链接、`token=`、`Bearer` 和临时管理员令牌。测试只使用临时自签证书、合成会话与审批，不读取或放置生产凭据，不操作日常浏览器、真实账号或生产数据。
-- CI 入口为 `.github/workflows/quality.yml` 的 `rust-windows` HTTPS 步骤：在 `RUNNER_TEMP` 安装 `playwright@1.66.1` 与 Chromium，Windows Git Bash 用 `cygpath -w` 规范化探测目录后传 `--browser`；`packages.yml` 与 macOS 步骤保持原无浏览器调用。本机未运行测试、构建、lint、格式、检查、安装或打包；完整验证交由独立 PR 的 GitHub Actions，macOS 保持暂停。
+- CI 入口为 `.github/workflows/quality.yml` 的 `rust-windows` HTTPS 步骤：在 `RUNNER_TEMP` 安装 `playwright@1.66.1` 与 Chromium，Windows Git Bash 用 `cygpath -w` 规范化探测目录后传 `--browser`；`packages.yml` 与 macOS 步骤保持原无浏览器调用。本机未运行测试、构建、lint、格式、检查、安装或打包；[PR #247](https://github.com/SophiaData/AgentTerm/pull/247) 最终 head `994e09529dbb0ce1d66e553626441a0de1debf25` 的检查通过并已合入 `main`（`42055d8d944b79c25e2650c28896700bb9d2cbd0`），主线 [Project quality 52742234548](https://github.com/SophiaData/AgentTerm/actions/runs/52742234548) 通过，macOS 保持暂停。
 
-## 2026-12-30 · 移动审批入口失效处理与防重放（任务 63，待 GitHub Actions）
+## 2026-12-30 · 移动审批入口失效处理与防重放（任务 63，PR #245 已合入）
 
 - `MobileApprovalView` 组件回归覆盖允许提交后的列表刷新、连接未知时隐藏旧选项与停止自动刷新、失败后只允许手动核对且不泄露原始错误。
 - 新增 `MobileApp` 与浏览器 `createDaemonTransport` 的 jsdom 集成回归，使用模拟 `fetch` 验证地址片段中的 HTTPS origin、`/rpc` 路由、Bearer 与 JSON-RPC 请求、允许/拒绝均携带原始非零 revision、重复点击只提交一次、HTTP 401 与 `paired=false`、未决响应、畸形 `Approval` 回执、同时包含 `result` 与 `error` 的畸形信封、自动轮询停止以及手动重试只刷新而不重发，同时验证 Tauri `daemon_rpc` 正常路径。
 - 响应契约直接对照 daemon `acp/permissionRespond`：成功为 `kind=Approval`，值包含匹配的 `requestId`、`sessionId`、`optionId` 与非零 `revision`；同时含 `result` 与 `error` 的信封失败关闭，审批路径保持结果待核实而非明确拒绝。真实后端移动 RPC 回归验证回执字段与请求一致、revision 为正整数且由后端独立生成，不与请求 `expectedRevision` 比较相等。测试仅使用合成地址、Token、页面与回执，不读取真实凭据。
-- 本机未运行测试、构建、lint、格式、检查、安装或打包；完整验证交由独立 PR 的 GitHub Actions，macOS 保持暂停。
+- 本机未运行测试、构建、lint、格式、检查、安装或打包；[PR #245](https://github.com/SophiaData/AgentTerm/pull/245) 最终 head `b750c6e521bfbbc8528c0ab3631f137a1f6e14ee` 的检查通过并已合入 `main`（`18035f29a888211c7aae70f79c392785db7bbe2f`），主线 [Project quality 52736166454](https://github.com/SophiaData/AgentTerm/actions/runs/52736166454) 通过，macOS 保持暂停。
 
 ## 2026-12-30 · Windows 安装态自动团队与可回看证据验收（任务 62，待验证）
 
@@ -26,7 +50,7 @@
 - 本机未运行测试、构建、lint、格式、检查、安装或打包；完整验证由独立 PR 的 GitHub Actions 与仅 Windows `Build packages` 完成。
 - Windows 数据工作台的“自动拆解并派发”关键按钮须等待布局稳定后以真实坐标单击一次；实测 UIA `InvokePattern` 可能返回成功却未触发 WebView `onClick`，不可据此判定后端派发结果，也不得在无反馈时补点重放。
 
-## 2026-12-30 · 人工确认完成与人工结束的可回看证据（任务 61，待验证）
+## 2026-12-30 · 人工确认完成与人工结束的可回看证据（任务 61，PR #244 已合入）
 
 - 文档回归覆盖人工完成决定绑定证据与全部产物前缀的紧凑 ID/长度/哈希摘要、历史投影从只追加产物还原、人工结束不绑定通过证据、决定字段不参与旧证据摘要且记录后证据仍有效、旧文档缺省字段兼容、32 条上限与日志压实后继续保留。
 - 追加契约回归覆盖首次追加必须精确引用上一条 revision、完成证据必须等于当时完整快照、绑定必须覆盖当时全部产物，以及禁止借同一追加修改证据、产物、只读查询证据、诊断报告或其他字段；压实后的单条文档继续独立校验决定顺序、允许的 checker 版本与通过标志、计划和产物前缀摘要、绑定摘要与产物前缀，篡改、乱序或未通过证据不能通过。
@@ -34,22 +58,22 @@
 - 工作台后端回归通过受限测试注入真实执行正常 `release_checked` 路径：决定落盘后账本追加失败时保留 active 并返回实际文档版本，旧参数和刷新后新文档 revision 重试均复用同一决定、不重复追加；另覆盖文档锁与账本锁竞争失败无副作用，释放锁后重试成功。成功路径、历史只读前后账本和文档字节不变及 32 条上限复用继续覆盖。
 - 历史状态回归覆盖无人工记录、人工已确认本地验收、仅人工结束、当前产物失效和当前独立证据失效，人工结束不显示为通过；一次详情核验结果复用于全部决定，历史读取继续不读写账本、不调用 CLI 或数据工具。
 - 前端回归覆盖人工决定分区、当时证据与产物绑定、五类状态标签、人工结束不代表通过、旧记录无决定可读，以及界面不显示占用已释放、已交付或 Teambition 已同步结论；未修改报告 `pendingReview` 或既有占用/验收约束。
-- 本机未运行测试、构建、lint、格式、检查、安装或打包；完整验证交由独立 PR 的 GitHub Actions，macOS 保持暂停。测试使用隔离文档、合成产物和已退出进程身份，不读取真实会话、日志、Cookie、Token 或外部系统。
+- 本机未运行测试、构建、lint、格式、检查、安装或打包；[PR #244](https://github.com/SophiaData/AgentTerm/pull/244) 最终 head `1293221266ea244674a99416f51fa9c5cfb13ef5` 的检查通过并已合入 `main`（`ee1cd9631deee5459b3b9f0b6104e20d958b202c`），主线 [Project quality 52726899811](https://github.com/SophiaData/AgentTerm/actions/runs/52726899811) 通过，macOS 保持暂停。测试使用隔离文档、合成产物和已退出进程身份，不读取真实会话、日志、Cookie、Token 或外部系统。
 
-## 2026-12-30 · Windows 安装态 Teambition 排障报告验收（任务 60，进行中）
+## 2026-12-30 · Windows 安装态 Teambition 排障报告验收（任务 60，PR #242 已合入）
 
 - 复用现有 `windows-data-workbench` 与任务58已合入实现，不新增打包作业、产品测试后门或真实网络/账号。建模登记成功 UI 反馈出现后才进入报告步骤；多行限制/待核实输入比较兼容 UIA 的 CRLF/LF，并严格保持两行内容与顺序。
 - 原生 UIA 从任务卡打开“生成排障报告”，选择同一来源任务保留的 `RUNNING`/`SUCCESS` 两份查询 JSON 证据，填写合成人工结论、限制与待核实事项，提交后等待生成成功反馈，并通过“统一排障报告”实际产物行进入预览，核对人工内容、固定待复核、原生查询创建/续查与来源原文未复制。
 - 退出后解析任务账本与文档，断言 `readonlyQueryEvidence` 仅有同作业号的一个 `query` 根与一个 `refresh` 子项且父子正确；`diagnosticReports` 仅一条固定 `pendingReview` 记录，报告路径为真实 SHA 且项目内只有一个报告文件；报告只有一个查询组且为 `SUCCESS`，包含两份证据路径、真实 SHA、人工字段、结构化来源身份和原文未复制标记；生成报告前后账本仍为同一活动预留，未自动释放。
-- 本机未运行测试、构建、lint、格式、检查、安装或打包；完整验证交由独立 PR 的 GitHub Actions 与仅 Windows 的 `Build packages`，macOS 保持暂停。
+- 本机未运行测试、构建、lint、格式、检查、安装或打包；[PR #242](https://github.com/SophiaData/AgentTerm/pull/242) 最终 head `ff1c35eb30239b199f8eeea6e7f3d5c4f0d0abb2` 的检查与仅 Windows 的 `Build packages` 通过并已合入 `main`（`0f729d8dbfdb5b5904756e3560858ade9bb18434`），主线 [Project quality 52714521427](https://github.com/SophiaData/AgentTerm/actions/runs/52714521427) 通过，macOS 保持暂停。
 
-## 2026-12-30 · 最终审查接入排障诊断材料（任务 59，进行中）
+## 2026-12-30 · 最终审查接入排障诊断材料（任务 59，PR #243 已合入）
 
 - Rust 诊断回归覆盖无报告但存在查询、最新报告待核实或查询未完成、旧版/手工来源、同组成功冲突、按实际登记顺序而非未来 `queriedAt` 判断失败后补证、每个范围/SQL 当前有效原生成功的完整覆盖、原生与未登记未决回执只接受同源同作业终态、旧 `RUNNING/ERROR` 经正常受控续查形成可达终态但仍须后续原生成功和新报告覆盖、手工伪造同作业 `SUCCESS` 仍阻塞、确认失败后同范围同 SQL 原生成功补证、原生旧 `ERROR`、无作业号 `ERROR`、无作业号 `REJECTED`、最新报告完整替代旧报告、报告篡改失败关闭，以及旧未决事项可由新报告解除。
 - Rust 团队与文档回归覆盖 reviewer 独享 `diagnosticReview`、字段白名单与中文连续句/英文/UNC/带空格路径和凭据脱敏、相对路径/SHA 保留、无查询普通任务兼容、历史摘要最多 8 条、32 KiB 预算收缩和脱敏后字段超限均强制 `backendGate.canPass=false` 并保留截断标记、无法收缩返回可操作错误、v2 输入摘要绑定授权/查询/受控续查关系/报告、诊断文档仅接受 v2、历史摘要可读而无诊断旧任务继续兼容 v1、审查期间新增授权使旧结果失效；命令预检和真实派发保留具体报告/产物变化原因，自动执行到最终审查时从 `Running` 恢复到 `WaitingInput` 且不写 reviewer 启动事件，CLI 误报 `pass` 时后端强制写 `Blocked` 且不生成证据，补证后回复重试通过，真实执行中的输入/文件变化改为 `Unknown`。
 - 前端回归覆盖最终审查阻塞时同时显示补证指引、排障报告入口和回复重试入口，新报告完整替代提示保持可见。测试只使用隔离任务文档、合成查询证据和假 CLI，不访问真实账号、凭据、会话、线上模型或生产系统。
 - 旁路回归覆盖统一诊断谓词、旧式受控预检与实际激活拒绝、运行期间补入查询后旧双角色证据失效、已有旧团队 `pass` 加查询后确认完成拒绝而人工结束可用，以及前端隐藏“开始受控执行”、保留“自动拆解并派发”和引导说明。
-- 本机未运行测试、构建、lint、格式、检查、安装或打包；完整验证交由独立 PR 的 GitHub Actions，macOS 保持暂停。
+- 本机未运行测试、构建、lint、格式、检查、安装或打包；[PR #243](https://github.com/SophiaData/AgentTerm/pull/243) 最终 head `88b1fc552360b7ad6c03a85a342d4c6c5e18ad2a` 的检查通过并已合入 `main`（`d9b8b118f90e620ee98e608cd34431afca9ce66a`），主线 [Project quality 52731492225](https://github.com/SophiaData/AgentTerm/actions/runs/52731492225) 通过，macOS 保持暂停。
 
 ## 2026-12-30 · 统一只读排障报告（任务 58，PR #241 已合入）
 
@@ -120,11 +144,11 @@
 - 前端回归覆盖 Codex 自动拆解、等待补充后提交回复、恢复后继续、所选 CLI 的费用提示，以及 Agy、会话 ID 或工具不匹配、跨项目、旧 revision 等拒绝路径。测试不调用真实 CLI，不读取真实会话或日志，不需要真实登录、账号、Cookie、Token 或线上模型；macOS 保持暂停。
 - [PR #233](https://github.com/SophiaData/AgentTerm/pull/233) 已合入 `main`（`83c5247f136eacadcc06c30bb075e909fe0fd439`）；最终源码提交 `d8920a81d4abb6233d8ab16a027b14cb404daee3` 的 [Project quality 52650855394](https://github.com/SophiaData/AgentTerm/actions/runs/52650855394) 与主线 [Project quality 52651843734](https://github.com/SophiaData/AgentTerm/actions/runs/52651843734) 全部启用项成功，macOS 按配置跳过。本机未运行测试、构建、lint、格式、检查、安装或打包。
 
-## 2026-12-30 · 外部 Codex 在途提交容量修复（待 GitHub Actions 验证）
+## 2026-12-30 · 外部 Codex 在途提交容量修复（PR #232 已合入）
 
 - `codexVerifications` 回归覆盖：记录与在途锁共享 20 条持久化预算；新在途锁优先进入持久化集合，正在提交的锁在重新恢复时显示「发送结果待核实」；人工只读核对只有在 ID 匹配且后端明确返回 `running`、`completed`、`failed` 或 `interrupted` 时才解除锁，`unverified`、未知或缺失状态显示待核实并保留持久化锁，明确移除不会调用 CLI。
 - 容量与恢复回归覆盖：已有 20 条在途锁时，第 21 条在调用 CLI 前返回容量状态；模拟恢复后仍保持容量阻断且不产生 CLI 调用；旧格式 `records` 与 `pending` 合计超过 20 条时只把 20 条视为逻辑持久化项，并优先保留全部在途锁，其余当前窗口项明确标为未持久化；非法在途元数据不会回显或覆盖原存储，存储损坏或不可用仍降级为内存模式并保留原值。
-- 本机未运行测试、构建、lint、格式、检查、安装或打包，完整验证交由本 PR 的 GitHub Actions；macOS 保持暂停。
+- 本机未运行测试、构建、lint、格式、检查、安装或打包；[PR #232](https://github.com/SophiaData/AgentTerm/pull/232) 最终 head `be80bcb46547422df517a789c06f47bc4d0bc778` 的检查通过并已合入 `main`（`1825b431aa266ab1476b91c3fb4343f2591eebcc`），主线 [Project quality 52645732048](https://github.com/SophiaData/AgentTerm/actions/runs/52645732048) 通过，macOS 保持暂停。
 
 ## 2026-12-30 · Hologres 只读查询硬门（阻塞，未启用）
 
@@ -139,7 +163,7 @@
 - 本机未运行测试、构建、lint、格式或打包，完整验证交由本 PR 的 GitHub Actions；该回归不读取真实会话、日志或凭据，macOS 保持暂停。
 - [PR #229](https://github.com/SophiaData/AgentTerm/pull/229) 已合入 `main`（`4313cf0842da637d09651b4d4fe64954ae928559`）；最终源码提交 `8956985125572a029bbb8245ed552d8f41c1cc2c` 的 [Project quality 52637256400](https://github.com/SophiaData/AgentTerm/actions/runs/52637256400) 与主线 [Project quality 52638496144](https://github.com/SophiaData/AgentTerm/actions/runs/52638496144) 全部启用项通过，独立复审为 `APPROVE`，macOS 保持暂停。
 
-## 2026-12-30 · Windows 安装版长时活跃任务待核实与显式续接（GitHub Actions 验证中）
+## 2026-12-30 · Windows 安装版长时活跃任务待核实与显式续接（PR #228 已合入）
 
 - `session_history` 后端回归覆盖合法根进程 PID/启动 token/隔离证明跨重开回读、只有 PID 或 token、只有隔离标志、零 PID、非法 token 元数据拒绝写入，以及旧记录不含新字段仍按默认值读取。续接门禁测试覆盖正常结束记录、同工具同 CLI 活跃会话、缺少恢复证据、Windows 下旧进程退出或 PID 复用才允许、旧进程仍存活时阻断；显式确认必须精确匹配最新未结束记录，旧记录、旧快照、空来源和已结束记录误确认均拒绝，失败不改写原记录。
 - 前端回归覆盖异常未结束记录在 `recoveryAllowed` 缺失或 `false` 时禁用「确认接续」并显示后端原因，只有显式 `true` 且具备 CLI 会话 ID 才启用；只有点击异常记录才传递源历史记录 ID，正常历史续接和更新自动恢复不传。显式续接启动失败不创建成功标签且可重试，历史重读失败保留原待核实记录，较早的迟到读取结果不能覆盖较新的历史结果；用户切换标签、切走项目或回启动页后，迟到的续接只登记标签，不抢焦点也不写回过期错误。
@@ -148,7 +172,7 @@
 - Windows `Build packages` 的 `windows-codex-reference` 作业在现有 Codex 桌面输入和原生审批后运行 `--desktop-codex-recovery`。探针使用真实 Codex 0.180.0、隔离 `CODEX_HOME`/`HOME`/`USERPROFILE`、临时项目和本地 `/v1/responses` 回环；保持请求活跃至少 60 秒，并在保持循环及结束点持续断言 `recovery-disconnected` 与 `recovery-long-timeout` 不存在，确认模型连接未提前断开或超时，不只依赖 `codex.exe` 仍存活。随后只强制终止桌面根进程，核对旧 Codex 退出、连接断开、重启后「结果待核实」和确认前无自动启动或重发；点击「确认接续」后核对明确 `resume <id>` 且无 `--last`，再发送新引用并核对原上下文只出现一次。
 - 恢复探针在重启后、确认前核对 `Get-CodexChildCount` 为 0，防止未确认就自动启动 CLI；该检查只读进程树，不终止或复用按需 app-server PID。新引用实际等待 `recovery-after` 回执；fixture 要求 after 请求必须发生在 `codex-recovery-after-submit` 之后，任何第二次仅含 before 的请求即使点过确认也标记 `recovery-auto-retry`。
 - Windows 安装态 Claude 会话隔离探针在最后一次 `session-a-after-close` 提交前记录隔离 `CLAUDE_CONFIG_DIR/projects` 下 `.jsonl` 元数据；提交成功后，只有同一文件长度实际增长或新增非空会话文件，且随后约 750 ms 无元数据变化才关窗。目录短时不可读、文件减少或回到基线继续等待，不读取正文、不输出路径；fixture 诊断只输出白名单会话标记的缺失、重复和意外计数，不放松上下文、审批、隔离和重启恢复断言。
-- 该探针只使用本地回环和临时数据，不需要用户真实登录、真实账号或凭据，不代表真实在线模型或账号验收。本机未运行测试、构建、lint、格式或打包，完整验证交由本 PR 的 GitHub Actions；旧 run `52620940329` 与 `52621945108` 仅作为失败证据，不代表本轮修复已通过，macOS 保持暂停。
+- 该探针只使用本地回环和临时数据，不需要用户真实登录、真实账号或凭据，不代表真实在线模型或账号验收。本机未运行测试、构建、lint、格式或打包；[PR #228](https://github.com/SophiaData/AgentTerm/pull/228) 最终 head `72cd0a54a0b3cd75507d2ca3a29b0572cdd13fd0` 已合入 `main`（`d76050da10a5e2a08961621bde27347dda8ebbdf`），主线 [Project quality 52629459721](https://github.com/SophiaData/AgentTerm/actions/runs/52629459721) 通过；旧 run `52620940329` 与 `52621945108` 仅作为失败证据，不代表修复前已通过，macOS 保持暂停。
 
 ## 2026-12-30 · 外部 Codex 活跃轮次显式中断（PR #227 已合入，PR 质量门 52611101577 通过）
 

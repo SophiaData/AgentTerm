@@ -39,9 +39,13 @@ DSH 作为普通工具的 ACP 会话接入，以及既有终端、任务记录�
 
 - 定时任务由当前 Agent 在对话中发起，不在前端做自然语言规则解析。每个交互会话启动时获得随机会话令牌，并通过会话级 MCP 配置连接本进程内的 `agentterm_scheduler`。
 - Claude Code 与 Codex 通过各自启动参数注入 MCP。Agy 不识别 `--settings.mcpServers`，因此 AgentTerm 仅在 Agy 会话运行期间向 Agy 标准 `~/.gemini/config/mcp_config.json` 合并 `agentterm_scheduler` 条目，多个 Agy 会话共享该静态条目并通过各自环境变量中的 `AGENTTERM_SCHEDULE_TOKEN` 隔离身份；调度配置锁内按活跃 Agy 会话状态串行维护，仅当最后一个 Agy 会话退出时移除该条目并保留其他 MCP。
-- MCP HTTP 服务只监听 `127.0.0.1` 的随机端口；项目、CLI 与来源会话由后端按令牌绑定，Agent 只能提交任务名称、完整执行指令、排期、可选模型与超时。
+- MCP HTTP 服务只监听 `127.0.0.1` 的随机端口；项目、CLI 与来源会话由后端按令牌绑定，Agent 只能提交任务名称、完整执行指令或精确 Playbook 绑定、排期、可选模型与超时。
+- 本地 Playbook 保存为独立 `agentterm-playbooks.json` 追加快照日志，每个逻辑 Playbook 由服务端生成 ID，版本号与 revision 单调递增；编辑只追加新版本，既有版本内容永不修改。每个版本只允许最多 8 个有界文本参数与 `{{name}}` 字面量占位符，名称、说明、模板、参数显示名、参数说明和值均拒绝控制字符、隐藏/双向控制字符及常见明显凭据样式（不声称识别全部凭据）。
+- Playbook 展开集中由 Rust 后端执行：先校验精确版本、revision、参数数量/名称/类型/长度，再单遍替换字面量，不重新解析参数中的占位符，不执行表达式、脚本或 shell。前端只展示后端预览和操作反馈。
+- 定时任务草稿可携带 Playbook ID、版本、revision 与参数；后端重新展开并保存绑定快照、参数摘要、模板摘要、展开指令摘要以及现有 `prompt` 字段。运行开始时复制同一快照到 `ScheduledRun.playbook`，确保任务详情和运行历史能证明实际使用的来源；新 Playbook 版本不会改写已有任务或在途运行。可选绑定字段使用默认/省略序列化，旧任务、旧运行与旧摘要校验保持兼容。
+- 自动化空间提供 Playbook 保存、版本选择、参数填写、后端展开预览和从当前精确版本创建定时任务的入口；Agent 的 `schedule_task` 也可提交精确 Playbook 绑定并省略自由文本 prompt。Playbook 不携带工具权限，不改变 CLI 参数、审批状态或外部系统授权；Autopilot 规则不接受 Playbook 绑定。
 - AgentTerm 的 `Scheduler` 是唯一持久化与执行源。Claude Code、Codex、Agy 不各建一套独立定时器；到点后仍由 AgentTerm 启动对应 CLI。
-- 会话关闭时撤销令牌。任务管理面板只读取 `Scheduler` 并调用暂停、立即运行、删除等管理命令，不提供自然语言创建入口；创建事件会通知已打开的面板刷新。
+- 会话关闭时撤销令牌。任务管理面板只读取 `Scheduler` 并调用暂停、立即运行、删除等管理命令，不解析自然语言；Playbook 入口可创建绑定精确版本的通用定时任务，创建事件会通知已打开的面板刷新。
 - 实现使用标准库回环 TCP 与现有 `serde_json`，没有新增网络依赖或云服务。
   URL 不含令牌，请求使用 `Authorization: Bearer`，令牌只通过会话子进程环境变量
   传递；服务端使用 OS CSPRNG、请求截止时间、并发上限与失败限流。该接口不扩大
@@ -366,8 +370,22 @@ Windows 手动 PTY 启动通过仓库内最小修补的 `portable-pty` 路径创
 
 `session_history` 为每条历史记录返回后端计算的 `recoveryAllowed` 与 `recoveryReason`。正常结束记录沿用明确 `cliSessionId` 续接；异常未结束记录必须同时满足合法 CLI 会话 ID、无同工具同 CLI 的活跃会话、Windows Kill-on-Close Job 隔离证明、旧根进程 PID/启动 token 可核实为 `Exited` 或 `Reused`，才允许用户点击「确认接续」。只有点击异常记录时前端才把源历史记录 ID 传给 `start_session`；`reserve_start` 在同一次预留内读取最新匹配历史，只要存在同工具、同项目、同 CLI 会话的未结束记录，就必须与该来源 ID 完全一致，拒绝旧记录、旧快照、空 ID 和已结束记录的误确认。正常结束历史与更新自动恢复不传该 ID，并在历史读取或门禁失败时继续阻断。更新恢复快照会过滤未结束记录及被同一对话较新异常覆盖的项。启动入口复用该次预留已经解析的来源 ID，不再次读取历史查找不同记录；启动失败保留原「结果待核实」记录，只有显式续接成功启动新 PTY 后才把原记录写为「已确认接续，原结果待核实」，这不代表任务成功。强制终止后不自动续接或自动重发原请求。该机制独立于 `task_ledger` 与 `task_document`，不占用单主任务槽，也不接管外部终端。
 
+### 新建会话的本次模型选择（2026-12-30）
+
+`WorkspaceStartView` 为新建手动 Claude Code / Codex 会话提供可选的「本次会话模型」输入与「使用 CLI 默认」清空入口；值只保存在启动页组件内，切换项目或重新进入新建页即清空，不写全局 CLI 配置、不请求在线模型列表，也不进入 `SessionInfo`、历史记录或其他会话状态。留空/空白值与默认一键启动相同，`start_session` 新增可选 `modelOverride`，仅在该次新建调用中传递。
+
+`start_session` 在 `with_registered_project` 项目登记校验通过后、`reserve_start` 与 `schedule_mcp.issue_session` 之前校验非空覆盖：仅允许 `claude`/`codex` 新建会话，历史接续、`agy`/`dsh` 及其他工具直接拒绝；模型 ID 最多 128 字符，拒绝以 `-`/`/` 开头、空白或控制字符及 Windows cmd 元字符（含引号、重定向、管道、转义、变量展开、分隔符与通配符等）。校验通过后作为独立 argv `--model <value>` 插入现有参数组：Claude 新建为 `--session-id <uuid> --permission-mode manual --model <value>`，Codex 新建为 `--sandbox workspace-write --ask-for-approval on-request --model <value>`，随后再附加 MCP bridge 参数；历史接续不接受模型覆盖并保持原参数。后端验证在颁发 MCP 会话权限前完成，不拼接命令行、不增加其他开关；启动失败沿用现有错误提示。
+
 ### Windows Codex 启动与终端乱码修复（2026-11-21）
 
 - `tools.rs` 在 Windows 上跳过无扩展名 POSIX shell 包装（例如 npm `codex`）及 `.ps1`，优先解析 `.exe`/`.com`，其次 `.cmd`/`.bat`；对 `.cmd`/`.bat` 的版本检测通过 `cmd.exe /D /C` 并加 `CREATE_NO_WINDOW` 执行。
 - `sessions.rs` 抽取 `build_pty_command` 与 `strip_windows_verbatim`：通过 PTY 启动 `.cmd`/`.bat` 包装时经 `cmd.exe /D /C` 调度；去除 `\\?\` 前缀并注入 `PYTHONUTF8=1`、`PYTHONIOENCODING=utf-8` 及 `LANG`/`LC_ALL=C.UTF-8`；Windows 宿主控制台设为 UTF-8（CP 65001），并在根进程恢复前挂载 Kill-on-Close Job（仓库内 `vendor/portable-pty` 最小补丁）清理派生子进程树；`trim_buffer_front` 回放裁剪时按行与 ANSI CSI/OSC 边界跳过残缺转义序列。
 - `TerminalView.tsx` 补全 Windows CJK 等宽字体栈（`Cascadia Mono`/`Consolas`/`Microsoft YaHei`/`Noto Sans SC`）与 `windowsPty` ConPTY 属性；`offsetStitch.ts` 在 UTF-8 字节偏移拼接跨越中间字节时跳过残余 continuation bytes，防止出现 `\uFFFD`。真实桌面启动 Codex 与物理键盘交互待打新包后实测验证。
+
+### 手动会话草稿交接（2026-12-30）
+
+- 该能力只在桌面前端编排现有手动会话，不新增后端 RPC、文件写入、CLI 启动、权限提升或 Worktree 写者租约变化。来源与目标使用规范化后的 `projectPath` 判定同一项目或工作树；Windows 路径按大小写不敏感处理，POSIX 路径保持大小写敏感。
+- 来源与目标都必须正在运行、状态非未知且 `connectionPhase === "ready"`，双方不能正在关闭且不能是同一会话。目标还必须满足 `isAcpTool`，以便只使用 ACP 会话现有的受控草稿状态；当前支持 ACP 对话输入区、以及 ACP 原始协议视图的可编辑输入区。
+- `ManualHandoffDialog` 要求用户显式选择目标并填写说明，按 UTF-8 计算最终预览不超过 32 KiB。确认时再次校验会话集合、工作区、运行/就绪/关闭状态和当前空间；随后切换焦点并生成带 `validate` 与 `complete` 的一次性请求，目标组件只在可见、聚焦、运行且 ACP 就绪时追加文字，调用 `complete(true)`。
+- `appendDraftText` 保留目标已有内容，只用空行分隔后追加；输入区不调用 `onSendPrompt`、`acp_send_prompt` 或 `worktree_handoff`。目标退出、状态变化、关闭确认、离开会话空间、目标未取得焦点或校验失败时调用 `complete(false)`，不写入草稿并显示提示；已完成或已失败的请求不会重复回执。
+- 预览只包含来源/目标名称、工具名、用户填写的说明和人工核对提示，不读取本地绝对路径、终端输出、凭据或原生上下文，也不声明来源任务完成、CLI 原生上下文续接或权限继承。界面明确提示由用户切至目标后人工核对发送。

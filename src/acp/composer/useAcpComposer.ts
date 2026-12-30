@@ -8,6 +8,10 @@ import {
 } from "react";
 import { copyToClipboard } from "../AcpRichText";
 import {
+  appendDraftText,
+  sameWorkspacePath,
+} from "../../handoff/manualHandoff";
+import {
   ALLOWED_IMAGE_MIMES,
   AT_SEARCH_DEBOUNCE_MS,
   buildSlashItems,
@@ -19,6 +23,7 @@ import { usePendingImages } from "./usePendingImages";
 
 export function useAcpComposer({
   sessionId,
+  projectPath,
   phase,
   running,
   busy,
@@ -33,6 +38,7 @@ export function useAcpComposer({
   onFocusConfig,
   onActionError,
   fileReference,
+  handoffDraft,
 }: AcpComposerProps) {
   const [draft, setDraft] = useState("");
   const [caretPos, setCaretPos] = useState(0);
@@ -54,6 +60,7 @@ export function useAcpComposer({
   const sendingRef = useRef(false);
   const composingRef = useRef(false);
   const lastReference = useRef<AcpComposerProps["fileReference"]>(undefined);
+  const lastHandoff = useRef<AcpComposerProps["handoffDraft"]>(undefined);
   const {
     pendingImages,
     pendingImagesRef,
@@ -125,6 +132,49 @@ export function useAcpComposer({
     inputRef.current?.focus();
     fileReference.complete(true);
   }, [fileReference, sessionId, visible, focused, running, phase, busy, draft]);
+
+  useEffect(() => {
+    if (!handoffDraft || lastHandoff.current === handoffDraft) return;
+    if (
+      handoffDraft.targetSessionId !== sessionId ||
+      !projectPath ||
+      !sameWorkspacePath(handoffDraft.targetProjectPath, projectPath) ||
+      (handoffDraft.validate && !handoffDraft.validate())
+    ) {
+      lastHandoff.current = handoffDraft;
+      handoffDraft.complete(false);
+      return;
+    }
+    if (phase === "connecting") return;
+    if (
+      !visible ||
+      !focused ||
+      !running ||
+      phase !== "ready" ||
+      busy ||
+      composingRef.current
+    ) {
+      lastHandoff.current = handoffDraft;
+      handoffDraft.complete(false);
+      return;
+    }
+    lastHandoff.current = handoffDraft;
+    const nextDraft = appendDraftText(draft, handoffDraft.text);
+    updateDraft(nextDraft);
+    setCaretPos(nextDraft.length);
+    inputRef.current?.focus();
+    handoffDraft.complete(true);
+  }, [
+    handoffDraft,
+    projectPath,
+    sessionId,
+    visible,
+    focused,
+    running,
+    phase,
+    busy,
+    draft,
+  ]);
 
   useEffect(() => {
     if (visible && focused && phase === "ready") {

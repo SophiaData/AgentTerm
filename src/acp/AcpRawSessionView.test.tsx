@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, render } from "@testing-library/react";
+import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import AcpRawSessionView from "./AcpRawSessionView";
 import { createAcpSnapshotFeed } from "./snapshotFeed";
@@ -11,10 +11,11 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke }));
 function snapshot(
   version: number,
   phase: AcpSnapshot["phase"] = "ready",
+  busy = false,
 ): AcpSnapshot {
   return {
     phase,
-    busy: false,
+    busy,
     version,
     messages: [{ id: "m", role: "assistant", text: `v-${version}` }],
     toolCalls: [],
@@ -80,5 +81,93 @@ describe("AcpRawSessionView", () => {
     });
     expect(output()).toContain("v-6");
     expect(output()).toContain("exited");
+  });
+
+  it("appends a manual handoff to the existing Raw draft without sending", () => {
+    vi.useFakeTimers();
+    const snapshotFeed = createAcpSnapshotFeed();
+    const complete = vi.fn();
+    const props = {
+      session: {
+        id: "raw-handoff",
+        toolId: "dsh",
+        toolName: "DSH",
+        projectPath: "E:\\synthetic",
+      },
+      snapshotFeed,
+      focused: true,
+      visible: true,
+      running: true,
+      busy: false,
+    };
+    const request = {
+      id: "manual-raw-1",
+      sourceSessionId: "source",
+      sourceProjectPath: "e:/synthetic",
+      targetSessionId: "raw-handoff",
+      targetProjectPath: "E:\\synthetic",
+      text: "原始协议会话交接",
+      validate: vi.fn(() => true),
+      complete,
+    };
+    const view = render(<AcpRawSessionView {...props} />);
+    act(() => {
+      snapshotFeed.publish(snapshot(1, "ready", true));
+      vi.advanceTimersByTime(120);
+    });
+    const textarea = view.container.querySelector(
+      "textarea",
+    ) as HTMLTextAreaElement;
+    fireEvent.change(textarea, { target: { value: "目标已有草稿" } });
+
+    view.rerender(<AcpRawSessionView {...props} handoffDraft={request} />);
+
+    expect(textarea.value).toBe("目标已有草稿\n\n原始协议会话交接");
+    expect(textarea.disabled).toBe(false);
+    expect(complete).toHaveBeenCalledExactlyOnceWith(true);
+    expect(invoke).not.toHaveBeenCalled();
+    expect(
+      (
+        view.container.querySelector(
+          ".acp-raw-input button",
+        ) as HTMLButtonElement
+      ).disabled,
+    ).toBe(true);
+  });
+
+  it("completes a mismatched manual handoff as failed without changing the Raw draft", () => {
+    const snapshotFeed = createAcpSnapshotFeed();
+    act(() => snapshotFeed.publish(snapshot(1)));
+    const complete = vi.fn();
+    const view = render(
+      <AcpRawSessionView
+        session={{
+          id: "raw-handoff",
+          toolId: "dsh",
+          toolName: "DSH",
+          projectPath: "E:\\synthetic",
+        }}
+        snapshotFeed={snapshotFeed}
+        visible
+        focused
+        running
+        busy={false}
+        handoffDraft={{
+          id: "manual-raw-2",
+          sourceSessionId: "source",
+          sourceProjectPath: "E:\\synthetic",
+          targetSessionId: "another-session",
+          targetProjectPath: "E:\\synthetic",
+          text: "不能放入",
+          complete,
+        }}
+      />,
+    );
+
+    expect(
+      (view.container.querySelector("textarea") as HTMLTextAreaElement).value,
+    ).toBe("");
+    expect(complete).toHaveBeenCalledExactlyOnceWith(false);
+    expect(invoke).not.toHaveBeenCalled();
   });
 });

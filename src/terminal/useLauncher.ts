@@ -16,6 +16,7 @@ export type StartOptions = {
   recoverySourceId?: string | null;
   title?: string | null;
   worktreeId?: string | null;
+  modelOverride?: string | null;
 };
 
 export type RenameResult =
@@ -27,6 +28,7 @@ export type ActiveSession = {
   titleSource: TitleSource;
   running: boolean;
   statusUnknown: boolean;
+  connectionPhase?: "connecting" | "ready" | "exited" | "error";
   exitReason: string | null;
   closeError: string | null;
 };
@@ -181,6 +183,9 @@ export function createSessionStore(invoke: Invoke) {
           ? { recoverySourceId: options.recoverySourceId }
           : {}),
         ...(options?.title?.trim() ? { title: options.title.trim() } : {}),
+        ...(options?.modelOverride
+          ? { modelOverride: options.modelOverride }
+          : {}),
       });
       const navigatedDuringResume =
         isResume && navigationEpoch !== navigationEpochAtStart;
@@ -192,6 +197,7 @@ export function createSessionStore(invoke: Invoke) {
         titleSource: resolvedTitle ? "manual" : "default",
         running: true,
         statusUnknown: false,
+        connectionPhase: "connecting",
         exitReason: null,
         closeError: null,
       };
@@ -247,6 +253,7 @@ export function createSessionStore(invoke: Invoke) {
               ...s,
               running: false,
               statusUnknown: false,
+              connectionPhase: "exited",
               exitReason: reason,
             }
           : s,
@@ -259,23 +266,22 @@ export function createSessionStore(invoke: Invoke) {
     phase: "connecting" | "ready" | "exited" | "error",
   ) => {
     if (!state.sessions.some((session) => session.info.id === id)) return;
-    if (phase === "error") {
-      update({
-        sessions: state.sessions.map((session) =>
-          session.info.id === id
-            ? { ...session, statusUnknown: true }
-            : session,
-        ),
-      });
-    } else if (phase === "ready") {
-      update({
-        sessions: state.sessions.map((session) =>
-          session.info.id === id
-            ? { ...session, statusUnknown: false }
-            : session,
-        ),
-      });
-    }
+    update({
+      sessions: state.sessions.map((session) =>
+        session.info.id === id
+          ? {
+              ...session,
+              connectionPhase: phase,
+              statusUnknown:
+                phase === "error"
+                  ? true
+                  : phase === "ready"
+                    ? false
+                    : session.statusUnknown,
+            }
+          : session,
+      ),
+    });
   };
 
   /**
@@ -293,7 +299,7 @@ export function createSessionStore(invoke: Invoke) {
       if (mutationEpoch !== startedAtEpoch) return false;
       const liveById = new Map(live.map((info) => [info.id, info]));
       const known = new Set(state.sessions.map((session) => session.info.id));
-      const sessions = state.sessions.map((session) => {
+      const sessions: ActiveSession[] = state.sessions.map((session) => {
         const info = liveById.get(session.info.id);
         if (info) {
           return {
@@ -305,6 +311,7 @@ export function createSessionStore(invoke: Invoke) {
             },
             running: true,
             statusUnknown: false,
+            connectionPhase: session.connectionPhase ?? "connecting",
             exitReason: null,
           };
         }
@@ -313,6 +320,7 @@ export function createSessionStore(invoke: Invoke) {
               ...session,
               running: false,
               statusUnknown: false,
+              connectionPhase: "exited",
               exitReason: session.exitReason ?? "后端会话已结束",
             }
           : session;
@@ -325,6 +333,7 @@ export function createSessionStore(invoke: Invoke) {
           titleSource: info.title?.trim() ? "manual" : "default",
           running: true,
           statusUnknown: false,
+          connectionPhase: "connecting",
           exitReason: null,
           closeError: null,
         });
