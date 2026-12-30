@@ -107,7 +107,8 @@ impl WebsocketPtyStreams {
     }
 
     pub(crate) fn wait_for_activity(&self, observed: u64) {
-        self.wake.wait_for_change(observed, Duration::from_millis(1));
+        self.wake
+            .wait_for_change(observed, Duration::from_millis(1));
     }
 
     pub(crate) fn has_overflow(&self) -> bool {
