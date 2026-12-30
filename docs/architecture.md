@@ -416,6 +416,14 @@ Windows 手动 PTY 启动通过仓库内最小修补的 `portable-pty` 路径创
 - 订阅初始 `resetRequired`、输出偏移不连续、base64/字段畸形或 WebSocket `1013`（`PTY stream queue full`）都属于显式失败：适配层置为失败态、尽力调用 `pty/blockInput`、发送带明确原因的 `session-exit-{id}`，并让后续快照返回错误；不会自动重置、重新订阅或跳过字节。正常 `pty/exit` 先排空增量解码尾部并发送剩余输出，再只发送一次退出事件；会话结束后保留到 `forget_session`，与本地已结束会话语义一致。
 - 本适配层只管理当前桌面进程内由它启动并记录的 daemon 会话；桌面进程重启后的 daemon 会话发现、重新附着与无损接管不在任务 73 范围内，留给下一独立 PR。现有文档中的 `pty/list` 合并只用于当前进程内适配层的实时核对，不代表已实现跨桌面重启 reattach。
 
+### 桌面 daemon 会话重附着（2026-12-30，任务 74）
+
+- 新增 `src-tauri/src/sessions/daemon_checkpoint.rs`，在 `local_data_dir()` 或隔离 daemon 数据目录下保存 `agentterm-daemon-sessions.json`。schema 1 文件包含 revision、会话列表与 SHA-256，逐项字段白名单只允许会话 ID、daemon ID、标题、工具 ID/名称、项目路径、Worktree ID、CLI 会话 ID、daemon PID、创建时间、原始输出偏移、生命周期起止/状态和有界脱敏错误摘要；不写入终端输出、输入、argv、环境、模型覆盖、MCP/Scheduler 令牌或 Cookie。读取拒绝未知字段、重复 ID、无效路径、校验失败、超过 4 MiB 或 128 条、缺锁、非普通文件及符号链接；写入使用伴随 `.lock`、revision CAS、临时文件刷盘和原子替换，失败时不覆盖原文件。
+- Tauri 启动在历史、项目、Worktree 和 checkpoint 配置完成后配置 daemon 事件/历史通道，并在互斥状态机中只执行一次重附着。`WorktreeManager::reattach_path` 只验证已登记项目所属的元数据、非归档状态、原始路径逐段拒绝符号链接/Windows 重解析点、`git worktree list` 归属和当前分支一致，不创建、不启动 Worktree。项目未登记、路径变化或验证失败时保留可发现的 `Unknown` 会话，不自动创建或迁移旧会话。
+- `DaemonPtySessions::reattach` 先确认 `pty/direct`，再读取 `pty/list`，按 daemon 会话 ID、PID、createdAtMs 和 checkpoint 偏移核对；能力缺失时不再发 `pty/list`。运行会话以 `afterOffset=daemon.replayStartOffset` 调用 `pty/subscribe`，并核对订阅身份、`requestedOffset`、窗口起止和 base64 长度；旧 `output_offset` 落后于回放窗口、`resetRequired` 或窗口裁剪时标记 `replayGap=true` 并给出非连续 epoch/前缀丢失提示。新终端只接收当前有界尾部窗口，原始 daemon 偏移与本地 UTF-8 显示偏移分开维护，后续输出继续按 `startOffset`/`endOffset` 严格连续拼接。
+- 生命周期按四类收敛：`Running` 安装新订阅线程并继续输入/输出/缩放/停止；`Exited` 不进入 live 列表，更新 checkpoint 结束时间并补历史结束事件；`StopFailed` 保留输入封锁、本地已有画面和待核实提示，不伪造退出；daemon 缺失、PID/createdAtMs 错配、偏移超限或订阅窗口畸形归入 `Unknown`，输入封锁且不声明仍在运行或已经退出。`forget` 先停止并 join 观察线程，再从会话表移除并删除 checkpoint，避免迟到线程回写。checkpoint 在启动、输出、停止、失败、退出和重附着时同步，`SessionHistory` 在新 daemon 会话线程启动前写 Start，在自然退出、确认停止或重附着发现退出时补 End；`list_history` 将仍存活的 daemon 会话 ID 纳入 live 集合。
+- 前端 `SessionInfo`/快照携带可选 `reattached`、`replayGap`、`reattachNotice`，会话栏显示“已重附着”“尾部回放缺口”“后台状态待核实”，终端顶部对进入尾部画面显示状态提示，对回放缺口或未知状态显示告警。旧本地 PTY 与 ACP 会话不迁移，默认 PTY、托盘退出、`stop_all`、Scheduler 和 ACP 审批语义不变。
+
 ### ACP 审批策略影子模式基础（2026-12-30，任务 72）
 
 - `AcpPolicyStore` 使用本地追加日志保存默认关闭的影子策略，固定 schema 1、乐观并发 revision、逐条记录 SHA-256 校验、文件锁、1 MiB 上限和带归档的压实恢复。损坏、摘要不符、未知字段、符号链接或非普通文件、过期 revision 均失败关闭，已有文件不被覆盖。存储只保存策略和管理审计，不写 CLI 配置，也不持久化用户已经作出的审批选择。

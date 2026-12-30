@@ -1,5 +1,14 @@
 # Testing policy
 
+## 2026-12-30 · 桌面 daemon 会话重附着（任务 74，待 PR 验证）
+
+- `daemon_checkpoint` 单元回归覆盖严格 schema 1 字段白名单、camelCase roundtrip、revision CAS、未知字段/校验损坏/大小超限/revision 0 失败关闭、缺少锁文件、符号链接（Unix）、锁冲突与错误摘要脱敏；损坏文件后的替换尝试不会覆盖原文件，序列化结果不包含输出、输入、argv、环境、模型覆盖、MCP/Scheduler 令牌或 Cookie。
+- `daemon_adapter` 单元回归覆盖新建会话将 Worktree launch path 与 checkpoint 项目根分开、running 会话通过相同 checkpoint store 在新适配层实例重附着、`pty/list` 与 `afterOffset=replayStartOffset` 订阅、窗口身份/长度/偏移校验、尾部画面恢复、继续输出和输入偏移连续、checkpoint 偏移更新与 `forget` 删除；`resetRequired` 或 checkpoint 偏移早于裁剪窗口时置 `replayGap` 并提示非连续 epoch/前缀丢失；缺失、PID、createdAtMs、checkpoint 偏移、订阅窗口错配均进入 `Unknown`；已退出会话收敛历史结束、`StopFailed` 保留本地快照/输入封锁且不伪造退出、能力缺失不再调用 `pty/list`；启动失败清理、UTF-8 跨块、溢出/偏移缺口与 `scheduleTaskAvailable` 既有回归保持。
+- `worktree` 回归以真实 Git 项目和 managed Worktree 验证重启后 `reattach_path` 只接受当前项目未归档、路径无链接、Git Worktree 归属和分支一致的元数据；元数据损坏、分支变化和归档均拒绝，且不创建或启动新 Worktree。
+- 真实 daemon 子进程 E2E 新增 `background_pty_new_desktop_websocket_reattaches_tail_and_reports_trimmed_epoch`：启动真实 helper 后关闭第一个 WebSocket，以新连接核对 `pty/list` 的 PID/createdAtMs，使用 `afterOffset=replayStartOffset` 重新订阅并恢复尾部，继续输入回显，产生超过 128 KiB 的突发后再次以旧偏移订阅，确认 `resetRequired=true`、裁剪后的窗口和 `pty/exit`/`pty/forget` 契约。测试只使用临时目录、合成 helper 和回环端口，不读取真实凭据、模型或生产数据。
+- 前端回归确认 `SessionInfo`/快照的 `reattached`、`replayGap`、`reattachNotice` 为可选字段，`SessionPanel` 显示“已重附着”“尾部回放缺口”“后台状态待核实”，`sessionTransport` 在就绪前转发重附着元数据，`TerminalView` 对恢复状态使用 `status`、对回放缺口或未知状态使用 `alert` 且不把未知状态显示为假运行。
+- 本机未运行测试、构建、lint、格式、检查、安装或打包（含 `git diff --check`）；完整验证交由独立 PR 的 GitHub Actions，macOS 保持暂停。最终精确 head 的 Project quality 与 Windows Build packages 结果待回填。
+
 ## 2026-12-30 · Desktop daemon PTY 适配层（任务 73，待主审）
 
 - Rust 适配层回归覆盖：`AGENTTERM_DESKTOP_DAEMON_PTY` 默认关闭且只接受显式 `0/1/false/true`；`dsh` 与未知工具不会路由到 daemon；能力缺失时直接失败且不调用 `pty/start`、不回退本地启动；启动响应 ID 错配时清理实际返回的会话；初始 `resetRequired` 失败时先 `pty/blockInput` 再 `pty/stop`，成功清理不保留记录，停止未确认时保留可被 `list_sessions` 发现的失败记录、明确标记快照不可信且可继续 `stop`/`forget`；`pty/output` 跨越 UTF-8 字节边界时增量解码不出现替换字符，快照与事件偏移可拼接；偏移不连续与 WebSocket `1013` 溢出只触发一次显式退出且不重新订阅；输入按 UTF-8 字符边界切到 16 KiB 内并按顺序发送；`pty/exit` 先发送全部尾部输出再只发送一次退出事件；`scheduleTaskAvailable=false` 与 `daemonFailureReason` 正确序列化。

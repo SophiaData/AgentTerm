@@ -2,6 +2,13 @@
 
 > 给老板看的白话流水账：每完成一个功能记一条，新条目在最上面。
 
+## 未发布：桌面重启后的 daemon 会话重附着（任务 74，待审核）
+
+- 桌面新增严格的 daemon 会话 checkpoint 存储，文件为 `agentterm-daemon-sessions.json`，按 schema 1、revision CAS、伴随锁文件、SHA-256、4 MiB 与 128 条上限保存最小会话元数据；不保存终端输出、输入、argv、环境、模型覆盖、MCP/Scheduler 令牌或 Cookie。未知字段、损坏/篡改、缺少锁文件、非普通文件与符号链接均失败关闭，原文件不会被自动覆盖或重置。
+- 桌面启动时完成一次互斥重附着：先校验已登记项目、未归档 Worktree、真实 Git Worktree 路径、分支一致和无链接，再以 daemon 会话 ID、PID、createdAtMs、回放起点与输出偏移核对 `pty/list`。运行中的会话使用 `afterOffset=replayStartOffset` 调 `pty/subscribe` 恢复新终端尾部画面，继续输入、输出、缩放、停止与移除，并把偏移和生命周期同步到 checkpoint；回放窗口裁剪、`resetRequired` 或旧 checkpoint 偏移落后时显示非连续 epoch/前缀丢失提示。
+- 已退出的 daemon 会话收敛到完成状态，`StopFailed` 保留输入封锁、可见本地缓冲和待核实提示，缺失、能力不可用或身份/窗口不一致时落为 `Unknown`，不伪造仍有进程，也不伪造退出。`SessionHistory` 在启动前记录 daemon 会话起点，在自然退出、已确认停止或重附着发现退出时补结束事件，`list_history` 将仍存活的 daemon 会话纳入 live 集合；旧本地 PTY 与 ACP 会话不迁移。
+- 前端会话栏增加“已重附着”“尾部回放缺口”“后台状态待核实”提示，终端顶部显示恢复新终端尾部画面的状态或在回放缺口/未知状态下显示告警。Rust 适配层新增运行重附着、回放缺口、PID/createdAtMs/偏移错配、损坏 checkpoint、退出/停止未确认、能力缺失与 `forget` 线程收尾回归；真实 daemon Windows E2E 覆盖新桌面 WebSocket 从回放起点重新附着、继续输入、128 KiB 裁剪后的 `resetRequired` 与退出/移除。本机未运行测试、构建、lint、格式、检查、安装或打包（含 `git diff --check`），完整验证交由独立 PR 的 GitHub Actions，macOS 保持暂停。
+
 ## 未发布：桌面 daemon PTY 适配层（任务 73，待主审）
 
 - 新增默认关闭的隐藏开关 `AGENTTERM_DESKTOP_DAEMON_PTY=1`/`true`：只有显式启用时才把 Claude Code、Codex、Agy 非 ACP 直接手动会话路由到 daemon，DSH ACP、默认本地 PTY、Scheduler、托盘退出和 ACP 审批保持原样。启动前检查 `pty/direct` 能力，缺失时直接失败且不回退本地启动。

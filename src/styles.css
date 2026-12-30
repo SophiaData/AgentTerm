@@ -1659,6 +1659,12 @@ h2 {
   color: var(--color-danger-text);
 }
 
+.terminal-problem.terminal-reattach-ok {
+  border-color: var(--color-info-border);
+  background: var(--color-info-surface);
+  color: var(--color-info-text);
+}
+
 .terminal-view {
   display: flex;
   flex: 1;

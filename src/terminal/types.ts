@@ -7,6 +7,9 @@ export type SessionInfo = {
   cliSessionId?: string | null;
   scheduleTaskAvailable?: boolean;
   daemonFailureReason?: string;
+  reattached?: boolean;
+  replayGap?: boolean;
+  reattachNotice?: string;
 };
 
 export type SessionExit = {

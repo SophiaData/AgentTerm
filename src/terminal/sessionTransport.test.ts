@@ -39,12 +39,14 @@ function fixture() {
   const phase = vi.fn();
   const exit = vi.fn();
   const problem = vi.fn();
+  const reattach = vi.fn();
   const connect = () => {
     const connection = connectSession("one", bridge, {
       output,
       phase,
       exit,
       problem,
+      reattach,
     });
     cleanup.push(connection.dispose);
     return connection;
@@ -58,6 +60,7 @@ function fixture() {
     phase,
     exit,
     problem,
+    reattach,
     connect,
     emit,
     removed,
@@ -71,6 +74,27 @@ afterEach(() => {
 });
 
 describe("existing terminal connection", () => {
+  it("forwards reattach tail metadata before the terminal becomes ready", async () => {
+    const f = fixture();
+    f.invoke.mockResolvedValueOnce({
+      data: "tail",
+      offset: 4,
+      running: true,
+      reattached: true,
+      replayGap: true,
+      reattachNotice: "尾部窗口已恢复，但前缀丢失",
+    });
+    const c = f.connect();
+    await c.ready;
+    expect(f.reattach).toHaveBeenCalledExactlyOnceWith({
+      reattached: true,
+      replayGap: true,
+      reattachNotice: "尾部窗口已恢复，但前缀丢失",
+    });
+    expect(f.phase).toHaveBeenLastCalledWith("ready", null);
+    expect(f.output).toHaveBeenCalledExactlyOnceWith("tail");
+  });
+
   it("reconciles a snapshot with overlapping live output exactly once", async () => {
     const f = fixture();
     const snapshot = deferred<unknown>();
