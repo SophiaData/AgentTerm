@@ -2,7 +2,7 @@
 
 - 状态：脚本、工作流和文档已完成，独立 PR [#246](https://github.com/SophiaData/AgentTerm/pull/246) 已创建；已同步最新 `main`，完整验证待 GitHub Actions。
 - 负责人：DeepSeek Flash 为执行者；主代理负责审核、PR 安排和合并决策。
-- 分支与基线：`feat/task62-windows-team-e2e-20261230`，基线 `main` `18035f29a888211c7aae70f79c392785db7bbe2f`（包含任务 59 / PR #243、任务 61 / PR #244 与任务 63 / PR #245）。
+- 分支与基线：`feat/task62-windows-team-e2e-20261230`，基线 `main` `42055d8d944b79c25e2650c28896700bb9d2cbd0`（包含任务 59 / PR #243、任务 61 / PR #244、任务 63 / PR #245 与任务 64 / PR #247）。
 - 工作树：独立 `E:\AgentTerm-task62-windows-team-e2e-20261230-codex`。
 - 修改前备份：`backups/task62-before/`，`backups/` 不提交。
 - 修改范围：`.github/workflows/packages.yml`、`scripts/check-native-codex.py`、`scripts/check-native-file-reference.ps1` 与任务 62 文档；不修改生产代码。
