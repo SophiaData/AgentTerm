@@ -3957,7 +3957,7 @@ mod tests {
         fs::create_dir(&directory).unwrap();
         let (_shared, plan) = fixture();
         let store = DocumentStore::at(&directory, &plan.task_id, 1).unwrap();
-        let leftover = journal::companion(&store.path, ".journal-new-leftover.tmp");
+        let leftover = directory.join(".journal-new-leftover.tmp");
         fs::write(&leftover, b"partial first document").unwrap();
         let created = store.create(plan.clone()).unwrap();
         assert_eq!(created.revision, 1);

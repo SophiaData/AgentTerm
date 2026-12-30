@@ -649,13 +649,12 @@ fn teambition_reservation_rejects_pending_workflow_queue() {
 
 #[test]
 fn leftover_partial_document_temp_does_not_block_cancel_or_recreate() {
-    let (fixture, state, projects, project, _database, board_revision) = configured_with_source();
+    let (_fixture, state, projects, project, _database, board_revision) = configured_with_source();
     let task_id = crate::task_document::teambition_plan_task_id("board-task-1");
     let store = state.document_store(&task_id, 1).unwrap();
-    let partial = fixture.0.join(format!(
-        "{}.journal-new-leftover.tmp",
-        store.path_for_test().file_name().unwrap().to_string_lossy()
-    ));
+    let partial = store
+        .path_for_test()
+        .with_file_name(".journal-new-first.tmp");
     std::fs::write(&partial, b"partial first document").unwrap();
     let snapshot = state
         .ledger()
@@ -670,14 +669,9 @@ fn leftover_partial_document_temp_does_not_block_cancel_or_recreate() {
     let retry_store = state
         .document_store(&task_id, cancelled.generation + 1)
         .unwrap();
-    let retry_partial = fixture.0.join(format!(
-        "{}.journal-new-leftover.tmp",
-        retry_store
-            .path_for_test()
-            .file_name()
-            .unwrap()
-            .to_string_lossy()
-    ));
+    let retry_partial = retry_store
+        .path_for_test()
+        .with_file_name(".journal-new-retry.tmp");
     std::fs::write(&retry_partial, b"partial retry document").unwrap();
 
     let view = state
