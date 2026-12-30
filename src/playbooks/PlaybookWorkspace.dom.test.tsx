@@ -233,7 +233,7 @@ describe("PlaybookWorkspace", () => {
       },
     ];
     invoke.mockImplementation(
-      async (command: string, args?: Record<string, unknown>) => {
+      async (command: string) => {
         if (command === "playbook_list") return stored;
         if (command === "scheduled_tasks_snapshot") return [[], null];
         if (command === "playbook_update") {
