@@ -232,6 +232,29 @@ describe("task history", () => {
     ).toBeNull();
   });
 
+  it("explains when all records are unreadable and there is no next page", async () => {
+    invoke.mockResolvedValueOnce({
+      items: [],
+      total: 1,
+      unreadableCount: 1,
+    });
+    render(<TaskHistory />);
+    fireEvent.click(screen.getByRole("button", { name: "查看历史" }));
+    await waitFor(() =>
+      expect(
+        screen.getByText("全部记录均不可读，没有可回看的历史任务。"),
+      ).toBeTruthy(),
+    );
+    expect(
+      screen.queryByText("当前页只有不可读记录，可继续加载后续历史。"),
+    ).toBeNull();
+    expect(screen.queryByText("当前没有可回看的任务文档日志。")).toBeNull();
+    expect(
+      screen.getByText(/目录候选 1 条 · 累计跳过 1 个不可读项/),
+    ).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "加载更多" })).toBeNull();
+  });
+
   it("renders verifiable detail and readonly preview while ignoring a late old detail", async () => {
     const first: TaskHistoryPage = {
       items: [item("task-a", 1), item("task-a", 2, { goal: "历史任务 B" })],

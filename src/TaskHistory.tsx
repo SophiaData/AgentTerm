@@ -222,6 +222,9 @@ export default function TaskHistory({
   const artifacts = detailDocument?.artifacts ?? [];
   const unreadableOnlyPage =
     loaded && items.length === 0 && unreadableCount > 0;
+  const unreadableOnlyMessage = nextCursor
+    ? "当前页只有不可读记录，可继续加载后续历史。"
+    : "全部记录均不可读，没有可回看的历史任务。";
 
   return (
     <section className="task-history" aria-labelledby="task-history-title">
@@ -294,9 +297,7 @@ export default function TaskHistory({
             </p>
           ) : null}
           {unreadableOnlyPage && !listError ? (
-            <p className="history-empty">
-              当前页只有不可读记录，可继续加载后续历史。
-            </p>
+            <p className="history-empty">{unreadableOnlyMessage}</p>
           ) : null}
           {items.length > 0 ? (
             <ul className="history-list">
