@@ -835,6 +835,7 @@ impl Ledger {
         )
     }
 
+    #[allow(clippy::too_many_arguments)] // Mirrors the recovery CAS plus OS and document checks.
     fn recover_with_checked(
         &self,
         new_owner: &str,

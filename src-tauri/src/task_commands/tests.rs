@@ -2274,7 +2274,7 @@ fn recovered_reserved_second_restart_keeps_resume_and_manual_end_available() {
         let task_id = created.ledger.active.unwrap().task_id;
         let store = first.document_store(&task_id, 1).unwrap();
 
-        let second = TaskLedgerState::default();
+        let mut second = TaskLedgerState::default();
         second
             .configure(first.path.lock().unwrap().clone().unwrap())
             .unwrap();
@@ -2326,8 +2326,8 @@ fn recovered_reserved_second_restart_keeps_resume_and_manual_end_available() {
             );
             assert_eq!(resumed.ledger.revision, revision + 1);
             assert!(!resumed.ledger.active.unwrap().recovery_required);
-            assert_eq!(store.snapshot().unwrap(), document);
         }
+        assert_eq!(store.snapshot().unwrap(), document);
     }
 }
 
@@ -2341,7 +2341,7 @@ fn recovered_reserved_second_restart_blocks_unresolved_receipts_for_resume_and_e
         let (task_id, store, _input, _document_revision, binding, ledger_revision) =
             external_operation_setup(&first, &projects, project, None);
 
-        let second = TaskLedgerState::default();
+        let mut second = TaskLedgerState::default();
         second
             .configure(first.path.lock().unwrap().clone().unwrap())
             .unwrap();
