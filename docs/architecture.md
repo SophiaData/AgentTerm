@@ -415,3 +415,12 @@ Windows 手动 PTY 启动通过仓库内最小修补的 `portable-pty` 路径创
 - `list_sessions` 在适配层有会话时合并 `pty/list` 的实时状态和本地 `SessionInfo`；`write_session_input` 按 UTF-8 字符边界切分为不超过 16 KiB 的顺序 `pty/input` 请求，`resize_session`、`stop_session`、`block_session_input`、`forget_session` 直接映射到对应 `pty/*` 方法，`rename_session` 只更新适配层元数据。daemon 会话不签发定时任务令牌，因此 `stop_session` 和 `forget_session` 不调用 `ScheduleMcp::revoke_session`。
 - 订阅初始 `resetRequired`、输出偏移不连续、base64/字段畸形或 WebSocket `1013`（`PTY stream queue full`）都属于显式失败：适配层置为失败态、尽力调用 `pty/blockInput`、发送带明确原因的 `session-exit-{id}`，并让后续快照返回错误；不会自动重置、重新订阅或跳过字节。正常 `pty/exit` 先排空增量解码尾部并发送剩余输出，再只发送一次退出事件；会话结束后保留到 `forget_session`，与本地已结束会话语义一致。
 - 本适配层只管理当前桌面进程内由它启动并记录的 daemon 会话；桌面进程重启后的 daemon 会话发现、重新附着与无损接管不在任务 73 范围内，留给下一独立 PR。现有文档中的 `pty/list` 合并只用于当前进程内适配层的实时核对，不代表已实现跨桌面重启 reattach。
+
+### ACP 审批策略影子模式基础（2026-12-30，任务 72）
+
+- `AcpPolicyStore` 使用本地追加日志保存默认关闭的影子策略，固定 schema 1、乐观并发 revision、逐条记录 SHA-256 校验、文件锁、1 MiB 上限和带归档的压实恢复。损坏、摘要不符、未知字段、符号链接或非普通文件、过期 revision 均失败关闭，已有文件不被覆盖。存储只保存策略和管理审计，不写 CLI 配置，也不持久化用户已经作出的审批选择。
+- 策略输入只接受只读工具、一次允许和项目内单文件范围。项目输入先解析为 canonical 路径并去除 Windows verbatim 前缀后保存，等价路径别名归一到同一稳定值。精确目标文件按相对路径逐段检查并拒绝符号链接或 Windows 重解析点/junction，普通真实文件必须位于项目目录内。策略内容与审计记录使用稳定 camelCase JSON 契约，并在写盘前计算指纹。
+- `session/request_permission` 的观察对象只包含项目路径、CLI 会话、单调递增的权限代次、请求 ID、`tool_call_id` 和结构化选项类型。标题、描述、选项文案、终端输出、工具调用的展示字段和格式化 `rawInput` 不进入策略评估。队列中的请求会在接受时获得唯一代次，响应提升与清空队列都不会复用该代次。
+- 当前 ACP 请求没有经过验证的结构化 tool kind 或目标范围，`AcpPermissionObservation::from_request` 将两项保持为 `None`。缺少选项标识、标识无效或重复、存在长期或不支持选项、没有唯一单次允许选项、缺少可信范围、没有策略或多策略歧义都返回失败关闭。真实请求因此不会产生可自动执行的匹配。
+- `AcpPolicyStore::record_shadow` 只返回审计，类型与实现均不持有 `AcpWriter`，`auto_response_sent` 永远为 `false`。ACP reader 在写回人工响应之外调用只读观察钩子，存储失败只记录日志，人工审批继续可用。即使测试注入完整结构化事实，匹配也只得到 `wouldAllowOnceShadowOnly` 影子结论。
+- 桌面端只读展示默认关闭、缺少可信范围、策略数量、revision、对应影子审计与 `autoResponseSent=false`。Tauri 仅注册本机策略快照、开关、增加和移除命令，不加入 daemon、移动端或远程白名单，界面不增加策略开关或自动响应按钮。

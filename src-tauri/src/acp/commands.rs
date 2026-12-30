@@ -182,3 +182,37 @@ pub fn acp_set_config_option(
 ) -> Result<(), String> {
     state.acp_set_config_option(&app, &session_id, &config_id, &value)
 }
+
+#[tauri::command(async)]
+pub fn acp_policy_shadow_snapshot(
+    state: tauri::State<'_, AcpPolicyStore>,
+) -> Result<AcpPolicyShadowSnapshot, String> {
+    state.snapshot()
+}
+
+#[tauri::command(async)]
+pub fn acp_policy_shadow_set_enabled(
+    state: tauri::State<'_, AcpPolicyStore>,
+    expected_revision: u64,
+    enabled: bool,
+) -> Result<AcpPolicyShadowSnapshot, String> {
+    state.set_shadow_enabled(expected_revision, enabled)
+}
+
+#[tauri::command(async)]
+pub fn acp_policy_shadow_add_policy(
+    state: tauri::State<'_, AcpPolicyStore>,
+    expected_revision: u64,
+    policy: AcpApprovalPolicyInput,
+) -> Result<AcpPolicyShadowSnapshot, String> {
+    state.add_policy(expected_revision, policy)
+}
+
+#[tauri::command(async)]
+pub fn acp_policy_shadow_remove_policy(
+    state: tauri::State<'_, AcpPolicyStore>,
+    expected_revision: u64,
+    policy_id: String,
+) -> Result<AcpPolicyShadowSnapshot, String> {
+    state.remove_policy(expected_revision, &policy_id)
+}

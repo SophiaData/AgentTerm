@@ -35,7 +35,7 @@
 - 没有可靠工时基线，不承诺完成日期；每轮按 GitHub Actions 精确 head 和主线结果更新本页。
 - 任务 69 的 [PR #252](https://github.com/SophiaData/AgentTerm/pull/252)（Playbook 版本选择测试时序修复）已合入 `main`（最终 head `d72f971c58f713fccac5d46d5c08d9cf45e77d32`，merge `fb7a58b53c60edaa1dce48a039360828dada736e`，Project quality `52803093440` 通过）；该项只修复测试异步时序，不改变产品能力。
 
-## 当前任务记录（49–70）
+## 当前任务记录（49–72）
 
 以下保留当前台账编号记录；任务 1–48 与 2026-12-04 旧状态已迁入 [历史归档](context/history/task-status-snapshot-before-20261230.md)。
 
@@ -87,4 +87,5 @@
 
 <!-- 任务 72 保持独立编号。 -->
 
+72. **ACP 审批策略影子模式基础（待 PR）**。新增默认关闭的本地 ACP 审批策略影子存储，按 schema 1、revision、逐条 SHA-256、锁、1 MiB 上限和压缩归档保存策略与最近 64 条审计；损坏、篡改、过期 revision、未知字段和非普通文件均失败关闭。策略只接受只读工具、单次允许和项目内单文件范围，项目路径保存 canonical 稳定值，目标范围逐段拒绝符号链接与 Windows 重解析点/junction，普通真实文件必须位于项目目录内。权限观察只取项目、CLI 会话、单调权限代次、请求 ID、`tool_call_id` 与结构化选项类型，不读取标题、描述、选项文案、终端输出或 `rawInput` 推断范围。当前请求缺少可信 tool kind 与目标范围，匹配统一失败关闭；`record_shadow` 不持有 `AcpWriter`，任何命中都不自动批准或拒绝，`autoResponseSent` 固定为 `false`。桌面权限栏只读展示默认关闭、缺少可信范围、策略数量、revision、对应审计和 `autoResponseSent=false`，不增加自动响应入口或移动/远程命令。本机未运行测试、构建、lint、格式、检查、安装或打包，完整验证交由独立 PR 的 GitHub Actions，macOS 保持暂停。见[任务 72 交接](handoffs/task-72.md)。
 73. **Desktop daemon PTY 适配层（PR #256，待主审）**。新增默认关闭的隐藏开关 `AGENTTERM_DESKTOP_DAEMON_PTY=1`/`true`，仅将 Claude Code、Codex、Agy 等非 ACP 直接手动会话映射到 daemon；`start_session`、`list_sessions`、`session_snapshot`、`write_session_input`、`resize_session`、`stop_session`、`block_session_input`、`forget_session` 兼容映射到 `pty/*`，保持返回字段与 `session-output-{id}`/`session-exit-{id}` 事件语义。启动前必须确认 `pty/direct` 能力，缺失时直接失败，不回退本地启动；启动响应 ID 错配时清理实际返回会话；初始化失败先 `pty/blockInput` 再 `pty/stop`，停止未确认时保留可发现、可停止/移除且快照明确不可信的失败记录。`outputBase64` 原始字节在 Rust 中做增量 UTF-8 解码并按前端字节偏移拼接，输入按 UTF-8 字符边界切到 16 KiB 内。初始 reset、偏移缺口和 WebSocket `1013` 溢出显式失败，不静默重置、重订阅或丢字节。daemon 会话不签发或注入 `schedule_task` MCP 参数、令牌或 Agy 配置，`SessionInfo` 增加可选 `scheduleTaskAvailable=false` 与 `daemonFailureReason`，并在会话栏显示“定时任务不可用”或“后台状态待核实”。本适配层仅支持当前桌面进程内会话，桌面重启 reattach 留给下一独立 PR；默认 PTY、托盘退出、`stop_all`、Scheduler 和 ACP 审批保持不变。

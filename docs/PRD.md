@@ -42,6 +42,8 @@
 
 任务 73 增加隐藏且默认关闭的桌面 daemon PTY 适配层，只有显式设置 `AGENTTERM_DESKTOP_DAEMON_PTY=1`/`true` 时才把 Claude Code、Codex、Agy 非 ACP 直接手动会话路由到 daemon；DSH ACP、默认本地 PTY、Scheduler、托盘退出和 ACP 审批保持不变。桌面在启动前检查 daemon 的 `pty/direct` 能力，缺失时直接失败且不回退本地启动。`start_session`、`list_sessions`、`session_snapshot`、`write_session_input`、`resize_session`、`stop_session`、`block_session_input`、`forget_session` 兼容映射到 `pty/*`，保持返回字段和 `session-output-{id}`/`session-exit-{id}` 事件语义；Rust 对 `outputBase64` 原始字节做增量 UTF-8 解码，按原字节偏移与前端快照拼接，不截断多字节字符。初始 reset、偏移缺口或 WebSocket `1013` 溢出必须显式失败，不允许静默重置、重订阅或丢字节。启动响应 ID 不匹配时必须清理实际返回的 daemon 会话；初始化失败时先封锁输入并停止，若停止未确认则保留可发现的失败会话，允许后续列表提示、停止和移除，并让快照明确返回不可信错误。daemon 会话不签发或注入 `schedule_task` MCP 参数、令牌和 Agy 配置，并以 `scheduleTaskAvailable=false` 告知界面定时任务不可用；清理未确认时以 `daemonFailureReason` 提示后台状态待核实。该适配层只覆盖当前桌面进程内会话，桌面重启后的重新附着留给下一独立 PR。
 
+任务 72 为 ACP 审批增加默认关闭的本地审批策略影子基础。影子策略只接受只读工具、单次允许和项目内单文件范围，保存 canonical 项目路径并逐段拒绝范围中的符号链接与 Windows 重解析点/junction。策略使用严格结构化观察字段与单调权限代次形成有界审计日志。当前 ACP 权限请求没有可信的结构化工具类型和目标范围，标题、描述、选项文案、终端输出和 `rawInput` 均不参与推断，因此真实请求统一失败关闭。影子评估不持有写回能力，不会自动批准或拒绝，桌面权限栏只读展示策略数量、revision、对应审计和 `autoResponseSent=false`。该切片不增加自动响应入口，不扩大到移动或远程白名单，也不持久化用户已经作出的审批选择。
+
 自动团队流程仅在任务已绑定同项目、仍运行且身份匹配的 Claude Code 或 Codex 会话时开放，`codex` 与 `codex-cli` 均按 Codex 处理；Agy、跨项目、已结束会话、关联不匹配或旧 revision 均拒绝。自动拆解、补充回复和恢复后继续按规划、1–4 个有序分工与最终审查顺序执行，每个角色使用全新只读会话，最多接受 4 轮人工回复。Claude Code 使用单对象 JSON 结果校验，Codex 回报必须通过严格 JSONL 事件完整性校验；缺少完成标记、半行或非法 JSON、事件乱序、身份缺失或完成后的尾随事件均进入待核实。未知、损坏或无法核实的回执不自动重试，也不把回报或最终审查意见当成审批通过或任务完成。
 
 团队最终审查启动时会绑定计划、完整前序事件、已登记产物清单与可选回复摘要，审查角色只获得产物的相对路径、标签、版本、字节数和 SHA-256 摘要。只有完整角色链、唯一会话摘要、已确认退出、登记产物与当前真实文件哈希全部通过后，才生成 `team-evidence-v1` 证据；旧双角色记录继续使用 `evidence-gate-v1`。审查期间输入、产物清单或真实产物文件变化时写入 `Unknown` 待核实结果，不生成完成证据；重复相同结果保持幂等，冲突写入失败关闭。

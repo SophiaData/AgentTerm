@@ -5,11 +5,13 @@ pub(crate) struct ApplyOutcome {
     pub emitted_snapshot: Option<AcpSnapshot>,
     pub outgoing: Vec<Value>,
     pub bound_cli_session: Option<String>,
+    pub permission_observation: Option<AcpPermissionObservation>,
 }
 
 pub(crate) fn apply_server_message(state: &mut AcpState, value: &Value) -> ApplyOutcome {
     let mut outgoing = Vec::new();
     let mut bound_cli_session = None;
+    let mut permission_observation = None;
     let initial_version = state.snapshot.version;
 
     let method = value.get("method").and_then(Value::as_str);
@@ -133,6 +135,7 @@ pub(crate) fn apply_server_message(state: &mut AcpState, value: &Value) -> Apply
                         emitted_snapshot: None,
                         outgoing,
                         bound_cli_session,
+                        permission_observation: None,
                     };
                 }
             }
@@ -190,7 +193,7 @@ pub(crate) fn apply_server_message(state: &mut AcpState, value: &Value) -> Apply
                 || state
                     .queued_permissions
                     .iter()
-                    .any(|(_, queued_raw_id)| queued_raw_id == &raw_id);
+                    .any(|(_, queued_raw_id, _)| queued_raw_id == &raw_id);
             if duplicate_raw_id {
                 outgoing.push(permission_cancelled(raw_id));
             } else {
@@ -203,14 +206,31 @@ pub(crate) fn apply_server_message(state: &mut AcpState, value: &Value) -> Apply
                             tool_call_id,
                             options,
                         };
-                        if state.pending_permission_raw_id.is_none() {
-                            state.permission_generation =
-                                state.permission_generation.saturating_add(1);
-                            state.pending_permission_raw_id =
-                                Some((request.request_id.clone(), raw_id));
-                            state.snapshot.pending_permission = Some(request);
-                        } else if state.queued_permissions.len() + 1 < MAX_PENDING_PERMISSIONS {
-                            state.queued_permissions.push_back((request, raw_id));
+                        let generation = if state.pending_permission_raw_id.is_none()
+                            || state.queued_permissions.len() + 1 < MAX_PENDING_PERMISSIONS
+                        {
+                            state.allocate_permission_generation()
+                        } else {
+                            None
+                        };
+                        if let Some(generation) = generation {
+                            let observation = AcpPermissionObservation::from_request(
+                                &state.project_path,
+                                state.snapshot.cli_session_id.clone(),
+                                generation,
+                                &request,
+                            );
+                            permission_observation = Some(observation);
+                            if state.pending_permission_raw_id.is_none() {
+                                state.permission_generation = generation;
+                                state.pending_permission_raw_id =
+                                    Some((request.request_id.clone(), raw_id));
+                                state.snapshot.pending_permission = Some(request);
+                            } else {
+                                state
+                                    .queued_permissions
+                                    .push_back((request, raw_id, generation));
+                            }
                         } else {
                             outgoing.push(permission_cancelled(raw_id));
                         }
@@ -239,6 +259,7 @@ pub(crate) fn apply_server_message(state: &mut AcpState, value: &Value) -> Apply
         emitted_snapshot,
         outgoing,
         bound_cli_session,
+        permission_observation,
     }
 }
 

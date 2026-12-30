@@ -8,6 +8,14 @@
 - 桌面兼容映射 `start_session`、`list_sessions`、`session_snapshot`、`write_session_input`、`resize_session`、`stop_session`、`block_session_input`、`forget_session` 到 `pty/*`，保持原有返回字段与 `session-output-{id}`/`session-exit-{id}` 事件语义。Rust 按 UTF-8 字符边界分块输入并增量解码 `outputBase64`，保持前端字节偏移拼接且不截断多字节字符；初始 reset、偏移缺口和 WebSocket `1013` 溢出显式失败，不自动重置、重订阅或丢字节。启动响应 ID 错配时清理实际返回的 daemon 会话；初始化失败先封锁输入并停止，若停止未确认则保留失败会话记录，支持 `list_sessions` 提示、后续 `stop_session`/`forget_session`，并让快照明确返回不可信错误。
 - daemon 会话不签发或注入 `schedule_task` MCP 参数、令牌或 Agy 配置，并以可选 `scheduleTaskAvailable=false` 在会话栏显示“定时任务不可用”，清理未确认时以可选 `daemonFailureReason` 显示“后台状态待核实”。该适配层仅支持当前桌面进程内会话，桌面重启后的重新附着留待下一独立 PR。新增 Rust 适配层回归、真实 daemon 子进程 UTF-8/偏移契约回归与最小前端显示测试；本机未运行测试、构建、lint、格式、检查、安装或打包，验证由独立 PR 的 GitHub Actions 完成，精确 head 结果待回填。
 
+## 未发布：ACP 审批策略影子模式基础（任务 72，待主审）
+
+- 新增本地 ACP 审批策略影子存储，默认关闭，按 schema 1、revision、逐条 SHA-256 摘要、锁和压缩归档保存策略与最近 64 条影子审计。过期 revision、损坏或篡改日志、非普通文件及未知字段均失败关闭，不覆盖原文件。
+- 影子策略只接受 `read`、`allow_once` 和项目内单文件范围。项目路径保存去 verbatim 后的 canonical 稳定路径，目标范围逐段拒绝符号链接与 Windows 重解析点/junction，普通真实文件必须位于项目目录内。每次权限观察只使用项目、CLI 会话、单调递增的权限代次、请求 ID、`tool_call_id` 和结构化选项类型，不读取标题、描述、选项文案、终端输出或 `rawInput` 来推断权限范围。
+- 当前 ACP 权限请求缺少可信的结构化 tool kind 与目标范围，因此真实请求一律失败关闭。即使测试注入完整结构化事实，匹配结果也只是 `wouldAllowOnceShadowOnly` 审计，`record_shadow` 不持有 `AcpWriter`，不会发送自动批准或拒绝，`autoResponseSent` 固定为 `false`。
+- 桌面临时暴露只读影子状态，显示默认关闭、当前请求缺少可信范围、策略数量、revision、对应影子审计与 `autoResponseSent=false`。本机 Tauri 命令只提供 snapshot、开关、增加和移除策略，不加入 daemon、移动端或远程白名单，界面不提供策略开关或自动响应入口。
+- 回归覆盖默认关闭、revision 冲突、损坏与篡改、永久选项、缺失选项标识、重复单次允许、缺少可信范围、多策略歧义、匹配仅影子、展示文本与 `rawInput` 隔离、排队清空后代次不复用，以及前端不触发任何自动响应命令。本机未运行测试、构建、lint、格式、检查、安装或打包，完整验证交由独立 PR 的 GitHub Actions，macOS 保持暂停。
+
 ## 未发布：Daemon 后台 PTY 契约扩展（任务 71，待主审）
 
 - `pty/start` 支持可选的客户端 `sessionId`，非法或重复 ID 在淘汰和启动前明确拒绝；`pty/blockInput` 持久封锁写入，`pty/forget` 只移除已退出会话并释放容量。
