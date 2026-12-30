@@ -7,7 +7,8 @@ use std::time::Duration;
 use agentterm_core::limits::{MAX_CONNECTIONS, MAX_RPC_BYTES};
 use agentterm_core::protocol::{RpcRequest, RpcResponse};
 use tungstenite::Message;
-use tungstenite::protocol::WebSocketConfig;
+use tungstenite::protocol::frame::coding::CloseCode;
+use tungstenite::protocol::{CloseFrame, WebSocketConfig};
 
 use crate::lock::InstanceLock;
 use crate::rpc::{self, BoardService, SharedState};
@@ -782,10 +783,44 @@ fn handle_websocket(
     }
     socket
         .get_ref()
+        .set_write_timeout(Some(Duration::from_secs(5)))
+        .map_err(|error| error.to_string())?;
+    socket
+        .get_ref()
         .set_read_timeout(Some(Duration::from_millis(50)))
         .map_err(|error| error.to_string())?;
+    let mut pty_streams = rpc::WebsocketPtyStreams::default();
+    let mut pty_stream_fast_read = false;
     loop {
+        if pty_streams.has_overflow() {
+            let _ = socket.close(Some(CloseFrame {
+                code: CloseCode::Again,
+                reason: "PTY stream queue full".into(),
+            }));
+            return Ok(());
+        }
+        let fast_read = !pty_streams.is_empty();
+        if fast_read != pty_stream_fast_read {
+            socket
+                .get_ref()
+                .set_read_timeout(Some(if fast_read {
+                    Duration::from_millis(1)
+                } else {
+                    Duration::from_millis(50)
+                }))
+                .map_err(|error| error.to_string())?;
+            pty_stream_fast_read = fast_read;
+        }
         while let Ok(event) = board_events.try_recv() {
+            let text = serde_json::to_string(&event).map_err(|error| error.to_string())?;
+            if text.len() > agentterm_core::limits::MAX_EVENT_BYTES {
+                return Err("WS 事件超过上限".to_string());
+            }
+            socket
+                .send(Message::Text(text.into()))
+                .map_err(|error| error.to_string())?;
+        }
+        for event in pty_streams.drain_events() {
             let text = serde_json::to_string(&event).map_err(|error| error.to_string())?;
             if text.len() > agentterm_core::limits::MAX_EVENT_BYTES {
                 return Err("WS 事件超过上限".to_string());
@@ -820,7 +855,13 @@ fn handle_websocket(
         }
         let request: RpcRequest =
             serde_json::from_str(&text).map_err(|_| "JSON-RPC 请求无效".to_string())?;
-        let response = rpc::handle_with_board(request, state, Some(board), daemon_id);
+        let response = rpc::handle_websocket_with_board(
+            request,
+            state,
+            Some(board),
+            daemon_id,
+            &mut pty_streams,
+        );
         socket
             .send(Message::Text(
                 serde_json::to_string(&response).unwrap().into(),
@@ -1024,6 +1065,11 @@ mod tests {
             "session/list",
             "remote/authorize",
             "workflow.promote",
+            "pty/start",
+            "pty/blockInput",
+            "pty/forget",
+            "pty/subscribe",
+            "pty/unsubscribe",
         ] {
             assert!(
                 !super::remote_method_allowed(method),

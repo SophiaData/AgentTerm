@@ -2,6 +2,13 @@
 
 > 给老板看的白话流水账：每完成一个功能记一条，新条目在最上面。
 
+## 未发布：Daemon 后台 PTY 契约扩展（任务 71，待主审）
+
+- `pty/start` 支持可选的客户端 `sessionId`，非法或重复 ID 在淘汰和启动前明确拒绝；`pty/blockInput` 持久封锁写入，`pty/forget` 只移除已退出会话并释放容量。
+- 新增仅允许 WebSocket 的 `pty/subscribe`/`pty/unsubscribe`：初始响应给出有界回放和偏移，随后按连续偏移发送最多 8 KiB 的 base64 原始字节块，支持多字节 UTF-8 跨事件拆分。每会话最多 8 个订阅、每连接最多 16 个、每订阅队列最多 16 个事件；队列满或偏移不连续时通过显式溢出和 WebSocket `1013` 失败关闭，不静默丢数据。
+- 自然退出或确认停止在全部输出后发送一次 `pty/exit`，连接断开时清理连接自有订阅。默认关闭开关和桌面默认 PTY、Scheduler、ACP、远程/移动权限边界保持不变。
+- 回归覆盖客户端 ID、持久输入封锁、退出后移除、订阅数量与取消边界、跨连接隔离、150000 字节突发与 128 KiB 回放、原始字节和连续偏移、队列溢出及退出事件顺序。本机未运行测试、构建、lint、格式、检查、安装或打包；验证由独立 PR 的 GitHub Actions 完成，PR 与精确 head 结果待回填。
+
 ## 未发布：Daemon 后台直接 PTY 第一阶段（任务 70，待主审）
 
 - `agenttermd` 新增默认关闭的内存后台直接 PTY 服务，只有设置 `AGENTTERM_BACKGROUND_PTY=1`/`true` 才通过本机回环管理员令牌发布 `pty/direct` 与 `pty/start|list|snapshot|attach|input|resize|stop`；移动配对、远程配对和外部 `session/register` 进程均不能调用或混入该服务。

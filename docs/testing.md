@@ -1,5 +1,14 @@
 # Testing policy
 
+## 2026-12-30 · Daemon 后台 PTY 契约扩展（任务 71，待主审）
+
+- `background_pty` 单元回归覆盖可选客户端 `sessionId` 校验与重复拒绝、重复 ID 不触发淘汰或 spawn、第 17 次启动淘汰最早 `Exited` 会话、watcher/启动失败保留原会话、持久 `blockInput`、`forget` 的运行/失败/退出状态与容量释放。
+- 流式回归覆盖 8 个订阅上限、取消订阅、已退出会话拒绝订阅、超过 128 KiB 回放的连续输出、多字节 UTF-8 跨事件拆分、原始字节无丢失无重复、单事件不超过 8 KiB、偏移严格连续、队列满时显式溢出并移除订阅，以及 `pty/exit` 只发送一次且位于全部输出之后。
+- RPC 回归确认启用后的能力列表包含新增方法，`pty/subscribe`/`pty/unsubscribe` 经 HTTP 调用返回 `INVALID_REQUEST`；真实 daemon E2E 核对移动配对仍返回 403，远程白名单不包含 `pty/*`。
+- WebSocket E2E 覆盖显式 ID 启动、重复与非法 ID、订阅初始回放、连续接收 150000 字节突发并保持超过 128 KiB 的回放窗口、`pty/output` 偏移连续、退出事件顺序、额外订阅取消、重复取消和跨连接取消隔离；`blockInput` 在连接断开后仍阻止另一 HTTP 客户端输入，`forget` 对运行会话拒绝并在停止后成功移除。
+- 验证只走 GitHub Actions，macOS 按项目当前安排暂停。本机未运行测试、构建、lint、格式、检查、安装或打包（含 `git diff --check`）；测试仅使用临时目录、合成 helper 进程和回环端口，不读取真实凭据、线上模型、生产数据或其他工作树。
+- 当前状态：独立 PR 待创建，精确 head 的 Project quality 结果待回填。
+
 ## 2026-12-30 · Daemon 后台直接 PTY 第一阶段（任务 70，PR #251）
 
 - `background_pty` 单元回归覆盖：128 KiB 回放裁剪仍保持单调字节偏移与 `replayStartOffset`/`replayBytes` 一致；`attach` 在窗口内返回尾部、缺口要求 reset、越界偏移拒绝；单次输入按 4 KiB 分块且总字节一致；输入超时后持续封锁并验证单在途闸门；16 KiB 输入上限；停止失败保留会话并禁止重复停止、输入和缩放。

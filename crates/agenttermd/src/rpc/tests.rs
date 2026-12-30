@@ -107,6 +107,10 @@ fn background_pty_rpc_is_hidden_until_the_default_off_service_is_enabled() {
         protocol::BACKGROUND_PTY_INPUT,
         protocol::BACKGROUND_PTY_RESIZE,
         protocol::BACKGROUND_PTY_STOP,
+        protocol::BACKGROUND_PTY_BLOCK_INPUT,
+        protocol::BACKGROUND_PTY_FORGET,
+        protocol::BACKGROUND_PTY_SUBSCRIBE,
+        protocol::BACKGROUND_PTY_UNSUBSCRIBE,
     ] {
         assert!(
             features
@@ -159,6 +163,30 @@ fn background_pty_rpc_is_hidden_until_the_default_off_service_is_enabled() {
         "daemon-test",
     );
     assert_eq!(unknown_start_field.error.unwrap().code, "INVALID_PARAMS");
+
+    for (method, params) in [
+        (
+            protocol::BACKGROUND_PTY_SUBSCRIBE,
+            json!({"sessionId": "pty-test", "afterOffset": 0}),
+        ),
+        (
+            protocol::BACKGROUND_PTY_UNSUBSCRIBE,
+            json!({"sessionId": "pty-test", "subscriptionId": "pty-sub-test"}),
+        ),
+    ] {
+        let websocket_only = handle_with_board(
+            RpcRequest {
+                jsonrpc: "2.0".into(),
+                id: format!("{method}-http"),
+                method: method.into(),
+                params,
+            },
+            &state,
+            None,
+            "daemon-test",
+        );
+        assert_eq!(websocket_only.error.unwrap().code, "INVALID_REQUEST");
+    }
 }
 
 /// A temporary diagnostic log removed on drop, including when an assertion

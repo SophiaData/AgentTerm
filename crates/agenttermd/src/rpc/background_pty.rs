@@ -1,14 +1,20 @@
 //! Administrative JSON-RPC surface for daemon-owned direct PTY sessions.
 
-use agentterm_core::protocol::{self, RpcError, RpcResult};
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, TryRecvError};
+
+use agentterm_core::protocol::{self, RpcError, RpcEvent, RpcResult};
 use serde::Deserialize;
 use serde_json::Value;
 
 use super::SharedState;
-use crate::background_pty::{BackgroundPtyError, StartRequest};
+use crate::background_pty::{BackgroundPtyError, BackgroundPtyService, StartRequest};
 
 const DEFAULT_ROWS: u16 = 24;
 const DEFAULT_COLS: u16 = 80;
+const MAX_WEBSOCKET_PTY_SUBSCRIPTIONS: usize = 16;
 
 fn default_rows() -> u16 {
     DEFAULT_ROWS
@@ -21,6 +27,8 @@ fn default_cols() -> u16 {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct StartParams {
+    #[serde(default)]
+    session_id: Option<String>,
     program: String,
     #[serde(default)]
     args: Vec<String>,
@@ -60,10 +68,165 @@ struct ResizeParams {
     cols: u16,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SubscribeParams {
+    session_id: String,
+    #[serde(default)]
+    after_offset: Option<u64>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct UnsubscribeParams {
+    session_id: String,
+    subscription_id: String,
+}
+
+#[derive(Default)]
+pub(crate) struct WebsocketPtyStreams {
+    subscriptions: HashMap<String, WebsocketPtySubscription>,
+}
+
+struct WebsocketPtySubscription {
+    service: Arc<BackgroundPtyService>,
+    session_id: String,
+    receiver: Receiver<RpcEvent>,
+    overflowed: Arc<AtomicBool>,
+}
+
+impl WebsocketPtyStreams {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.subscriptions.is_empty()
+    }
+
+    pub(crate) fn has_overflow(&self) -> bool {
+        self.subscriptions
+            .values()
+            .any(|subscription| subscription.overflowed.load(Ordering::SeqCst))
+    }
+
+    pub(crate) fn drain_events(&mut self) -> Vec<RpcEvent> {
+        let mut subscription_ids: Vec<_> = self.subscriptions.keys().cloned().collect();
+        subscription_ids.sort();
+        let mut events = Vec::new();
+        let mut finished = Vec::new();
+        for subscription_id in subscription_ids {
+            let Some(subscription) = self.subscriptions.get(&subscription_id) else {
+                continue;
+            };
+            loop {
+                match subscription.receiver.try_recv() {
+                    Ok(event) => {
+                        let is_exit = event.method == protocol::BACKGROUND_PTY_EXIT;
+                        events.push(event);
+                        if is_exit {
+                            finished.push(subscription_id.clone());
+                            break;
+                        }
+                    }
+                    Err(TryRecvError::Empty) => break,
+                    Err(TryRecvError::Disconnected) => {
+                        finished.push(subscription_id.clone());
+                        break;
+                    }
+                }
+            }
+        }
+        for subscription_id in finished {
+            if let Some(subscription) = self.subscriptions.remove(&subscription_id) {
+                let _ = subscription
+                    .service
+                    .unsubscribe(&subscription.session_id, &subscription_id);
+            }
+        }
+        events
+    }
+
+    fn handle(
+        &mut self,
+        method: &str,
+        params: &Value,
+        service: Arc<BackgroundPtyService>,
+    ) -> Result<RpcResult, RpcError> {
+        match method {
+            protocol::BACKGROUND_PTY_SUBSCRIBE => {
+                if self.subscriptions.len() >= MAX_WEBSOCKET_PTY_SUBSCRIPTIONS {
+                    return Err(protocol::error(
+                        "LIMIT_EXCEEDED",
+                        format!(
+                            "单个 WebSocket 连接最多 {MAX_WEBSOCKET_PTY_SUBSCRIPTIONS} 个 PTY 流订阅"
+                        ),
+                        false,
+                    ));
+                }
+                let params: SubscribeParams = parse_params(params)?;
+                let stream = service
+                    .subscribe(&params.session_id, params.after_offset)
+                    .map_err(map_error)?;
+                let subscription_id = stream.response.subscription_id.clone();
+                let session_id = stream.response.session.session_id.clone();
+                self.subscriptions.insert(
+                    subscription_id,
+                    WebsocketPtySubscription {
+                        service,
+                        session_id,
+                        receiver: stream.receiver,
+                        overflowed: stream.overflowed,
+                    },
+                );
+                Ok(RpcResult::BackgroundPtySubscription(stream.response))
+            }
+            protocol::BACKGROUND_PTY_UNSUBSCRIBE => {
+                let params: UnsubscribeParams = parse_params(params)?;
+                let Some(subscription) = self.subscriptions.get(&params.subscription_id) else {
+                    return Err(protocol::error(
+                        "NOT_FOUND",
+                        "该连接没有此 PTY 流订阅",
+                        false,
+                    ));
+                };
+                if subscription.session_id != params.session_id {
+                    return Err(protocol::error(
+                        "INVALID_PARAMS",
+                        "sessionId 与 subscriptionId 不匹配",
+                        false,
+                    ));
+                }
+                let subscription = self
+                    .subscriptions
+                    .remove(&params.subscription_id)
+                    .expect("checked above");
+                subscription
+                    .service
+                    .unsubscribe(&subscription.session_id, &params.subscription_id)
+                    .map_err(map_error)?;
+                Ok(RpcResult::Empty)
+            }
+            _ => Err(protocol::error(
+                "METHOD_NOT_FOUND",
+                "控制面不支持该方法",
+                false,
+            )),
+        }
+    }
+}
+
+impl Drop for WebsocketPtyStreams {
+    fn drop(&mut self) {
+        for (subscription_id, subscription) in self.subscriptions.drain() {
+            let _ = subscription
+                .service
+                .unsubscribe(&subscription.session_id, &subscription_id);
+        }
+    }
+}
+
 pub(super) fn handle(
     method: &str,
     params: &Value,
     state: &SharedState,
+    mut streams: Option<&mut WebsocketPtyStreams>,
 ) -> Result<RpcResult, RpcError> {
     let service = {
         let guard = state
@@ -74,12 +237,22 @@ pub(super) fn handle(
             .clone()
             .ok_or_else(|| protocol::error("METHOD_NOT_FOUND", "控制面不支持该方法", false))?
     };
+    if matches!(
+        method,
+        protocol::BACKGROUND_PTY_SUBSCRIBE | protocol::BACKGROUND_PTY_UNSUBSCRIBE
+    ) {
+        let streams = streams.ok_or_else(|| {
+            protocol::error("INVALID_REQUEST", format!("{method} 仅支持 WebSocket"), false)
+        })?;
+        return streams.handle(method, params, service);
+    }
     match method {
         protocol::BACKGROUND_PTY_START => {
             let params: StartParams = parse_params(params)?;
             map_result(
                 service
                     .start(StartRequest {
+                        session_id: params.session_id,
                         program: params.program,
                         args: params.args,
                         cwd: params.cwd,
@@ -117,6 +290,14 @@ pub(super) fn handle(
                     .map(RpcResult::BackgroundPtyInput),
             )
         }
+        protocol::BACKGROUND_PTY_BLOCK_INPUT => {
+            let params: SessionParams = parse_params(params)?;
+            map_result(
+                service
+                    .block_input(&params.session_id)
+                    .map(RpcResult::BackgroundPtySession),
+            )
+        }
         protocol::BACKGROUND_PTY_RESIZE => {
             let params: ResizeParams = parse_params(params)?;
             map_result(
@@ -131,6 +312,14 @@ pub(super) fn handle(
                 service
                     .stop(&params.session_id)
                     .map(RpcResult::BackgroundPtySession),
+            )
+        }
+        protocol::BACKGROUND_PTY_FORGET => {
+            let params: SessionParams = parse_params(params)?;
+            map_result(
+                service
+                    .forget(&params.session_id)
+                    .map(|()| RpcResult::Empty),
             )
         }
         _ => Err(protocol::error(
@@ -159,9 +348,13 @@ fn parse_empty_params(params: &Value) -> Result<(), RpcError> {
 }
 
 fn map_result<T>(result: Result<T, BackgroundPtyError>) -> Result<T, RpcError> {
-    result.map_err(|error| RpcError {
+    result.map_err(map_error)
+}
+
+fn map_error(error: BackgroundPtyError) -> RpcError {
+    RpcError {
         code: error.code.to_string(),
         message: error.message,
         retryable: error.retryable,
-    })
+    }
 }

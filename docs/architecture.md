@@ -398,3 +398,11 @@ Windows 手动 PTY 启动通过仓库内最小修补的 `portable-pty` 路径创
 - 输入按会话只允许一个在途请求，单请求上限 16 KiB，按 4 KiB 分块写入，队列预留上限 1 MiB，总时限 5 秒。超时、写入未完成、刷新失败或通道断开后永久封锁该会话输入，后续请求返回 `INPUT_BLOCKED`/`INPUT_TIMEOUT`；不会把已发生或未确认的字节当作可安全重试。
 - 显式停止先封锁写入，并确认根进程和全部受管子进程退出：Windows 查询 Job 活动进程计数，Unix 检查进程组是否仍存活，确认时限 10 秒。成功记录 `exited` 与停止原因；无法确认时返回 `STOP_UNCONFIRMED`，保留 `stopFailed` 会话与错误，禁止重复停止、输入和缩放，仍可读快照。自然退出只有在根进程与受管子进程均退出后才转为 `exited`。
 - 会话、输出和进程控制均不写入控制面持久状态。daemon 重启后旧 `session/list` 对历史 `Running` 元数据的既有兼容行为不变，但 `pty/list` 只来自新内存服务，因此不会把旧元数据恢复成存活 PTY。该阶段不迁移桌面默认 `SessionManager`、不实现 ACP 状态语义或自动审批、不接管外部终端，也不代表 Phase 2b 的跨端无损接管已完成。
+
+### Daemon 后台直接 PTY 契约扩展（2026-12-30，任务 71）
+
+- 启用 `AGENTTERM_BACKGROUND_PTY=1`/`true` 时，控制面在既有方法外发布 `pty/blockInput`、`pty/forget`、`pty/subscribe` 和 `pty/unsubscribe`。`pty/output` 与 `pty/exit` 是 WebSocket 事件方法，不进入能力列表。所有方法继续使用本机回环管理员 Bearer token；`pty/subscribe`/`pty/unsubscribe` 仅接受 WebSocket，HTTP 调用返回 `INVALID_REQUEST`，移动和远程白名单不新增任何 `pty/*` 方法。
+- `pty/start` 增加可选 `sessionId`，沿用 ASCII 字母数字、`-`、`_` 且不超过 80 字节的校验；省略时仍生成 `pty-*`。显式 ID 重复返回 `SESSION_EXISTS`，检查发生在容量淘汰和受管进程启动前，最终插入时再次核对。watcher 创建失败发生在淘汰旧会话之前，启动失败不会丢失既有 `Exited` 会话。`pty/blockInput` 设置会话写入端的持久封锁位，跨客户端和 WebSocket 断开保持有效，重复调用幂等。`pty/forget` 仅移除 `Exited` 会话，`Running` 返回 `SESSION_RUNNING`，`StopFailed` 返回 `STOP_UNCONFIRMED`；移除后释放容量并让旧快照返回 `NOT_FOUND`。
+- `pty/subscribe` 仅接受运行中会话，`afterOffset` 沿用 128 KiB 有界回放选择规则，响应返回 `subscriptionId`、当前会话快照、回放字节、`requestedOffset`、`outputStartOffset`、`outputEndOffset` 与 `resetRequired`。后续 `pty/output` 将原始输出按最多 8 KiB 分块并 base64 编码，携带连续 `startOffset`/`endOffset`；字节流保留任意原始字节，多字节 UTF-8 可以跨事件拆分。每会话最多 8 个订阅，每连接最多 16 个订阅，每订阅队列最多 16 个事件。
+- 输出发布只做非阻塞入队；队列满或订阅偏移不连续时设置显式溢出标志并移除该订阅，不阻塞 PTY reader，也不静默跳过字节。连接循环检测到溢出后以 WebSocket `1013`、原因 `PTY stream queue full` 关闭连接。活跃订阅期间缩短 WebSocket 读取轮询间隔，持续排空输出队列；`pty/unsubscribe` 只能取消当前连接自己的订阅，连接 Drop 时取消其持有的全部订阅。
+- 自然退出和已确认停止先把状态转为 `Exited`，在释放会话前于同一状态锁临界区向全部订阅投递一次 `pty/exit` 最终快照，保证退出事件位于已产生的全部 `pty/output` 之后。容量淘汰、`forget` 和 daemon shutdown 清理对应订阅。默认关闭开关、桌面默认 PTY 路径、Scheduler、ACP、外部终端和远程/移动权限边界保持不变。
