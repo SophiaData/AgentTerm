@@ -1097,7 +1097,7 @@ mod tests {
         assert_eq!(document.artifacts.len(), 4);
         assert_eq!(document.readonly_query_evidence.len(), 2);
         let success_id = document.readonly_query_evidence[1].artifact_id.clone();
-        let ids = [success_id.as_str(), running_id.as_str()];
+        let ids = [success_id.clone(), running_id.clone()];
         let groups = derive_diagnostic_evidence_groups(&document, &ids).unwrap();
         assert_eq!(groups.len(), 1);
         let group = &groups[0];
