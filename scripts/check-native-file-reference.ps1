@@ -1267,12 +1267,7 @@ function Test-MinimumWindow($desktop) {
 $desktop = Start-Process -FilePath $exe -WorkingDirectory (Split-Path $exe) -WindowStyle Normal -PassThru
 try {
   $window = Wait-DesktopWindow $desktop
-  if ($DataOnly) {
-    Test-DataWorkbench $window
-    Close-Desktop $desktop
-    return
-  }
-  $launcher = if ($CodexOnly -or $CodexApprovalOnly -or $CodexRecoveryOnly) { 'Codex' } else { 'Claude Code' }
+  $launcher = if ($CodexOnly -or $CodexApprovalOnly -or $CodexRecoveryOnly -or ($DataOnly -and $CliTool -eq 'codex')) { 'Codex' } else { 'Claude Code' }
   try {
     [void] (Wait-Button $window $launcher 45 $true)
   } catch {
@@ -1288,6 +1283,11 @@ try {
     $desktop = Start-Process -FilePath $exe -WorkingDirectory (Split-Path $exe) -WindowStyle Normal -PassThru
     $window = Wait-DesktopWindow $desktop
     [void] (Wait-Button $window $launcher 45 $true)
+  }
+  if ($DataOnly) {
+    Test-DataWorkbench $window
+    Close-Desktop $desktop
+    return
   }
   if (-not ($CodexOnly -or $CodexApprovalOnly -or $CodexRecoveryOnly)) {
     Test-MinimumWindow $desktop
