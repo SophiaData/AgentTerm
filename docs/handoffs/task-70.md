@@ -29,7 +29,7 @@
 
 - `crates/agenttermd/src/background_pty.rs`：回放裁剪与单调偏移、窗口内/缺口/越界 `attach`、4 KiB 输入分块、16 KiB 上限、超时后持续封锁、单在途输入闸门、失败停止保留及禁止重复操作。
 - `crates/agenttermd/src/rpc/tests.rs`：默认关闭隐藏能力且 `pty/*` 返回 `METHOD_NOT_FOUND`；启用后发布完整能力并允许空列表调用。
-- `crates/agenttermd/tests/daemon_process_e2e.rs`：默认关闭、环境启用、健康/能力一致、无令牌/错令牌 401、移动配对 403；外部 `session/register` 与进程不进入后台列表；真实合成 Python PTY 的输入、回显、缩放、150000 字节突发后的 128 KiB 回放、精确续读、根及后代停止确认；重复停止/输入/缩放拒绝；重启后持久化 `Running` 元数据仍可见但不会复活为存活 PTY。
+- `crates/agenttermd/tests/daemon_process_e2e.rs`：默认关闭、环境启用、健康/能力一致、无令牌/错令牌 401、移动配对 403；外部 `session/register` 与进程不进入后台列表；以测试二进制内原生 helper 驱动 PTY 并应答 ConPTY 查询，覆盖输入、回显、缩放、150000 字节突发后的 128 KiB 回放、精确续读、根及后代停止确认；重复停止/输入/缩放拒绝；重启后持久化 `Running` 元数据仍可见但不会复活为存活 PTY。
 
 ## 设计与文档关联
 
