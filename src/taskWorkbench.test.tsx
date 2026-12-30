@@ -324,6 +324,66 @@ describe("task workbench", () => {
     ).toBe(true);
   });
 
+  it("offers report backfill and reply retry together when the final reviewer is blocked", () => {
+    const current = blockedTeamView();
+    const evidenceId = "e".repeat(64);
+    current.ledger.active!.phase = "waitingInput";
+    current.document!.events = [
+      teamPlannerStart,
+      teamPlannerReported,
+      {
+        ...teamAgentBlocked,
+        id: "1:9:7:result",
+        sequence: 18,
+        attemptId: "1:9:7",
+        stepId: "team-reviewer",
+        state: "blocked",
+        summary: "后端诊断材料门禁未通过",
+        team: { sessionHash: "c".repeat(64) },
+      },
+    ];
+    current.document!.artifacts = [
+      {
+        id: evidenceId,
+        relativePath: `agentterm-readonly-query-${"f".repeat(64)}.json`,
+        sha256: "f".repeat(64),
+        bytes: 200,
+        version: 1,
+        label: "只读数据查询证据 JSON",
+      },
+    ];
+    current.document!.readonlyQueryEvidence = [
+      { artifactId: evidenceId, origin: "query", jobCode: "job-1" },
+    ];
+    current.allProcessesExited = true;
+    try {
+      render(
+        <TaskCard
+          {...callbacks}
+          busy={false}
+          view={current}
+          currentSession={linkedSession}
+          onGenerateDiagnosticReport={() => {}}
+          onReplyTeam={() => true}
+        />,
+      );
+      expect(
+        screen.getByText(/生成包含当前相关证据且待核实为空的新报告/),
+      ).toBeTruthy();
+      expect(
+        screen.getByRole("button", { name: "提交回复并重试当前步骤" }),
+      ).toBeTruthy();
+      fireEvent.click(screen.getByText("生成排障报告"));
+      expect(
+        (screen.getByLabelText("人工排查结论") as HTMLTextAreaElement).disabled,
+      ).toBe(false);
+      expect(screen.getByText(/最新报告会完整替代旧报告/)).toBeTruthy();
+      expect(screen.getByText(/原生查询来源/)).toBeTruthy();
+    } finally {
+      cleanup();
+    }
+  });
+
   it("clears report drafts when the task or document revision changes", () => {
     const current = view();
     const evidenceId = "c".repeat(64);

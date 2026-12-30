@@ -45,6 +45,12 @@ function TeamReplyFormView({
           回答 {teamRoleLabel(latestAttemptStepId)}{" "}
           的问题。只会重试当前所问步骤，并带入前序回报和历次问答。
         </p>
+        {latestAttemptStepId === "team-reviewer" ? (
+          <p className="tool-detail">
+            如果最终审查因排障材料不足而阻塞，请先在“交付文件 →
+            生成排障报告”刷新或重跑必要查询，生成包含当前相关证据且待核实为空的新报告，再提交回复重试。
+          </p>
+        ) : null}
       </div>
       <label>
         你的回复

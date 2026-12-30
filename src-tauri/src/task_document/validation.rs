@@ -45,6 +45,20 @@ struct TeamReviewInput<'a> {
     reply: Option<&'a str>,
 }
 
+#[derive(Serialize)]
+struct TeamReviewInputV2<'a> {
+    version: u32,
+    plan: &'a TaskPlan,
+    source: &'a Option<TaskSourceIdentity>,
+    events: Vec<&'a AttemptEvent>,
+    artifacts: &'a [Artifact],
+    authorizations: &'a [AuthorizationRecord],
+    external_receipts: &'a [ExternalReceipt],
+    readonly_query_evidence: &'a [ReadonlyQueryEvidenceRegistration],
+    diagnostic_reports: &'a [DiagnosticReportRecord],
+    reply: Option<&'a str>,
+}
+
 /// Canonical digest of everything the final reviewer is allowed to rely on:
 /// immutable plan, complete prior event prefix, registered artifact manifest
 /// and the optional reply that started this review attempt.
@@ -65,6 +79,43 @@ pub(crate) fn team_review_input_sha256(
         reply,
     };
     Ok(hash(&serde_json::to_vec(&input).map_err(io_error)?))
+}
+
+pub(crate) fn team_review_input_sha256_v2(
+    document: &Document,
+    before_sequence: u64,
+    reply: Option<&str>,
+) -> Result<String, String> {
+    let events = document
+        .events
+        .iter()
+        .filter(|event| event.sequence < before_sequence)
+        .collect();
+    let input = TeamReviewInputV2 {
+        version: 2,
+        plan: &document.plan,
+        source: &document.source,
+        events,
+        artifacts: &document.artifacts,
+        authorizations: &document.authorizations,
+        external_receipts: &document.external_receipts,
+        readonly_query_evidence: &document.readonly_query_evidence,
+        diagnostic_reports: &document.diagnostic_reports,
+        reply,
+    };
+    Ok(hash(&serde_json::to_vec(&input).map_err(io_error)?))
+}
+
+pub(super) fn team_review_input_matches(
+    document: &Document,
+    before_sequence: u64,
+    reply: Option<&str>,
+    bound: &str,
+) -> bool {
+    team_review_input_sha256_v2(document, before_sequence, reply)
+        .is_ok_and(|current| current == bound)
+        || team_review_input_sha256(document, before_sequence, reply)
+            .is_ok_and(|current| current == bound)
 }
 
 pub(super) fn validate_authorization(record: &AuthorizationRecord) -> Result<(), String> {
@@ -628,8 +679,7 @@ pub(super) fn team_chain_valid(document: &Document) -> bool {
     if !valid_sha(bound) {
         return false;
     }
-    team_review_input_sha256(document, start.sequence, team.reply.as_deref())
-        .is_ok_and(|current| current == bound)
+    team_review_input_matches(document, start.sequence, team.reply.as_deref(), bound)
 }
 
 pub(super) fn validate_event(event: &AttemptEvent, plan: &TaskPlan) -> Result<(), String> {

@@ -188,7 +188,7 @@ pub(super) fn run_team_with_binary(
             crate::task_team::prompt(ticket, &document, &step, &dispatch, reply.as_deref())?;
         let input_sha256 = if step == "team-reviewer" {
             Some(
-                crate::task_document::team_review_input_sha256(
+                crate::task_document::team_review_input_sha256_v2(
                     &document,
                     event_sequence,
                     reply.as_deref(),
@@ -311,12 +311,23 @@ pub(super) fn run_team_with_binary(
                 }),
                 team: Some(Default::default()),
             };
-            let (_, accepted) = store
+            let result_event_id = result_event.id.clone();
+            let (updated, accepted) = store
                 .record_team_review_result(result_event, rejected, event_sequence)
                 .map_err(RelayError::Document)?;
             if !accepted {
-                state = AttemptState::Unknown;
-                rejected_review = true;
+                let recorded = updated
+                    .events
+                    .iter()
+                    .rev()
+                    .find(|event| event.id == result_event_id)
+                    .ok_or_else(|| {
+                        RelayError::Document("最终审查结果写入后无法回读".into())
+                    })?;
+                state = recorded.state;
+                if state == AttemptState::Unknown {
+                    rejected_review = true;
+                }
             }
         } else {
             store.record(result_event).map_err(RelayError::Document)?;
