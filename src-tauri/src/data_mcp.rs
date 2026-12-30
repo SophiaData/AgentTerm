@@ -342,15 +342,14 @@ fn valid_sha256(value: &str) -> bool {
 }
 
 fn bounded_optional_error(value: &Option<String>) -> Result<(), String> {
-    if let Some(error) = value {
-        if error.trim().is_empty()
+    if let Some(error) = value
+        && (error.trim().is_empty()
             || error.len() > 2048
             || error
                 .chars()
-                .any(|character| character.is_control() && character != '\n' && character != '\t')
-        {
-            return Err("查询证据错误文本无效".into());
-        }
+                .any(|character| character.is_control() && character != '\n' && character != '\t'))
+    {
+        return Err("查询证据错误文本无效".into());
     }
     Ok(())
 }

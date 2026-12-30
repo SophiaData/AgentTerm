@@ -228,10 +228,10 @@ pub fn derive_diagnostic_evidence_groups(
         let evidence = parse_query_evidence(&artifact.relative_path, &content)
             .map_err(|error| format!("查询证据无效：{error}"))?;
         let registration = registrations.get(artifact.id.as_str()).copied();
-        if let Some(registration) = registration {
-            if registration.job_code != evidence.job_code.as_deref().unwrap_or_default() {
-                return Err("原生查询来源登记与证据作业号不一致".into());
-            }
+        if let Some(registration) = registration
+            && registration.job_code != evidence.job_code.as_deref().unwrap_or_default()
+        {
+            return Err("原生查询来源登记与证据作业号不一致".into());
         }
         let clue = DiagnosticEvidenceClue {
             evidence_artifact_id: artifact.id.clone(),
@@ -337,9 +337,7 @@ fn quote_block(value: &str) -> String {
 
 fn inline_text(value: &str) -> String {
     value
-        .replace('\r', " ")
-        .replace('\n', " ")
-        .replace('\t', " ")
+        .replace(['\r', '\n', '\t'], " ")
         .trim()
         .to_string()
 }
@@ -619,18 +617,17 @@ impl DocumentStore {
         let _guard = self.lock(false)?;
         let mut file = self.open()?;
         let document = read(&mut file)?;
-        if let Some(expected_revision) = expected_revision {
-            if document.revision != expected_revision {
-                return Err("任务文档已变化，请刷新后再登记查询证据".into());
-            }
+        if let Some(expected_revision) = expected_revision
+            && document.revision != expected_revision
+        {
+            return Err("任务文档已变化，请刷新后再登记查询证据".into());
         }
-        if let Some((task_id, generation, project_id)) = expected_identity {
-            if document.plan.task_id != task_id
+        if let Some((task_id, generation, project_id)) = expected_identity
+            && (document.plan.task_id != task_id
                 || document.plan.generation != generation
-                || document.plan.project_id != project_id
-            {
-                return Err("任务计划与当前账本不匹配，不能登记查询证据".into());
-            }
+                || document.plan.project_id != project_id)
+        {
+            return Err("任务计划与当前账本不匹配，不能登记查询证据".into());
         }
         let mut parent_key = None;
         if let Some(parent_id) = parent_artifact_id {
@@ -1100,8 +1097,8 @@ mod tests {
         assert_eq!(document.artifacts.len(), 4);
         assert_eq!(document.readonly_query_evidence.len(), 2);
         let success_id = document.readonly_query_evidence[1].artifact_id.clone();
-        let groups =
-            derive_diagnostic_evidence_groups(&document, &[success_id, running_id]).unwrap();
+        let ids = [success_id.as_str(), running_id.as_str()];
+        let groups = derive_diagnostic_evidence_groups(&document, &ids).unwrap();
         assert_eq!(groups.len(), 1);
         let group = &groups[0];
         assert_eq!(group.status, "SUCCESS");

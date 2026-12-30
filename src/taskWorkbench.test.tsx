@@ -283,6 +283,7 @@ describe("task workbench", () => {
       <TaskCard
         {...callbacks}
         busy={false}
+        preview={null}
         view={current}
         onGenerateDiagnosticReport={onGenerateDiagnosticReport}
       />,
@@ -313,6 +314,7 @@ describe("task workbench", () => {
       <TaskCard
         {...callbacks}
         busy={false}
+        preview={null}
         view={busyView}
         onGenerateDiagnosticReport={onGenerateDiagnosticReport}
       />,
@@ -340,6 +342,7 @@ describe("task workbench", () => {
       <TaskCard
         {...callbacks}
         busy={false}
+        preview={null}
         view={current}
         onGenerateDiagnosticReport={() => {}}
       />,
@@ -356,6 +359,7 @@ describe("task workbench", () => {
       <TaskCard
         {...callbacks}
         busy={false}
+        preview={null}
         view={changed}
         onGenerateDiagnosticReport={() => {}}
       />,
