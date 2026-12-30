@@ -632,8 +632,14 @@ export default function TaskWorkbench({
           active &&
           isReservation(active.phase) &&
           !active.recoveryRequired &&
+          view &&
+          !view.dispatchActive &&
           view?.document &&
-          view.document.events.length === 0
+          view.document.events.length === 0 &&
+          !(view.document.externalReceipts ?? []).some(
+            (receipt) =>
+              receipt.awaitingResult === true || receipt.status === "UNKNOWN",
+          )
             ? () =>
                 act(
                   "handoff_workbench_task",

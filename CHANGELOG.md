@@ -2,12 +2,18 @@
 
 > 给老板看的白话流水账：每完成一个功能记一条，新条目在最上面。
 
-## 未发布：自动团队审查证据与显式释放闸门（PR #236 待验证）
+## 未发布：外部操作与任务释放/取消/恢复竞争修复（任务 54）
+
+- `execute_authorized_external_operation` 确认后不再先读账本和文档再单独预占回执：`runtime → 账本 → 文档` 锁内重新核对任务、项目、owner、代次、账本与文档 revision、授权对象/动作/有效期、产物绑定和幂等键，先写入待核实执行意图再释放锁执行外部系统；取消、恢复或释放先发生时不会产生外部副作用，重复请求不重复执行，过期授权和持锁失败失败关闭。
+- `cancel_main_task_reservation`、`recover_main_task_reservation`（含 release）与看板交接均改为账本锁内复核文档；存在派发/执行事件的任务不能走取消预留或未派发恢复释放，`awaiting_result` 或 `UNKNOWN` 外部回执阻断全部释放路径，文档缺失的确实未执行预留仍可取消，`RecoveredReserved` 已有执行记录时保留真正接回与人工结束路径。手工 `record_external_receipt` 同样在锁内校验文档 revision，网络与对话框不持账本锁，通知在全部锁释放后按真实变更发送。
+- 回归覆盖取消先于意图、意图先于取消/恢复两种时序、持锁失败无副作用、重复与过期请求、运行中/已有执行事件任务、跨重启未决回执、正常释放与通知；前端覆盖取消、未派发恢复释放、已接回任务接回与人工结束的禁用与原因，以及看板交接入口在运行中、执行记录或未决回执下隐藏。本机未运行测试、构建、lint、格式、检查、安装或打包；完整验证交由独立 PR 的 GitHub Actions，macOS 保持暂停。
+
+## 2026-12-30：自动团队审查证据与显式释放闸门（PR #236 已合入）
 
 - 自动团队流程新增 `team-evidence-v1` 独立证据：严格验证 `planner → agent-1..4 → team-reviewer` 顺序、每步 start/result 配对、唯一会话哈希、确认退出、最多 4 轮回复和失败只能位于末尾；最终审查启动时绑定计划、完整前序事件、登记产物清单与可选回复摘要。旧双角色记录继续使用 `evidence-gate-v1`，历史记录不被静默改写。
 - 最终审查只看到已登记产物的有界摘要（相对路径、标签、版本、字节数、SHA-256），看不到文件正文、绝对路径或原始会话；审查结果与证据在同一文档锁内原子写入。审查期间输入、产物清单或真实产物文件哈希变化时写入 `Unknown` 待核实结果且不盖章，重复相同结果保持幂等，冲突写入失败关闭。
 - `release_completed_task` 仅在 `waitingInput`、对应证据有效、所有记录进程确认退出、无未决外部回执且账本与文档 revision 匹配时释放占用；`manual_end_task` 覆盖 `waitingInput`、`recoveryRequired` 与 `recoveredReserved`，只释放占用，仍要求进程全部退出且没有未核实的 `UNKNOWN` 回执。`WorkbenchView` 派生 `evidenceValid` 与 `allProcessesExited`，前端拆分完成与人工结束确认，同一 revision 下证据或进程状态变化会使旧确认失效，并显示重新核对或未决回执提示。
-- 回归覆盖团队证据链、失败/阻塞后补答成功、复用会话拒绝、审查期间真实文件修改或追加产物、证据摘要敏感性、旧双角色兼容、工作台真实入口确认/人工结束、陈旧版本、未退出或身份不明进程、未决外部回执和文档/active 保持不变。本机未运行测试、构建、lint、格式、检查、安装或打包；完整验证交由独立 PR 的 GitHub Actions，macOS 保持暂停。
+- 回归覆盖团队证据链、失败/阻塞后补答成功、复用会话拒绝、审查期间真实文件修改或追加产物、证据摘要敏感性、旧双角色兼容、工作台真实入口确认/人工结束、陈旧版本、未退出或身份不明进程、未决外部回执和文档/active 保持不变。独立复审 `PASS`；head `1492317d24cd6ba88e7ce22b1728c1974bdc16b3` 的 Project quality [52676865908](https://github.com/SophiaData/AgentTerm/actions/runs/52676865908) 通过（67 前端文件，`taskWorkbench` 63 项，`taskCardModel` 7 项，桌面 Rust 442 passed / 7 ignored，官方 CLI 与 HTTPS 通过）；[PR #236](https://github.com/SophiaData/AgentTerm/pull/236) 已合入 `main`（`df556074be58fbe6606f2d883f749e7c9a15e56f`），主线 [Project quality 52678013127](https://github.com/SophiaData/AgentTerm/actions/runs/52678013127) 的 `changes`、`frontend`、`rust-windows` 含官方 CLI 与 HTTPS 通过，macOS 按配置跳过。本机未运行测试、构建、lint、格式、检查、安装或打包。
 
 ## 未发布：主任务工作台持续状态推送（PR #235 已合入）
 

@@ -1,13 +1,14 @@
 use super::{
-    ActiveTaskView, PlanInput, QueueItemView, RecoveryAttemptView, RecoveryView,
-    TaskHistoryArtifactState, TaskHistoryArtifactView, TaskHistoryCursor, TaskHistoryDetailView,
-    TaskHistoryEvidenceState, TaskHistoryItemView, TaskHistoryPageView, TaskLedgerView,
-    WorkbenchView,
+    ActiveTaskView, ExternalOperationInput, ExternalReceiptInput, PlanInput, QueueItemView,
+    RecoveryAttemptView, RecoveryView, TaskHistoryArtifactState, TaskHistoryArtifactView,
+    TaskHistoryCursor, TaskHistoryDetailView, TaskHistoryEvidenceState, TaskHistoryItemView,
+    TaskHistoryPageView, TaskLedgerView, WorkbenchView,
 };
 use crate::projects::ProjectStore;
 use crate::task_dispatch::DispatchRuntime;
-use crate::task_document::{ArtifactPreview, DocumentStore, Step, TaskPlan};
+use crate::task_document::{ArtifactPreview, DocumentStore, ExternalReceipt, Step, TaskPlan};
 use crate::task_ledger::{ActiveTask, Ledger, LedgerError, Phase, QueueSnapshot, Snapshot};
+use sha2::{Digest, Sha256};
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
@@ -20,6 +21,15 @@ pub struct TaskLedgerState {
     pub(crate) runtime: DispatchRuntime,
     workbench_change_sender: SyncSender<()>,
     workbench_change_receiver: Mutex<Option<Receiver<()>>>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct ExternalOperationContext<'a> {
+    pub(crate) task_id: &'a str,
+    pub(crate) generation: u64,
+    pub(crate) expected_revision: u64,
+    pub(crate) document_revision: u64,
+    pub(crate) binding: &'a str,
 }
 
 impl Default for TaskLedgerState {
@@ -119,15 +129,23 @@ impl TaskLedgerState {
     }
 
     pub(crate) fn ledger(&self) -> Result<Ledger, String> {
+        Ledger::at(&self.ledger_path()?)
+            .map(|ledger| ledger.with_change_notifier(self.workbench_change_sender.clone()))
+            .map_err(|error| error.to_string())
+    }
+
+    fn ledger_path(&self) -> Result<PathBuf, String> {
         let path = self
             .path
             .lock()
             .map_err(|_| "任务账本配置不可用".to_string())?
             .clone()
             .ok_or_else(|| "账本位置不可用，请检查本机数据目录".to_string())?;
-        Ledger::at(&path)
-            .map(|ledger| ledger.with_change_notifier(self.workbench_change_sender.clone()))
-            .map_err(|error| error.to_string())
+        Ok(path)
+    }
+
+    fn ledger_without_notification(&self) -> Result<Ledger, String> {
+        Ledger::at(&self.ledger_path()?).map_err(|error| error.to_string())
     }
 
     pub(super) fn view(&self, snapshot: Snapshot) -> TaskLedgerView {
@@ -509,6 +527,7 @@ impl TaskLedgerState {
         {
             return Err("任务计划与当前账本不匹配，不能接回".into());
         }
+        ensure_no_unresolved_receipt(&document, "任务继续保持待核实；请先核对并登记结果")?;
         let assessment = crate::task_relay::assess_recovery(&document);
         if assessment.is_empty()
             || assessment.iter().any(|attempt| {
@@ -517,9 +536,10 @@ impl TaskLedgerState {
         {
             return Err("旧执行尝试尚未全部确认退出，任务继续待核实".into());
         }
-        let ledger = self.ledger()?;
+        let ledger = self.ledger_without_notification()?;
+        let mut changed = false;
         let revision = if interrupted {
-            ledger
+            let snapshot = ledger
                 .set_phase(
                     &self.owner_id,
                     task_id,
@@ -527,15 +547,20 @@ impl TaskLedgerState {
                     revision,
                     Phase::RecoveryRequired,
                 )
-                .map_err(|error| error.to_string())?
-                .revision
+                .map_err(|error| error.to_string())?;
+            changed = true;
+            snapshot.revision
         } else {
             revision
         };
-        ledger
-            .resume_after_recovery(&self.owner_id, task_id, generation, revision)
-            .map_err(|error| error.to_string())?;
+        if let Err(error) = ledger.resume_after_recovery(&self.owner_id, task_id, generation, revision)
+        {
+            drop(runtime);
+            self.notify_workbench_change_if(changed);
+            return Err(error.to_string());
+        }
         drop(runtime);
+        self.notify_workbench_change_if(true);
         self.workbench()
     }
 
@@ -611,7 +636,7 @@ impl TaskLedgerState {
             return Err("受控执行仍在运行，不能释放任务占用".into());
         }
         let mut failure = None;
-        let released = self.ledger()?.release_completed_or_recovered_checked(
+        let released = self.ledger_without_notification()?.release_completed_or_recovered_checked(
             &self.owner_id,
             task_id,
             generation,
@@ -635,6 +660,7 @@ impl TaskLedgerState {
             return Err(failure.unwrap_or_else(|| error.to_string()));
         }
         drop(runtime);
+        self.notify_workbench_change_if(true);
         self.workbench()
     }
 
@@ -758,6 +784,142 @@ impl TaskLedgerState {
         Ok((snapshot, store))
     }
 
+    pub(crate) fn cancel_reservation(
+        &self,
+        task_id: &str,
+        generation: u64,
+        expected_revision: u64,
+    ) -> Result<TaskLedgerView, String> {
+        let runtime = self
+            .runtime
+            .active
+            .lock()
+            .map_err(|_| "受控派发状态不可用".to_string())?;
+        self.cancel_reservation_holding_runtime(runtime, task_id, generation, expected_revision)
+    }
+
+    pub(crate) fn cancel_reservation_holding_runtime(
+        &self,
+        runtime: std::sync::MutexGuard<'_, Option<crate::task_dispatch::ActiveDispatch>>,
+        task_id: &str,
+        generation: u64,
+        expected_revision: u64,
+    ) -> Result<TaskLedgerView, String> {
+        if runtime.is_some() {
+            return Err("受控执行正在运行，不能取消任务占用".into());
+        }
+        let store = self.document_store(task_id, generation)?;
+        let mut failure = None;
+        let snapshot = match self.ledger_without_notification()?.cancel_reservation_checked(
+            &self.owner_id,
+            task_id,
+            generation,
+            expected_revision,
+            |active| {
+                match verify_undispatched_reservation_document(&store, active, task_id, generation) {
+                    Ok(()) => Ok(()),
+                    Err(message) => {
+                        failure = Some(message);
+                        Err(LedgerError::DocumentGate)
+                    }
+                }
+            },
+        ) {
+            Ok(snapshot) => snapshot,
+            Err(error) => return Err(failure.unwrap_or_else(|| error.to_string())),
+        };
+        drop(runtime);
+        self.notify_workbench_change_if(true);
+        Ok(self.view(snapshot))
+    }
+
+    pub(super) fn run_external_operation<F>(
+        &self,
+        context: ExternalOperationContext<'_>,
+        input: ExternalOperationInput,
+        execute: F,
+    ) -> Result<WorkbenchView, String>
+    where
+        F: FnOnce() -> crate::teambition::ExternalExecution,
+    {
+        let store = self.document_store(context.task_id, context.generation)?;
+        let runtime = self
+            .runtime
+            .active
+            .lock()
+            .map_err(|_| "受控派发状态不可用".to_string())?;
+        if runtime.is_some() {
+            return Err("受控执行正在运行，不能执行外部操作".into());
+        }
+        let mut failure = None;
+        let result = self.ledger_without_notification()?.with_owned_active_task(
+            &self.owner_id,
+            context.task_id,
+            context.generation,
+            context.expected_revision,
+            |active| {
+                match reserve_external_intent(&store, active, &context, &input, now_millis()) {
+                    Ok(value) => Ok(value),
+                    Err(message) => {
+                        failure = Some(message);
+                        Err(LedgerError::DocumentGate)
+                    }
+                }
+            },
+        );
+        let (outcome, changed) = match result {
+            Ok(value) => value,
+            Err(error) => return Err(failure.unwrap_or_else(|| error.to_string())),
+        };
+        drop(runtime);
+        self.notify_workbench_change_if(changed);
+        let pending = match outcome {
+            ExternalIntentOutcome::Duplicate => return self.workbench(),
+            ExternalIntentOutcome::Reserved(pending) => *pending,
+        };
+        let execution = execute();
+        store.complete_external_receipt(&pending, execution.status, execution.detail)?;
+        self.workbench()
+    }
+
+    pub(super) fn record_external_receipt(
+        &self,
+        context: ExternalOperationContext<'_>,
+        input: ExternalReceiptInput,
+    ) -> Result<WorkbenchView, String> {
+        let store = self.document_store(context.task_id, context.generation)?;
+        let runtime = self
+            .runtime
+            .active
+            .lock()
+            .map_err(|_| "受控派发状态不可用".to_string())?;
+        if runtime.is_some() {
+            return Err("受控执行正在运行，不能登记外部回执".into());
+        }
+        let mut failure = None;
+        let changed = match self.ledger_without_notification()?.with_owned_active_task(
+            &self.owner_id,
+            context.task_id,
+            context.generation,
+            context.expected_revision,
+            |active| {
+                match store_external_receipt(&store, active, &context, &input, now_millis()) {
+                    Ok(changed) => Ok(changed),
+                    Err(message) => {
+                        failure = Some(message);
+                        Err(LedgerError::DocumentGate)
+                    }
+                }
+            },
+        ) {
+            Ok(changed) => changed,
+            Err(error) => return Err(failure.unwrap_or_else(|| error.to_string())),
+        };
+        drop(runtime);
+        self.notify_workbench_change_if(changed);
+        self.workbench()
+    }
+
     pub(super) fn recover(
         &self,
         projects: &ProjectStore,
@@ -766,23 +928,29 @@ impl TaskLedgerState {
         revision: u64,
         release: bool,
     ) -> Result<WorkbenchView, String> {
-        let (snapshot, store) = self.current_store(task_id, generation, revision, false)?;
+        let store = self.document_store(task_id, generation)?;
+        let runtime = self
+            .runtime
+            .active
+            .lock()
+            .map_err(|_| "受控派发状态不可用".to_string())?;
+        if runtime.is_some() {
+            return Err("受控执行正在运行，不能恢复预留".into());
+        }
+        let ledger = self.ledger_without_notification()?;
+        let snapshot = ledger.snapshot().map_err(|error| error.to_string())?;
         let active = snapshot
             .active
             .as_ref()
             .ok_or_else(|| "没有当前主任务".to_string())?;
+        if active.task_id != task_id
+            || snapshot.generation != generation
+            || snapshot.revision != revision
+        {
+            return Err("任务代次或版本已变化，请刷新".into());
+        }
         if !active.phase.is_reserved() {
             return Err("已有派发意图，不能使用未派发预留恢复；占用继续保留".into());
-        }
-        if store.exists() {
-            let document = store.snapshot()?;
-            if document.plan.task_id != task_id
-                || document.plan.generation != generation
-                || document.plan.project_id != active.project_id
-                || !document.events.is_empty()
-            {
-                return Err("计划不匹配或已有执行记录；占用继续保留，需核实".into());
-            }
         }
         if !release {
             let project = projects
@@ -796,13 +964,212 @@ impl TaskLedgerState {
                 return Err("项目真实路径已变化，不能接管".into());
             }
         }
-        // OS absence proof and ticket CAS run together under the ledger locks.
-        // No process starts here; document/plan versions are left unchanged.
-        self.ledger()?
-            .recover_reservation(&self.owner_id, task_id, generation, revision, release)
-            .map_err(|e| e.to_string())?;
+        let mut failure = None;
+        let result = ledger.recover_reservation_checked(
+            &self.owner_id,
+            task_id,
+            generation,
+            revision,
+            release,
+            |active| {
+                match verify_undispatched_reservation_document(&store, active, task_id, generation) {
+                    Ok(()) => Ok(()),
+                    Err(message) => {
+                        failure = Some(message);
+                        Err(LedgerError::DocumentGate)
+                    }
+                }
+            },
+        );
+        if let Err(error) = result {
+            return Err(failure.unwrap_or_else(|| error.to_string()));
+        }
+        drop(runtime);
+        self.notify_workbench_change_if(true);
         self.workbench()
     }
+}
+
+enum ExternalIntentOutcome {
+    Duplicate,
+    Reserved(Box<ExternalReceipt>),
+}
+
+fn now_millis() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
+fn reserve_external_intent(
+    store: &DocumentStore,
+    active: &ActiveTask,
+    context: &ExternalOperationContext<'_>,
+    input: &ExternalOperationInput,
+    now: u64,
+) -> Result<(ExternalIntentOutcome, bool), String> {
+    let document = store
+        .snapshot()
+        .map_err(|error| format!("任务文档无法核实，不能执行外部操作：{error}"))?;
+    if document.plan.task_id != context.task_id
+        || document.plan.generation != context.generation
+        || document.plan.project_id != active.project_id
+    {
+        return Err("任务计划与当前账本不匹配，不能执行外部操作".into());
+    }
+    if let Some(receipt) = document
+        .external_receipts
+        .iter()
+        .find(|receipt| receipt.idempotency_key == input.idempotency_key)
+    {
+        if receipt.operation_kind != input.operation_kind
+            || receipt.external_system != input.external_system
+            || receipt.external_object != input.external_object
+            || receipt.action != input.action
+            || receipt.authorization_id != input.authorization_id
+            || receipt.artifact_binding_sha256 != context.binding
+        {
+            return Err("幂等键已用于不同请求，请核实原回执".into());
+        }
+        return Ok((ExternalIntentOutcome::Duplicate, false));
+    }
+    if document.revision != context.document_revision {
+        return Err("任务文档已变化，请重新核对授权和产物".into());
+    }
+    let binding = document.artifact_binding(&input.artifact_ids)?;
+    if binding != context.binding {
+        return Err("产物版本已变化，请重新核实".into());
+    }
+    let authorization = document
+        .authorizations
+        .iter()
+        .find(|item| item.authorization_id == input.authorization_id)
+        .ok_or("外部操作引用的授权不存在")?;
+    if authorization.object != input.external_object
+        || authorization.action != input.action
+        || authorization.artifact_binding_sha256 != binding
+        || authorization
+            .expires_at_ms
+            .is_some_and(|expires| now > expires)
+    {
+        return Err("外部操作与对象、动作、产物版本或授权有效期不一致".into());
+    }
+    let pending = ExternalReceipt {
+        receipt_id: format!(
+            "receipt-{:x}",
+            Sha256::digest(input.idempotency_key.as_bytes())
+        ),
+        operation_kind: input.operation_kind.clone(),
+        external_system: input.external_system.clone(),
+        external_object: input.external_object.clone(),
+        action: input.action.clone(),
+        authorization_id: input.authorization_id.clone(),
+        idempotency_key: input.idempotency_key.clone(),
+        status: "UNKNOWN".into(),
+        detail: "已登记执行意图，外部结果待核实".into(),
+        artifact_binding_sha256: binding,
+        recorded_at_ms: now,
+        awaiting_result: true,
+        verified_execution: false,
+    };
+    let (_, changed) = store
+        .reserve_external_receipt_without_notification(context.document_revision, pending.clone())
+        .map_err(|error| format!("登记外部操作意图失败，未执行外部操作：{error}"))?;
+    Ok((
+        ExternalIntentOutcome::Reserved(Box::new(pending)),
+        changed,
+    ))
+}
+
+fn store_external_receipt(
+    store: &DocumentStore,
+    active: &ActiveTask,
+    context: &ExternalOperationContext<'_>,
+    input: &ExternalReceiptInput,
+    now: u64,
+) -> Result<bool, String> {
+    let document = store
+        .snapshot()
+        .map_err(|error| format!("任务文档无法核实，不能登记外部回执：{error}"))?;
+    if document.plan.task_id != context.task_id
+        || document.plan.generation != context.generation
+        || document.plan.project_id != active.project_id
+    {
+        return Err("任务计划与当前账本不匹配，不能登记外部回执".into());
+    }
+    if document.revision != context.document_revision {
+        return Err("任务文档已变化，请重新核对后再登记回执".into());
+    }
+    let binding = document.artifact_binding(&input.artifact_ids)?;
+    if binding != context.binding {
+        return Err("产物版本已变化，请重新核对授权和回执".into());
+    }
+    let receipt = ExternalReceipt {
+        receipt_id: input.receipt_id.clone(),
+        operation_kind: input.operation_kind.clone(),
+        external_system: input.external_system.clone(),
+        external_object: input.external_object.clone(),
+        action: input.action.clone(),
+        authorization_id: input.authorization_id.clone(),
+        idempotency_key: input.idempotency_key.clone(),
+        status: input.status.clone(),
+        detail: input.detail.clone(),
+        artifact_binding_sha256: binding,
+        recorded_at_ms: now,
+        awaiting_result: false,
+        verified_execution: false,
+    };
+    let (_, changed) = store
+        .record_external_receipt_checked_without_notification(context.document_revision, receipt)
+        .map_err(|error| format!("登记外部回执失败：{error}"))?;
+    Ok(changed)
+}
+
+fn verify_undispatched_reservation_document(
+    store: &DocumentStore,
+    active: &ActiveTask,
+    task_id: &str,
+    generation: u64,
+) -> Result<(), String> {
+    if !store.exists() {
+        return Ok(());
+    }
+    let document = store
+        .snapshot()
+        .map_err(|error| format!("任务文档无法核实，占用继续保留：{error}"))?;
+    if document.plan.task_id != task_id
+        || document.plan.generation != generation
+        || document.plan.project_id != active.project_id
+    {
+        return Err("任务计划与当前账本不匹配，占用继续保留，需核实".into());
+    }
+    if !document.events.is_empty() {
+        return Err("任务已有派发或执行记录；占用继续保留，需核实".into());
+    }
+    ensure_no_unresolved_receipt(&document, "任务继续保持占用；请先核对并登记结果")
+}
+
+fn ensure_no_unresolved_receipt(
+    document: &crate::task_document::Document,
+    suffix: &str,
+) -> Result<(), String> {
+    if let Some(receipt) = document
+        .external_receipts
+        .iter()
+        .find(|receipt| receipt.awaiting_result || receipt.status == "UNKNOWN")
+    {
+        return Err(format!(
+            "外部回执 {} 尚未核实（{}），{suffix}",
+            receipt.receipt_id,
+            if receipt.awaiting_result {
+                "等待结果"
+            } else {
+                "UNKNOWN"
+            }
+        ));
+    }
+    Ok(())
 }
 
 fn recovery_observation_name(observation: crate::task_relay::RecoveryObservation) -> &'static str {
@@ -835,21 +1202,7 @@ fn verify_release_document(
     if document.revision != expected_document_revision {
         return Err("任务文档版本已变化，请重新核对后再确认".into());
     }
-    if let Some(receipt) = document
-        .external_receipts
-        .iter()
-        .find(|receipt| receipt.awaiting_result || receipt.status == "UNKNOWN")
-    {
-        return Err(format!(
-            "外部回执 {} 尚未核实（{}），任务继续保持占用；请先核对并登记结果",
-            receipt.receipt_id,
-            if receipt.awaiting_result {
-                "等待结果"
-            } else {
-                "UNKNOWN"
-            }
-        ));
-    }
+    ensure_no_unresolved_receipt(&document, "任务继续保持占用；请先核对并登记结果")?;
     let assessment = crate::task_relay::assess_recovery(&document);
     let all_exited = !assessment.is_empty()
         && assessment

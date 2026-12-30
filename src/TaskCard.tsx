@@ -153,7 +153,12 @@ export function TaskCardView({
     editable,
     reserved,
     canCancelReservation,
+    cancelReservationBlocker,
     canRecover,
+    reservationRecoveryBlocker,
+    recoveryResumePath,
+    canResumeAfterRecovery,
+    recoveryResumeBlocker,
     recovery,
     canManuallyCompleteRecovery,
     sessionLink,
@@ -286,11 +291,16 @@ export function TaskCardView({
                 </button>
               </div>
             </>
-          ) : (
+          ) : recoveryResumePath ? (
             <>
               <p>
                 这是一次受管执行的待核实状态。系统会读取已记录的进程身份；只在全部旧尝试确认退出后，才允许接回任务。
               </p>
+              {recoveryResumeBlocker ?? reservationRecoveryBlocker ? (
+                <p className="recovery-empty">
+                  {recoveryResumeBlocker ?? reservationRecoveryBlocker}
+                </p>
+              ) : null}
               {recovery?.attempts.length ? (
                 <ul className="recovery-attempts">
                   {recovery.attempts.map((attempt) => (
@@ -319,10 +329,19 @@ export function TaskCardView({
                 {recovery?.allExited ? (
                   <button
                     className="primary-button"
-                    disabled={busy}
+                    disabled={busy || !canResumeAfterRecovery}
                     onClick={onResumeAfterRecovery}
                   >
                     核实并接回任务
+                  </button>
+                ) : null}
+                {reserved ? (
+                  <button
+                    className="ghost-button"
+                    disabled
+                    onClick={() => beginConfirmation("release")}
+                  >
+                    结束本次安排
                   </button>
                 ) : null}
                 {canManuallyCompleteRecovery ? (
@@ -334,6 +353,53 @@ export function TaskCardView({
                     人工核实并结束任务
                   </button>
                 ) : null}
+              </div>
+            </>
+          ) : (
+            <>
+              <p>
+                {reservationRecoveryBlocker ??
+                  "任务暂不能按未派发预留恢复或释放，占用继续保留。"}
+              </p>
+              {recovery?.attempts.length ? (
+                <ul className="recovery-attempts">
+                  {recovery.attempts.map((attempt) => (
+                    <li key={attempt.attemptId}>
+                      <span>{attempt.stepId}</span>
+                      <strong>
+                        {recoveryObservationLabels[attempt.observation]}
+                      </strong>
+                      <small>{attempt.attemptId}</small>
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="recovery-empty">
+                  尚未读取到可核实的执行尝试，继续保持占用。
+                </p>
+              )}
+              <div className="action-row">
+                <button
+                  className="ghost-button"
+                  disabled={busy}
+                  onClick={onRefresh}
+                >
+                  重新核对
+                </button>
+                <button
+                  className="primary-button"
+                  disabled
+                  onClick={() => onRecover(false)}
+                >
+                  核实并接回任务
+                </button>
+                <button
+                  className="ghost-button"
+                  disabled
+                  onClick={() => beginConfirmation("release")}
+                >
+                  结束本次安排
+                </button>
               </div>
             </>
           )}
@@ -1115,16 +1181,20 @@ export function TaskCardView({
           这项任务尚无计划文档。接回当前未执行的任务后，可以补全计划。
         </p>
       )}
-      {editable && canCancelReservation && (
+      {editable && reserved && (
         <div className="task-end">
           <button
             className="ghost-button"
-            disabled={busy}
+            disabled={busy || !canCancelReservation}
             onClick={() => beginConfirmation("cancel")}
           >
             取消这项任务
           </button>
-          <span>仅适用于尚未执行的任务</span>
+          <span>
+            {canCancelReservation
+              ? "仅适用于尚未执行的任务"
+              : (cancelReservationBlocker ?? "当前任务暂不能取消预留")}
+          </span>
         </div>
       )}
       {canStop && active.phase !== "pausing" && (

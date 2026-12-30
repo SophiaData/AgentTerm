@@ -1,10 +1,14 @@
-use super::{PlanInput, TaskHistoryArtifactState, TaskHistoryEvidenceState, TaskLedgerState};
+use super::{
+    ExternalOperationContext, ExternalOperationInput, ExternalReceiptInput, PlanInput,
+    TaskHistoryArtifactState, TaskHistoryEvidenceState, TaskLedgerState,
+};
 use crate::projects::ProjectStore;
 use crate::sessions::SessionInfo;
 use crate::task_dispatch::{ActiveDispatch, validate_controlled_dispatch};
 use crate::task_document::{
-    AttemptEvent, AttemptState, Document, DocumentStore, EVIDENCE_CHECKER_VERSION, ProcessIdentity,
-    SessionLink, Step, StopEvidence, TEAM_EVIDENCE_CHECKER_VERSION, TaskPlan, TeamRecord,
+    AttemptEvent, AttemptState, AuthorizationRecord, Document, DocumentStore, ExternalReceipt,
+    EVIDENCE_CHECKER_VERSION, ProcessIdentity, SessionLink, Step, StopEvidence,
+    TEAM_EVIDENCE_CHECKER_VERSION, TaskPlan, TeamRecord,
 };
 use crate::task_ledger::{ActiveTask, Phase, Snapshot};
 use crate::task_relay::Cli;
@@ -1969,4 +1973,756 @@ fn manual_end_rejects_unresolved_external_receipt_without_mutation() {
         assert_eq!(state.ledger().unwrap().snapshot().unwrap(), before_ledger);
         assert_eq!(store.snapshot().unwrap(), document);
     }
+}
+
+fn external_operation_input(
+    artifact_id: String,
+    idempotency_key: &str,
+    external_object: &str,
+) -> ExternalOperationInput {
+    ExternalOperationInput {
+        operation_kind: "teambition_create".into(),
+        external_system: "teambition".into(),
+        external_object: external_object.into(),
+        action: "teambition_create".into(),
+        authorization_id: "auth-ext".into(),
+        idempotency_key: idempotency_key.into(),
+        artifact_ids: vec![artifact_id],
+        content: Some("外部需求".into()),
+        note: None,
+        status_name: None,
+    }
+}
+
+fn external_receipt_input(
+    artifact_id: String,
+    idempotency_key: &str,
+    status: &str,
+) -> ExternalReceiptInput {
+    ExternalReceiptInput {
+        receipt_id: format!("manual-{idempotency_key}"),
+        operation_kind: "teambition_create".into(),
+        external_system: "teambition".into(),
+        external_object: "project-1".into(),
+        action: "teambition_create".into(),
+        authorization_id: "auth-ext".into(),
+        idempotency_key: idempotency_key.into(),
+        status: status.into(),
+        detail: "人工登记外部回执".into(),
+        artifact_ids: vec![artifact_id],
+    }
+}
+
+fn operation_context<'a>(
+    task_id: &'a str,
+    ledger_revision: u64,
+    document_revision: u64,
+    binding: &'a str,
+) -> ExternalOperationContext<'a> {
+    ExternalOperationContext {
+        task_id,
+        generation: 1,
+        expected_revision: ledger_revision,
+        document_revision,
+        binding,
+    }
+}
+
+fn external_operation_setup(
+    state: &TaskLedgerState,
+    projects: &ProjectStore,
+    project: String,
+    expires_at_ms: Option<u64>,
+) -> (String, DocumentStore, ExternalOperationInput, u64, String, u64) {
+    let created = state.create_task(projects, input(project)).unwrap();
+    let ledger_revision = created.ledger.revision;
+    let task_id = created.ledger.active.unwrap().task_id;
+    let store = state.document_store(&task_id, 1).unwrap();
+    let name = format!("{task_id}-external.md");
+    let document = store
+        .write_text_artifact(&name, "外部操作草案", "# 外部操作草案\n")
+        .unwrap();
+    let artifact_id = document.artifacts[0].id.clone();
+    let binding = document
+        .artifact_binding(std::slice::from_ref(&artifact_id))
+        .unwrap();
+    let authorized = store
+        .record_authorization(AuthorizationRecord {
+            authorization_id: "auth-ext".into(),
+            idempotency_key: "auth-ext-key".into(),
+            user: "owner".into(),
+            object: "project-1".into(),
+            action: "teambition_create".into(),
+            scope: "one task".into(),
+            artifact_binding_sha256: binding.clone(),
+            granted_at_ms: 1,
+            expires_at_ms,
+        })
+        .unwrap();
+    let document_revision = authorized.revision;
+    let operation = external_operation_input(artifact_id, "request-ext", "project-1");
+    (
+        task_id,
+        store,
+        operation,
+        document_revision,
+        binding,
+        ledger_revision,
+    )
+}
+
+#[test]
+fn external_operation_cannot_run_after_reservation_was_cancelled() {
+    let (_workdir, state, projects, project) = configured();
+    let (task_id, store, input, document_revision, binding, ledger_revision) =
+        external_operation_setup(&state, &projects, project, None);
+    let (changes, _wake) = state.take_workbench_change_receiver().unwrap();
+    let _ = changes.try_recv();
+    state.cancel_reservation(&task_id, 1, ledger_revision).unwrap();
+    assert!(changes.try_recv().is_ok());
+    let before = store.snapshot().unwrap();
+    let executed = std::cell::Cell::new(false);
+    let error = state
+        .run_external_operation(
+            operation_context(&task_id, ledger_revision, document_revision, &binding),
+            input,
+            || {
+                executed.set(true);
+                crate::teambition::ExternalExecution {
+                    status: "SUCCEEDED",
+                    detail: "不应执行".into(),
+                }
+            },
+        )
+        .unwrap_err();
+    assert!(error.contains("代次或版本"), "{error}");
+    assert!(!executed.get());
+    assert!(changes.try_recv().is_err());
+    assert_eq!(store.snapshot().unwrap(), before);
+}
+
+#[test]
+fn external_operation_intent_blocks_cancel_and_recovery_until_receipt_resolves() {
+    let (_workdir, mut old, projects, project) = configured();
+    old.owner_id = exited_owner();
+    let (task_id, store, input, document_revision, binding, ledger_revision) =
+        external_operation_setup(&old, &projects, project, None);
+    let new = TaskLedgerState::default();
+    new.configure(old.path.lock().unwrap().clone().unwrap())
+        .unwrap();
+    let (changes, _wake) = old.take_workbench_change_receiver().unwrap();
+    let _ = changes.try_recv();
+    let executed = std::cell::Cell::new(false);
+    let view = old
+        .run_external_operation(
+            operation_context(&task_id, ledger_revision, document_revision, &binding),
+            input,
+            || {
+                executed.set(true);
+                assert!(changes.try_recv().is_ok());
+                assert!(old.workbench().is_ok());
+                let pending_document = store.snapshot().unwrap();
+                assert!(
+                    pending_document
+                        .external_receipts
+                        .last()
+                        .unwrap()
+                        .awaiting_result
+                );
+                assert!(
+                    old.cancel_reservation(&task_id, 1, ledger_revision)
+                        .is_err()
+                );
+                assert!(
+                    new.recover(&projects, &task_id, 1, ledger_revision, true)
+                        .unwrap_err()
+                        .contains("外部回执")
+                );
+                assert!(
+                    new.recover(&projects, &task_id, 1, ledger_revision, false)
+                        .unwrap_err()
+                        .contains("外部回执")
+                );
+                assert_eq!(store.snapshot().unwrap(), pending_document);
+                assert_eq!(
+                    new.ledger().unwrap().snapshot().unwrap().revision,
+                    ledger_revision
+                );
+                crate::teambition::ExternalExecution {
+                    status: "SUCCEEDED",
+                    detail: "合成回执".into(),
+                }
+            },
+        )
+        .unwrap();
+    assert!(executed.get());
+    assert!(changes.try_recv().is_ok());
+    assert!(changes.try_recv().is_err());
+    assert_eq!(view.ledger.active.as_ref().unwrap().task_id, task_id);
+    let completed = store.snapshot().unwrap();
+    assert!(completed.external_receipts.last().unwrap().verified_execution);
+    let released = new
+        .recover(&projects, &task_id, 1, ledger_revision, true)
+        .unwrap();
+    assert!(released.ledger.active.is_none());
+}
+
+#[test]
+fn restart_recovery_blocks_pending_and_unknown_receipts() {
+    let (_workdir, mut old, projects, project) = configured();
+    old.owner_id = exited_owner();
+    let created = old.create_task(&projects, input(project)).unwrap();
+    let ledger_revision = created.ledger.revision;
+    let task_id = created.ledger.active.unwrap().task_id;
+    let store = old.document_store(&task_id, 1).unwrap();
+    let name = format!("{task_id}-pending.md");
+    let document = store
+        .write_text_artifact(&name, "外部操作草案", "# draft\n")
+        .unwrap();
+    let artifact_id = document.artifacts[0].id.clone();
+    let binding = document.artifact_binding(&[artifact_id]).unwrap();
+    let authorized = store
+        .record_authorization(AuthorizationRecord {
+            authorization_id: "auth-ext".into(),
+            idempotency_key: "auth-ext-key".into(),
+            user: "owner".into(),
+            object: "project-1".into(),
+            action: "teambition_create".into(),
+            scope: "one task".into(),
+            artifact_binding_sha256: binding.clone(),
+            granted_at_ms: 1,
+            expires_at_ms: None,
+        })
+        .unwrap();
+    let pending = ExternalReceipt {
+        receipt_id: "receipt-pending".into(),
+        operation_kind: "teambition_create".into(),
+        external_system: "teambition".into(),
+        external_object: "project-1".into(),
+        action: "teambition_create".into(),
+        authorization_id: "auth-ext".into(),
+        idempotency_key: "pending-request".into(),
+        status: "UNKNOWN".into(),
+        detail: "执行意图已登记".into(),
+        artifact_binding_sha256: binding,
+        recorded_at_ms: 20,
+        awaiting_result: true,
+        verified_execution: false,
+    };
+    store
+        .reserve_external_receipt(authorized.revision, pending.clone())
+        .unwrap();
+    let pending_document = store.snapshot().unwrap();
+    let new = TaskLedgerState::default();
+    new.configure(old.path.lock().unwrap().clone().unwrap())
+        .unwrap();
+    assert!(
+        new.recover(&projects, &task_id, 1, ledger_revision, true)
+            .unwrap_err()
+            .contains("等待结果")
+    );
+    assert!(
+        new.recover(&projects, &task_id, 1, ledger_revision, false)
+            .unwrap_err()
+            .contains("等待结果")
+    );
+    assert_eq!(
+        new.ledger().unwrap().snapshot().unwrap().revision,
+        ledger_revision
+    );
+    assert_eq!(store.snapshot().unwrap(), pending_document);
+    store
+        .complete_external_receipt(&pending, "UNKNOWN", "等待外部核实".into())
+        .unwrap();
+    let unknown_document = store.snapshot().unwrap();
+    assert!(
+        new.recover(&projects, &task_id, 1, ledger_revision, true)
+            .unwrap_err()
+            .contains("UNKNOWN")
+    );
+    assert!(
+        new.recover(&projects, &task_id, 1, ledger_revision, false)
+            .unwrap_err()
+            .contains("UNKNOWN")
+    );
+    assert_eq!(store.snapshot().unwrap(), unknown_document);
+}
+
+#[test]
+fn recovered_reserved_second_restart_keeps_resume_and_manual_end_available() {
+    for manual in [false, true] {
+        let (_workdir, mut first, projects, project) = configured();
+        let exited = exited_owner();
+        let pid = exited.split_once('-').unwrap().0;
+        first.owner_id = format!("{pid}-1");
+        let created = first.create_task(&projects, input(project)).unwrap();
+        let task_id = created.ledger.active.unwrap().task_id;
+        let store = first.document_store(&task_id, 1).unwrap();
+
+        let second = TaskLedgerState::default();
+        second
+            .configure(first.path.lock().unwrap().clone().unwrap())
+            .unwrap();
+        second.owner_id = format!("{pid}-2");
+        let recovered = second
+            .recover(&projects, &task_id, 1, created.ledger.revision, false)
+            .unwrap();
+        assert_eq!(
+            recovered.ledger.active.as_ref().unwrap().phase,
+            "recoveredReserved"
+        );
+        store
+            .record(team_start_event(
+                1,
+                2,
+                "2",
+                "planner",
+                TeamRecord::default(),
+                Some(exited_process_identity()),
+            ))
+            .unwrap();
+        let document = store.snapshot().unwrap();
+
+        let restarted = TaskLedgerState::default();
+        restarted
+            .configure(first.path.lock().unwrap().clone().unwrap())
+            .unwrap();
+        let current = restarted.workbench().unwrap();
+        assert_eq!(
+            current.ledger.active.as_ref().unwrap().phase,
+            "recoveredReserved"
+        );
+        assert!(current.ledger.active.as_ref().unwrap().recovery_required);
+        assert!(current.recovery.unwrap().all_exited);
+
+        let revision = recovered.ledger.revision;
+        if manual {
+            let ended = restarted
+                .manual_end(&task_id, 1, revision, document.revision)
+                .unwrap();
+            assert!(ended.ledger.active.is_none());
+        } else {
+            let resumed = restarted
+                .resume_after_recovery(&task_id, 1, revision)
+                .unwrap();
+            assert_eq!(
+                resumed.ledger.active.as_ref().unwrap().phase,
+                "recoveredReserved"
+            );
+            assert_eq!(resumed.ledger.revision, revision + 1);
+            assert!(!resumed.ledger.active.unwrap().recovery_required);
+            assert_eq!(store.snapshot().unwrap(), document);
+        }
+    }
+}
+
+#[test]
+fn recovered_reserved_second_restart_blocks_unresolved_receipts_for_resume_and_end() {
+    for awaiting_result in [true, false] {
+        let (_workdir, mut first, projects, project) = configured();
+        let exited = exited_owner();
+        let pid = exited.split_once('-').unwrap().0;
+        first.owner_id = format!("{pid}-1");
+        let (task_id, store, _input, _document_revision, binding, ledger_revision) =
+            external_operation_setup(&first, &projects, project, None);
+
+        let second = TaskLedgerState::default();
+        second
+            .configure(first.path.lock().unwrap().clone().unwrap())
+            .unwrap();
+        second.owner_id = format!("{pid}-2");
+        let recovered = second
+            .recover(&projects, &task_id, 1, ledger_revision, false)
+            .unwrap();
+        assert_eq!(
+            recovered.ledger.active.as_ref().unwrap().phase,
+            "recoveredReserved"
+        );
+        store
+            .record(team_start_event(
+                1,
+                2,
+                "2",
+                "planner",
+                TeamRecord::default(),
+                Some(exited_process_identity()),
+            ))
+            .unwrap();
+        let pending = ExternalReceipt {
+            receipt_id: format!("receipt-second-{awaiting_result}"),
+            operation_kind: "teambition_create".into(),
+            external_system: "teambition".into(),
+            external_object: "project-1".into(),
+            action: "teambition_create".into(),
+            authorization_id: "auth-ext".into(),
+            idempotency_key: format!("second-restart-{awaiting_result}"),
+            status: "UNKNOWN".into(),
+            detail: "执行意图已登记".into(),
+            artifact_binding_sha256: binding,
+            recorded_at_ms: 2,
+            awaiting_result: true,
+            verified_execution: false,
+        };
+        store
+            .reserve_external_receipt(store.snapshot().unwrap().revision, pending.clone())
+            .unwrap();
+        if !awaiting_result {
+            store
+                .complete_external_receipt(&pending, "UNKNOWN", "等待外部核实".into())
+                .unwrap();
+        }
+        let document = store.snapshot().unwrap();
+
+        let restarted = TaskLedgerState::default();
+        restarted
+            .configure(first.path.lock().unwrap().clone().unwrap())
+            .unwrap();
+        let ledger = restarted.ledger().unwrap().snapshot().unwrap();
+        let expected = if awaiting_result {
+            "等待结果"
+        } else {
+            "UNKNOWN"
+        };
+        assert!(
+            restarted
+                .resume_after_recovery(&task_id, 1, recovered.ledger.revision)
+                .unwrap_err()
+                .contains(expected)
+        );
+        assert!(
+            restarted
+                .manual_end(&task_id, 1, recovered.ledger.revision, document.revision)
+                .unwrap_err()
+                .contains(expected)
+        );
+        assert_eq!(restarted.ledger().unwrap().snapshot().unwrap(), ledger);
+        assert_eq!(store.snapshot().unwrap(), document);
+    }
+}
+
+#[test]
+fn external_operation_duplicate_and_expired_requests_do_not_execute() {
+    let (_workdir, state, projects, project) = configured();
+    let (task_id, store, input, document_revision, binding, ledger_revision) =
+        external_operation_setup(&state, &projects, project, None);
+    let (changes, _wake) = state.take_workbench_change_receiver().unwrap();
+    let _ = changes.try_recv();
+    let executed = std::cell::Cell::new(0_u32);
+    state
+        .run_external_operation(
+            operation_context(&task_id, ledger_revision, document_revision, &binding),
+            input,
+            || {
+                executed.set(executed.get() + 1);
+                crate::teambition::ExternalExecution {
+                    status: "SUCCEEDED",
+                    detail: "合成回执".into(),
+                }
+            },
+        )
+        .unwrap();
+    assert_eq!(executed.get(), 1);
+    assert!(changes.try_recv().is_ok());
+    assert!(changes.try_recv().is_err());
+    let after = store.snapshot().unwrap();
+    let artifact_id = after.artifacts[0].id.clone();
+    let duplicate = external_operation_input(artifact_id.clone(), "request-ext", "project-1");
+    state
+        .run_external_operation(
+            operation_context(&task_id, ledger_revision, document_revision, &binding),
+            duplicate,
+            || {
+                executed.set(executed.get() + 1);
+                crate::teambition::ExternalExecution {
+                    status: "SUCCEEDED",
+                    detail: "重复".into(),
+                }
+            },
+        )
+        .unwrap();
+    assert_eq!(executed.get(), 1);
+    assert_eq!(store.snapshot().unwrap().revision, after.revision);
+    assert!(changes.try_recv().is_err());
+    let conflict = external_operation_input(artifact_id, "request-ext", "project-2");
+    let error = state
+        .run_external_operation(
+            operation_context(&task_id, ledger_revision, document_revision, &binding),
+            conflict,
+            || -> crate::teambition::ExternalExecution {
+                panic!("冲突请求不得执行")
+            },
+        )
+        .unwrap_err();
+    assert!(error.contains("幂等键"), "{error}");
+    assert_eq!(executed.get(), 1);
+
+    let (_workdir_expired, expired_state, projects, project) = configured();
+    let (task_id, store, input, document_revision, binding, ledger_revision) =
+        external_operation_setup(&expired_state, &projects, project, Some(2));
+    let before = store.snapshot().unwrap();
+    let executed = std::cell::Cell::new(false);
+    let error = expired_state
+        .run_external_operation(
+            operation_context(&task_id, ledger_revision, document_revision, &binding),
+            input,
+            || {
+                executed.set(true);
+                crate::teambition::ExternalExecution {
+                    status: "SUCCEEDED",
+                    detail: "过期".into(),
+                }
+            },
+        )
+        .unwrap_err();
+    assert!(error.contains("有效期"), "{error}");
+    assert!(!executed.get());
+    assert_eq!(store.snapshot().unwrap(), before);
+}
+
+#[test]
+fn external_operation_lock_contention_fails_without_side_effect() {
+    let (_workdir, state, projects, project) = configured();
+    let (task_id, store, input, document_revision, binding, ledger_revision) =
+        external_operation_setup(&state, &projects, project, None);
+    let ledger_path = state.path.lock().unwrap().clone().unwrap();
+    let owner_id = state.owner_id.clone();
+    let holder_task = task_id.clone();
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let holder = std::thread::spawn(move || {
+        let ledger = crate::task_ledger::Ledger::at(&ledger_path).unwrap();
+        ledger
+            .with_owned_active_task(
+                &owner_id,
+                &holder_task,
+                1,
+                ledger_revision,
+                |_| {
+                    entered_tx.send(()).unwrap();
+                    release_rx.recv().unwrap();
+                    Ok(())
+                },
+            )
+            .unwrap();
+    });
+    entered_rx.recv().unwrap();
+    let before = store.snapshot().unwrap();
+    let executed = std::cell::Cell::new(false);
+    let error = state
+        .run_external_operation(
+            operation_context(&task_id, ledger_revision, document_revision, &binding),
+            input,
+            || {
+                executed.set(true);
+                crate::teambition::ExternalExecution {
+                    status: "SUCCEEDED",
+                    detail: "不应执行".into(),
+                }
+            },
+        )
+        .unwrap_err();
+    assert!(error.contains("占用"), "{error}");
+    assert!(!executed.get());
+    assert_eq!(store.snapshot().unwrap(), before);
+    release_tx.send(()).unwrap();
+    holder.join().unwrap();
+}
+
+#[test]
+fn cancel_and_external_operation_reject_running_or_dispatched_tasks_without_mutation() {
+    let (_workdir, state, projects, project) = configured();
+    let (task_id, store, input, document_revision, binding, ledger_revision) =
+        external_operation_setup(&state, &projects, project, None);
+    *state.runtime.lock_active() = Some(ActiveDispatch {
+        token: 1,
+        task_id: task_id.clone(),
+        generation: 1,
+        control: crate::task_process::ProcessControl::new(),
+    });
+    let before = store.snapshot().unwrap();
+    assert!(
+        state
+            .cancel_reservation(&task_id, 1, ledger_revision)
+            .unwrap_err()
+            .contains("受控执行正在运行")
+    );
+    let executed = std::cell::Cell::new(false);
+    assert!(
+        state
+            .run_external_operation(
+                operation_context(&task_id, ledger_revision, document_revision, &binding),
+                input,
+                || {
+                    executed.set(true);
+                    crate::teambition::ExternalExecution {
+                        status: "SUCCEEDED",
+                        detail: "不应执行".into(),
+                    }
+                },
+            )
+            .unwrap_err()
+            .contains("受控执行正在运行")
+    );
+    assert!(!executed.get());
+    assert!(
+        state
+            .recover(&projects, &task_id, 1, ledger_revision, true)
+            .unwrap_err()
+            .contains("受控执行正在运行")
+    );
+    assert_eq!(store.snapshot().unwrap(), before);
+    *state.runtime.lock_active() = None;
+
+    store
+        .record(AttemptEvent {
+            id: "1:2:0:start".into(),
+            sequence: 4,
+            attempt_id: "1:2:0".into(),
+            step_id: "worker".into(),
+            state: AttemptState::Running,
+            summary: "执行意图".into(),
+            process_identity: None,
+            stop: None,
+            team: None,
+        })
+        .unwrap();
+    let after_event = store.snapshot().unwrap();
+    let error = state
+        .cancel_reservation(&task_id, 1, ledger_revision)
+        .unwrap_err();
+    assert!(error.contains("执行记录"), "{error}");
+    assert_eq!(
+        state
+            .ledger()
+            .unwrap()
+            .snapshot()
+            .unwrap()
+            .active
+            .unwrap()
+            .task_id,
+        task_id
+    );
+    assert_eq!(store.snapshot().unwrap(), after_event);
+}
+
+#[test]
+fn release_and_resume_after_recovery_reject_active_dispatch_without_mutation() {
+    let (_workdir, state, projects, project) = configured();
+    let created = state.create_task(&projects, input(project)).unwrap();
+    let task_id = created.ledger.active.unwrap().task_id;
+    let store = state.document_store(&task_id, 1).unwrap();
+    store
+        .record(AttemptEvent {
+            id: "1:2:0:start".into(),
+            sequence: 4,
+            attempt_id: "1:2:0".into(),
+            step_id: "worker".into(),
+            state: AttemptState::Running,
+            summary: "执行意图".into(),
+            process_identity: Some(exited_process_identity()),
+            stop: None,
+            team: None,
+        })
+        .unwrap();
+    let recovery = state
+        .ledger()
+        .unwrap()
+        .set_phase(&state.owner_id, &task_id, 1, 1, Phase::RecoveryRequired)
+        .unwrap();
+    let document = store.snapshot().unwrap();
+    *state.runtime.lock_active() = Some(ActiveDispatch {
+        token: 1,
+        task_id: task_id.clone(),
+        generation: 1,
+        control: crate::task_process::ProcessControl::new(),
+    });
+    for error in [
+        state
+            .manual_end(&task_id, 1, recovery.revision, document.revision)
+            .unwrap_err(),
+        state
+            .release_completed(&task_id, 1, recovery.revision, document.revision)
+            .unwrap_err(),
+        state
+            .resume_after_recovery(&task_id, 1, recovery.revision)
+            .unwrap_err(),
+    ] {
+        assert!(error.contains("受控执行仍在运行"), "{error}");
+    }
+    assert_eq!(
+        state.ledger().unwrap().snapshot().unwrap(),
+        recovery
+    );
+    assert_eq!(store.snapshot().unwrap(), document);
+    *state.runtime.lock_active() = None;
+}
+
+#[test]
+fn manual_external_receipt_runs_under_lock_and_rejects_stale_or_cancelled_tasks() {
+    let (_workdir, state, projects, project) = configured();
+    let (task_id, store, _input, document_revision, binding, ledger_revision) =
+        external_operation_setup(&state, &projects, project, None);
+    let artifact_id = store.snapshot().unwrap().artifacts[0].id.clone();
+    let (changes, _wake) = state.take_workbench_change_receiver().unwrap();
+    let _ = changes.try_recv();
+    let stale_error = state
+        .record_external_receipt(
+            operation_context(
+                &task_id,
+                ledger_revision,
+                document_revision - 1,
+                &binding,
+            ),
+            external_receipt_input(artifact_id.clone(), "manual-key-1", "SUCCEEDED"),
+        )
+        .unwrap_err();
+    assert!(stale_error.contains("任务文档已变化"), "{stale_error}");
+    assert_eq!(store.snapshot().unwrap().revision, document_revision);
+    assert!(changes.try_recv().is_err());
+
+    let recorded = state
+        .record_external_receipt(
+            operation_context(&task_id, ledger_revision, document_revision, &binding),
+            external_receipt_input(artifact_id.clone(), "manual-key-1", "UNKNOWN"),
+        )
+        .unwrap();
+    assert!(recorded.ledger.active.is_some());
+    assert!(changes.try_recv().is_ok());
+    let after_manual = store.snapshot().unwrap();
+    assert_eq!(after_manual.revision, document_revision + 1);
+    let receipt = after_manual.external_receipts.last().unwrap();
+    assert_eq!(receipt.status, "UNKNOWN");
+    assert!(!receipt.awaiting_result);
+    let duplicate = state
+        .record_external_receipt(
+            operation_context(&task_id, ledger_revision, after_manual.revision, &binding),
+            external_receipt_input(artifact_id.clone(), "manual-key-1", "UNKNOWN"),
+        )
+        .unwrap();
+    assert!(duplicate.ledger.active.is_some());
+    assert_eq!(store.snapshot().unwrap(), after_manual);
+    assert!(changes.try_recv().is_err());
+    assert!(
+        state
+            .cancel_reservation(&task_id, 1, ledger_revision)
+            .unwrap_err()
+            .contains("UNKNOWN")
+    );
+
+    let (_workdir_cancelled, cancelled_state, projects, project) = configured();
+    let (task_id, store, _input, document_revision, binding, ledger_revision) =
+        external_operation_setup(&cancelled_state, &projects, project, None);
+    let artifact_id = store.snapshot().unwrap().artifacts[0].id.clone();
+    cancelled_state
+        .cancel_reservation(&task_id, 1, ledger_revision)
+        .unwrap();
+    let before = store.snapshot().unwrap();
+    let error = cancelled_state
+        .record_external_receipt(
+            operation_context(&task_id, ledger_revision, document_revision, &binding),
+            external_receipt_input(artifact_id, "manual-key-cancel", "UNKNOWN"),
+        )
+        .unwrap_err();
+    assert!(error.contains("代次或版本"), "{error}");
+    assert_eq!(store.snapshot().unwrap(), before);
 }

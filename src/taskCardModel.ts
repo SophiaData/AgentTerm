@@ -28,20 +28,58 @@ export function taskCardModel(
   const allEvents = document?.events ?? [];
   const editable = !active.recoveryRequired;
   const reserved = isReservation(active.phase);
-  const canCancelReservation =
-    reserved && (!document || document.events.length === 0);
-  const canRecover =
-    active.recoveryRequired &&
-    reserved &&
-    (!document || document.events.length === 0);
   const recovery = view.recovery;
   const pendingExternalReceipt = (document?.externalReceipts ?? []).some(
     (receipt) =>
       receipt.awaitingResult === true || receipt.status === "UNKNOWN",
   );
+  const dispatchActive = view.dispatchActive === true;
+  const hasExecutionEvents = allEvents.length > 0;
+  const cancelReservationBlocker =
+    reserved && !active.recoveryRequired
+      ? dispatchActive
+        ? "受控执行正在运行，不能取消预留。"
+        : hasExecutionEvents
+          ? "任务已有派发或执行记录，占用继续保留，不能取消预留。"
+          : pendingExternalReceipt
+            ? "存在未决外部回执，需先核实外部结果，不能取消预留。"
+            : null
+      : null;
+  const canCancelReservation =
+    reserved && !active.recoveryRequired && cancelReservationBlocker === null;
+  const reservationRecoveryBlocker =
+    active.recoveryRequired && reserved
+      ? dispatchActive
+        ? "受控执行正在运行，不能恢复或释放预留。"
+        : hasExecutionEvents
+          ? "任务已有派发或执行记录，占用继续保留，不能按未派发恢复或释放。"
+          : pendingExternalReceipt
+            ? "存在未决外部回执，需先核实外部结果，不能接回或释放预留。"
+            : null
+      : null;
+  const canRecover =
+    active.recoveryRequired && reserved && reservationRecoveryBlocker === null;
+  const recoveryResumePath =
+    active.recoveryRequired &&
+    (active.phase === "recoveredReserved" || !reserved);
   const recoveryAllExited =
     !!recovery?.attempts.length &&
     recovery.attempts.every((attempt) => attempt.observation === "exited");
+  const recoveryResumeBlocker =
+    recoveryResumePath
+      ? pendingExternalReceipt
+        ? reserved
+          ? "存在未决外部回执，需先核实外部结果，不能接回或释放预留。"
+          : "存在未决外部回执，需先核实外部结果，暂时不能接回任务。"
+        : dispatchActive
+          ? "受控执行仍在运行或收尾，暂时不能接回任务。"
+          : null
+      : null;
+  const canResumeAfterRecovery =
+    recoveryResumePath &&
+    recoveryAllExited &&
+    !pendingExternalReceipt &&
+    !dispatchActive;
   const allProcessesExited = recovery
     ? recoveryAllExited
     : view.allProcessesExited === true;
@@ -154,7 +192,12 @@ export function taskCardModel(
     editable,
     reserved,
     canCancelReservation,
+    cancelReservationBlocker,
     canRecover,
+    reservationRecoveryBlocker,
+    recoveryResumePath,
+    canResumeAfterRecovery,
+    recoveryResumeBlocker,
     recovery,
     canManuallyCompleteRecovery,
     sessionLink,
