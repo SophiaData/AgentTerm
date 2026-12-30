@@ -980,11 +980,18 @@ mod tests {
             owner: "owner".into(),
             scope: "只读本地查询结果".into(),
             output_dir: directory.to_string_lossy().into_owned(),
-            steps: vec![Step {
-                id: "worker".into(),
-                title: "执行".into(),
-                assignee: "执行 Agent".into(),
-            }],
+            steps: vec![
+                Step {
+                    id: "worker".into(),
+                    title: "执行".into(),
+                    assignee: "执行 Agent".into(),
+                },
+                Step {
+                    id: "reviewer".into(),
+                    title: "审查".into(),
+                    assignee: "验收 Agent".into(),
+                },
+            ],
         }
     }
 
