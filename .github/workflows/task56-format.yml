@@ -1,0 +1,65 @@
+name: Task 56 round 2 format patch
+
+on:
+  push:
+    branches: [ci/task56-format-round2-20261230]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  format:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1
+        with:
+          version: 11.24.0
+          run_install: false
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: "22.22.2"
+          cache: pnpm
+
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: 1.90.0
+          components: rustfmt
+
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Format changed frontend and documentation
+        run: >-
+          pnpm exec prettier --write
+          CHANGELOG.md
+          README.md
+          docs/architecture.md
+          docs/handoffs/task-56.md
+          docs/task-log/2026-12.md
+          docs/tasks.md
+          docs/testing.md
+          src/board/BoardDetailDrawer.tsx
+          src/board/BoardPanel.test.tsx
+          src/board/BoardPanel.tsx
+          src/board/types.ts
+          src/taskWorkbench.test.tsx
+          src/workbenchState.ts
+
+      - name: Format Rust
+        run: cargo fmt --all
+
+      - name: Create format patch
+        run: git diff --binary HEAD > task56-format-round2.patch
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: task56-format-round2-patch
+          path: task56-format-round2.patch
+          if-no-files-found: error
+          retention-days: 1
