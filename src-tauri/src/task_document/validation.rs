@@ -80,7 +80,7 @@ fn evidence_matches_plan_and_artifact_prefix(
     // serialized to bytes before the vector itself is hashed.
     let Ok(artifacts) = artifacts
         .iter()
-        .map(|artifact| serde_json::to_vec(artifact))
+        .map(serde_json::to_vec)
         .collect::<Result<Vec<_>, _>>()
     else {
         return false;

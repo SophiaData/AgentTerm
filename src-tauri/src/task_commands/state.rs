@@ -1879,8 +1879,8 @@ fn verify_release_document(
     {
         return Err("任务计划与当前账本不匹配，占用继续保留".into());
     }
-    ensure_no_unresolved_receipt(&document, "任务继续保持占用；请先核对并登记结果")?;
-    let assessment = crate::task_relay::assess_recovery(&document);
+    ensure_no_unresolved_receipt(document, "任务继续保持占用；请先核对并登记结果")?;
+    let assessment = crate::task_relay::assess_recovery(document);
     let all_exited = !assessment.is_empty()
         && assessment
             .iter()
