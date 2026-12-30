@@ -1482,12 +1482,14 @@ mod tests {
                 .copied()
                 .collect::<Vec<_>>()
                 .join("\n"),
-            format!("{}\n{{\"type\":\"turn.started\"}}", std::str::from_utf8(&valid).unwrap()),
+            format!(
+                "{}\n{{\"type\":\"turn.started\"}}",
+                std::str::from_utf8(&valid).unwrap()
+            ),
         ];
         for bytes in invalid {
             assert_eq!(
-                parse(Cli::Codex, bytes.as_bytes(), &ticket(), "agent-1", "3:9:3")
-                    .unwrap_err(),
+                parse(Cli::Codex, bytes.as_bytes(), &ticket(), "agent-1", "3:9:3").unwrap_err(),
                 RelayError::UnverifiedReport
             );
         }

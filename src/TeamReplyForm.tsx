@@ -59,7 +59,7 @@ function TeamReplyFormView({
         />
       </label>
       <small id="team-reply-hint">
-        仅依据给定材料回答；继续运行会消耗 {cliLabel}
+        仅依据给定材料回答；继续运行会消耗 {cliLabel}{" "}
         会话费用；回报不代表审批通过或任务完成。回答后只重试当前所问步骤。最多
         {TEAM_REPLY_MAX_BYTES} 字节（UTF-8）。
       </small>

@@ -373,7 +373,7 @@ export function TaskCardView({
                 {busy ? "正在提交…" : "继续自动协作"}
               </button>
               <span>
-                从下一步骤继续，已回报的步骤不会重跑；继续运行会消耗 {teamCli}
+                从下一步骤继续，已回报的步骤不会重跑；继续运行会消耗 {teamCli}{" "}
                 会话费用，回报不代表审批通过。
               </span>
             </div>
@@ -478,7 +478,7 @@ export function TaskCardView({
                 </span>
               </div>
               <p className="tool-detail">
-                每个角色使用全新会话。仅依据给定材料，继续运行会消耗 {teamCli}
+                每个角色使用全新会话。仅依据给定材料，继续运行会消耗 {teamCli}{" "}
                 会话费用；回报不代表审批通过或任务完成。
               </p>
               <p className="tool-detail">

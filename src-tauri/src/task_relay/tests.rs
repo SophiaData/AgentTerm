@@ -1334,8 +1334,16 @@ fn codex_team_flow_uses_read_only_protocol_and_fresh_sessions() {
         None,
         |spec, _timeout, event_id| {
             assert_eq!(spec.binary, PathBuf::from("codex.exe"));
-            assert!(spec.args.windows(2).any(|pair| pair == ["--sandbox", "read-only"]));
-            assert!(spec.args.windows(2).any(|pair| pair == ["--web-search", "disabled"]));
+            assert!(
+                spec.args
+                    .windows(2)
+                    .any(|pair| pair == ["--sandbox", "read-only"])
+            );
+            assert!(
+                spec.args
+                    .windows(2)
+                    .any(|pair| pair == ["--web-search", "disabled"])
+            );
             assert!(spec.args.iter().any(|arg| arg == "--no-subagents"));
             assert!(spec.args.iter().any(|arg| arg == "--json"));
             assert_eq!(spec.args.last().map(String::as_str), Some("-"));
@@ -1369,7 +1377,12 @@ fn codex_team_flow_uses_read_only_protocol_and_fresh_sessions() {
     let hashes: std::collections::HashSet<_> = document
         .events
         .iter()
-        .filter_map(|event| event.team.as_ref().and_then(|team| team.session_hash.clone()))
+        .filter_map(|event| {
+            event
+                .team
+                .as_ref()
+                .and_then(|team| team.session_hash.clone())
+        })
         .collect();
     assert_eq!(hashes.len(), 4);
     assert!(
