@@ -1513,7 +1513,7 @@ export default function AcpSessionView({
             ) : null}
             <div
               className="acp-policy-shadow"
-              role="status"
+              role="group"
               aria-label="审批策略影子状态"
             >
               <span className="acp-policy-shadow-title">审批策略影子模式</span>

@@ -11,7 +11,7 @@
 ## 已实现行为
 
 1. 新增 `AcpPolicyStore` 本地追加日志存储，文件为 `agentterm-acp-policy-shadow.json`，默认关闭。存储固定 schema 1、乐观并发 revision、逐条 SHA-256 摘要、文件锁和有界重试，最多保留 64 条策略与 64 条审计，日志达到 1 MiB 时通过既有 `journal::replace_and_archive` 压缩归档。
-2. 存储只接受 `read`、`allow_once` 和 `singleProjectFile` 范围。项目目录与目标文件真实路径都会被核对，目标必须是项目目录内已经存在的真实文件。过期 revision、损坏或篡改日志、未知字段、符号链接或非普通文件均失败关闭，原文件不被覆盖。
+2. 存储只接受 `read`、`allow_once` 和 `singleProjectFile` 范围。项目输入解析为 canonical 路径并去除 Windows verbatim 前缀后保存，等价路径别名归一到同一稳定值。目标相对路径逐段拒绝符号链接与 Windows 重解析点/junction，普通真实文件必须存在且位于项目目录内。过期 revision、损坏或篡改日志、未知字段、符号链接或非普通文件均失败关闭，原文件不被覆盖。
 3. `session/request_permission` 被接受时生成 `AcpPermissionObservation`，只包含项目路径、CLI 会话、权限代次、请求 ID、`tool_call_id` 和结构化选项类型。标题、描述、选项文案、终端输出、工具调用展示字段和格式化 `rawInput` 均不参与范围推断。
 4. 权限代次由独立的单调计数分配，覆盖当前请求、排队请求以及清空队列后的新请求，不会因队列提升或取消而复用。现有前台权限确认仍使用同一代次语义。
 5. 策略评估要求唯一 `allow_once`、没有永久或不支持选项、具有可信 tool kind/target scope、匹配唯一策略，否则返回明确的失败关闭原因。当前 ACP 权限请求没有可信的结构化 tool kind 与目标范围，真实请求因此全部失败关闭。
@@ -27,7 +27,7 @@
 
 ## 回归范围
 
-- `src-tauri/src/acp/policy.rs`：默认关闭、revision 冲突、损坏与篡改、永久选项、缺失选项、歧义选项、缺少可信范围、多策略歧义、匹配仅影子、审计 `auto_response_sent=false`，以及指纹与日志持久化。
+- `src-tauri/src/acp/policy.rs`：默认关闭、revision 冲突、等价项目路径归一、普通真实文件通过、符号链接/junction 拒绝、损坏与篡改、永久选项、缺失选项、歧义选项、缺少可信范围、多策略歧义、匹配仅影子、审计 `auto_response_sent=false`，以及指纹与日志持久化。
 - `src-tauri/src/acp/tests.rs`：观察对象排除标题、描述、选项文案、工具展示字段与 `rawInput`，被接受请求不产生自动 outgoing 响应，队列清空后权限代次不复用。
 - `src/acp/AcpSessionView.test.tsx`：权限栏只读展示默认关闭、失败关闭说明、策略数量、revision、对应审计与 `autoResponseSent=false`，并确认不调用 `acp_respond_permission` 或 `acp_respond_permission_action`。
 

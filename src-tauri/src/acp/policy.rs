@@ -524,18 +524,18 @@ struct NormalizedPolicyInput {
 }
 
 fn normalize_policy_input(input: AcpApprovalPolicyInput) -> Result<NormalizedPolicyInput, String> {
-    let project_path = input.project_path.trim();
-    validate_bounded_text(project_path, "项目路径", MAX_PROJECT_PATH_CHARS)?;
-    let project_path = crate::sessions::strip_windows_verbatim(Path::new(project_path))
-        .display()
-        .to_string();
-    let project_dir = Path::new(&project_path);
+    let raw_project_path = input.project_path.trim();
+    validate_bounded_text(raw_project_path, "项目路径", MAX_PROJECT_PATH_CHARS)?;
+    let project_dir = Path::new(raw_project_path);
     if !project_dir.is_dir() {
         return Err("审批策略项目目录必须存在".to_string());
     }
     let canonical_project = project_dir
         .canonicalize()
         .map_err(|_| "无法核对审批策略项目目录".to_string())?;
+    let project_path = crate::sessions::strip_windows_verbatim(&canonical_project)
+        .display()
+        .to_string();
     let session_id = input.session_id.trim();
     let cli_session_id = input.cli_session_id.trim();
     validate_identifier(session_id, "应用会话 ID")?;
@@ -550,7 +550,6 @@ fn normalize_policy_input(input: AcpApprovalPolicyInput) -> Result<NormalizedPol
         return Err("审批策略只接受项目内单文件范围".to_string());
     }
     let relative_path = normalize_relative_file(
-        project_dir,
         &canonical_project,
         &input.target_scope.relative_path,
     )?;
@@ -567,11 +566,7 @@ fn normalize_policy_input(input: AcpApprovalPolicyInput) -> Result<NormalizedPol
     })
 }
 
-fn normalize_relative_file(
-    project_dir: &Path,
-    canonical_project: &Path,
-    raw: &str,
-) -> Result<String, String> {
+fn normalize_relative_file(canonical_project: &Path, raw: &str) -> Result<String, String> {
     let text = raw.trim().replace('\\', "/");
     validate_bounded_text(&text, "范围文件路径", MAX_RELATIVE_PATH_CHARS)?;
     if text.starts_with('/') || text.contains(':') {
@@ -584,16 +579,34 @@ fn normalize_relative_file(
     {
         return Err("范围文件不能包含空段、当前目录或上级目录".to_string());
     }
-    let candidate = parts
-        .iter()
-        .fold(project_dir.to_path_buf(), |path, part| path.join(part));
-    let canonical_file = candidate
+    let mut current = canonical_project.to_path_buf();
+    for part in &parts {
+        current.push(part);
+        let metadata = std::fs::symlink_metadata(&current)
+            .map_err(|_| "审批策略的精确目标文件必须存在".to_string())?;
+        if is_symlink_or_reparse_point(&metadata) {
+            return Err("审批策略的目标路径不能包含符号链接或重解析点".to_string());
+        }
+    }
+    let canonical_file = current
         .canonicalize()
         .map_err(|_| "审批策略的精确目标文件必须存在".to_string())?;
     if !canonical_file.is_file() || !canonical_file.starts_with(canonical_project) {
         return Err("审批策略的精确目标文件必须位于项目目录内".to_string());
     }
     Ok(parts.join("/"))
+}
+
+fn is_symlink_or_reparse_point(metadata: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    let is_reparse = {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+    };
+    #[cfg(not(windows))]
+    let is_reparse = false;
+    metadata.file_type().is_symlink() || is_reparse
 }
 
 fn validate_identifier(value: &str, label: &str) -> Result<(), String> {
@@ -637,7 +650,8 @@ fn lock_store(path: &Path) -> Result<journal::JournalLock, String> {
 }
 
 fn read_existing(path: &Path) -> Result<PolicyState, String> {
-    if !journal::regular_or_missing(path).map_err(|_| "审批策略存储必须是普通文件".to_string())? {
+    if !journal::regular_or_missing(path).map_err(|_| "审批策略存储必须是普通文件".to_string())?
+    {
         return Ok(PolicyState::default());
     }
     let bytes = journal::read_bytes(path, POLICY_STORE_BYTES)
@@ -783,6 +797,83 @@ mod tests {
             trusted_tool_kind: None,
             trusted_target_scope: None,
         }
+    }
+
+    fn policy_input(project_path: String, relative_path: &str) -> AcpApprovalPolicyInput {
+        AcpApprovalPolicyInput {
+            project_path,
+            session_id: "app-1".into(),
+            cli_session_id: "cli-1".into(),
+            tool_kind: AcpApprovalToolKind::Read,
+            target_scope: AcpApprovalTargetScope {
+                kind: AcpApprovalTargetScopeKind::SingleProjectFile,
+                relative_path: relative_path.into(),
+            },
+            option_kind: AcpApprovalOptionKind::AllowOnce,
+        }
+    }
+
+    fn policy_test_root(label: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!(
+            "agentterm-acp-policy-path-{label}-{}-{}",
+            std::process::id(),
+            current_time_ms()
+        ));
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(root.join("src/main.rs"), b"ok").unwrap();
+        root
+    }
+
+    #[test]
+    fn policy_input_normalizes_equivalent_project_paths_and_accepts_regular_file() {
+        let root = policy_test_root("normalize");
+        let canonical = root.canonicalize().unwrap();
+        let canonical_text = crate::sessions::strip_windows_verbatim(&canonical)
+            .display()
+            .to_string();
+        let equivalent = if cfg!(windows) {
+            format!(r"\\?\{}", root.display())
+        } else {
+            root.join(".").display().to_string()
+        };
+        let first = normalize_policy_input(policy_input(root.display().to_string(), "src/main.rs"))
+            .unwrap();
+        let second = normalize_policy_input(policy_input(equivalent, "src/main.rs")).unwrap();
+        assert_eq!(first.project_path, canonical_text);
+        assert_eq!(second.project_path, canonical_text);
+        assert_eq!(first.target_scope.relative_path, "src/main.rs");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn project_relative_link_or_reparse_point_fails_closed() {
+        let root = policy_test_root("link");
+        let real = root.join("real");
+        std::fs::create_dir_all(&real).unwrap();
+        std::fs::write(real.join("main.rs"), b"ok").unwrap();
+        let link = root.join("link");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        #[cfg(windows)]
+        {
+            let link_arg = link.display().to_string();
+            let real_arg = real.display().to_string();
+            let status = std::process::Command::new("cmd")
+                .args(["/D", "/C", "mklink", "/J", &link_arg, &real_arg])
+                .status()
+                .unwrap();
+            assert!(status.success(), "failed to create Windows test junction");
+        }
+        #[cfg(any(unix, windows))]
+        {
+            let input = policy_input(root.display().to_string(), "link/main.rs");
+            assert!(normalize_policy_input(input).is_err());
+        }
+        #[cfg(unix)]
+        let _ = std::fs::remove_file(&link);
+        #[cfg(windows)]
+        let _ = std::fs::remove_dir(&link);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
