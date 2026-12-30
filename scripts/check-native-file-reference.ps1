@@ -422,19 +422,25 @@ function Set-ReportEvidenceCheckboxes($window) {
       throw 'Query evidence checkbox state was unavailable'
     }
     if ($toggle.Current.ToggleState -eq [System.Windows.Automation.ToggleState]::On) { continue }
-    $scroll = $null
-    if ($box.TryGetCurrentPattern([System.Windows.Automation.ScrollItemPattern]::Pattern, [ref]$scroll)) {
-      $scroll.ScrollIntoView()
-    }
-    if ([ProbeWindow]::GetForegroundWindow() -ne $desktop.MainWindowHandle) {
-      [void] [ProbeWindow]::SetForegroundWindow($desktop.MainWindowHandle)
-      Start-Sleep -Milliseconds 200
-    }
-    $point = New-Object System.Windows.Point
-    if (-not $box.TryGetClickablePoint([ref]$point) -or
-        -not [ProbeWindow]::ClickWithinWindow($desktop.MainWindowHandle, [int]$point.X, [int]$point.Y)) {
-      throw 'Cannot click a query evidence checkbox for the diagnostic report'
-    }
+    $clickDeadline = (Get-Date).AddSeconds(10)
+    do {
+      $scroll = $null
+      if ($box.TryGetCurrentPattern([System.Windows.Automation.ScrollItemPattern]::Pattern, [ref]$scroll)) {
+        $scroll.ScrollIntoView()
+      }
+      if ([ProbeWindow]::GetForegroundWindow() -ne $desktop.MainWindowHandle) {
+        [void] [ProbeWindow]::SetForegroundWindow($desktop.MainWindowHandle)
+      }
+      Start-Sleep -Milliseconds 150
+      $point = New-Object System.Windows.Point
+      if ($box.TryGetClickablePoint([ref]$point) -and
+          [ProbeWindow]::ClickWithinWindow($desktop.MainWindowHandle, [int]$point.X, [int]$point.Y)) {
+        break
+      }
+      if ((Get-Date) -ge $clickDeadline) {
+        throw 'Cannot click a query evidence checkbox for the diagnostic report'
+      }
+    } while ($true)
     $boxDeadline = (Get-Date).AddSeconds(10)
     while ($toggle.Current.ToggleState -ne [System.Windows.Automation.ToggleState]::On) {
       if ((Get-Date) -ge $boxDeadline) { throw 'Query evidence checkbox did not become checked' }
@@ -594,7 +600,7 @@ function Test-DataWorkbench($window) {
   }
 
   $ledgerBeforeReport = (Get-Item -LiteralPath $ledgerPath).Length
-  Invoke-DataButton $window '生成排障报告'
+  Ensure-ReportFormOpen $window
   Set-ReportEvidenceCheckboxes $window
   Set-FormText $window '人工排查结论' 'Synthetic manual conclusion based on the retained evidence'
   Set-FormText $window '限制（每行一项）' "Synthetic limit one`nSynthetic limit two"
