@@ -2650,12 +2650,15 @@ fn release_and_resume_after_recovery_reject_active_dispatch_without_mutation() {
         state
             .release_completed(&task_id, 1, recovery.revision, document.revision)
             .unwrap_err(),
-        state
-            .resume_after_recovery(&task_id, 1, recovery.revision)
-            .unwrap_err(),
     ] {
         assert!(error.contains("受控执行仍在运行"), "{error}");
     }
+    assert!(
+        state
+            .resume_after_recovery(&task_id, 1, recovery.revision)
+            .unwrap_err()
+            .contains("受控执行仍在收尾")
+    );
     assert_eq!(state.ledger().unwrap().snapshot().unwrap(), recovery);
     assert_eq!(store.snapshot().unwrap(), document);
     *state.runtime.lock_active() = None;

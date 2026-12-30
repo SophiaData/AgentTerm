@@ -810,8 +810,12 @@ impl Ledger {
             generation,
             revision,
             release,
-            owner_has_exited,
-            verify,
+            |active| {
+                if active.owner_id == new_owner || !owner_has_exited(&active.owner_id) {
+                    return Err(LedgerError::RecoveryRequired);
+                }
+                verify(active)
+            },
         )
     }
 
@@ -830,12 +834,16 @@ impl Ledger {
             generation,
             revision,
             release,
-            stopped,
-            |_| Ok(()),
+            |active| {
+                if active.owner_id == new_owner || !stopped(&active.owner_id) {
+                    Err(LedgerError::RecoveryRequired)
+                } else {
+                    Ok(())
+                }
+            },
         )
     }
 
-    #[allow(clippy::too_many_arguments)] // Mirrors the recovery CAS plus OS and document checks.
     fn recover_with_checked(
         &self,
         new_owner: &str,
@@ -843,8 +851,7 @@ impl Ledger {
         generation: u64,
         revision: u64,
         release: bool,
-        stopped: impl FnOnce(&str) -> bool,
-        verify: impl FnOnce(&ActiveTask) -> Result<(), LedgerError>,
+        check: impl FnOnce(&ActiveTask) -> Result<(), LedgerError>,
     ) -> Result<Snapshot, LedgerError> {
         validate_field(new_owner)?;
         self.with_locked_change(|file| {
@@ -859,10 +866,7 @@ impl Ledger {
             if !old.phase.is_reserved() {
                 return Err(LedgerError::CannotRelease);
             }
-            if old.owner_id == new_owner || !stopped(&old.owner_id) {
-                return Err(LedgerError::RecoveryRequired);
-            }
-            verify(&old)?;
+            check(&old)?;
             if release {
                 state.active = None;
             } else {
@@ -1462,7 +1466,6 @@ mod tests {
                 1,
                 claimed.revision,
                 true,
-                |_| true,
                 |active| {
                     checked.set(true);
                     assert_eq!(active.owner_id, "old");
@@ -1485,7 +1488,6 @@ mod tests {
                 1,
                 claimed.revision,
                 true,
-                |_| true,
                 |_| {
                     assert!(matches!(
                         ledger.snapshot(),
