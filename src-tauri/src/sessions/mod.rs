@@ -2191,6 +2191,8 @@ pub fn start_session(
     projects.with_registered_project(&project_path, |project_dir, project_path| {
         let resume = resume.unwrap_or(false);
         let model_override = normalize_model_override(&tool_id, model_override.as_deref(), resume)?;
+        let checkpoint_project_path =
+            strip_windows_verbatim(&project_dir).display().to_string();
         let launch_dir = worktree_id
             .as_deref()
             .map(|id| worktrees.launch_path(id, &project_path))
@@ -2219,8 +2221,6 @@ pub fn start_session(
                 model_override.as_deref(),
             )?;
             let session_project_path = launch_dir.to_string_lossy().into_owned();
-            let checkpoint_project_path =
-                strip_windows_verbatim(&project_dir).display().to_string();
             state.configure_daemon_event_sink(app.clone())?;
             let info = state.daemon_pty.start(DaemonPtyStartRequest {
                 session_id: session_id.clone(),
@@ -2571,7 +2571,7 @@ mod tests {
     #[test]
     fn daemon_reattach_gate_preserves_checkpoint_and_skips_daemon_when_disabled() {
         let backend = CountingDaemonBackend::new();
-        let manager = SessionManager::default();
+        let mut manager = SessionManager::default();
         manager.daemon_pty = DaemonPtySessions::with_backend(backend.clone());
         let path = history_store("daemon-gate-disabled");
         let writer = super::DaemonCheckpointStore::default();
@@ -2606,7 +2606,7 @@ mod tests {
     #[test]
     fn daemon_reattach_gate_runs_reconciliation_only_when_explicitly_enabled() {
         let backend = CountingDaemonBackend::new();
-        let manager = SessionManager::default();
+        let mut manager = SessionManager::default();
         manager.daemon_pty = DaemonPtySessions::with_backend(backend.clone());
         let path = history_store("daemon-gate-enabled");
         let writer = super::DaemonCheckpointStore::default();

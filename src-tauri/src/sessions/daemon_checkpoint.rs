@@ -159,8 +159,8 @@ impl DaemonCheckpointStore {
             .file_name()
             .ok_or_else(|| "桌面 daemon 会话 checkpoint 路径无效".to_string())?;
         let resolved = parent.join(name);
-        ensure_store_paths(&resolved, false)?;
-        if regular_or_missing(&resolved)? {
+        let state = store_path_state(&resolved)?;
+        if state == StorePathState::Initialized {
             let _lock = journal::lock_with_retry(&companion(&resolved, ".lock"), false)
                 .map_err(|_| "桌面 daemon 会话 checkpoint 正被另一操作使用，请重试".to_string())?;
             let (_, bytes) = read_locked(&resolved)?;
@@ -187,14 +187,15 @@ impl DaemonCheckpointStore {
 
     pub fn snapshot(&self) -> Result<(u64, Vec<DaemonSessionCheckpoint>), String> {
         let path = self.path()?;
-        let has_data = ensure_store_paths(&path, false)?;
-        if !has_data && !regular_or_missing(&companion(&path, ".lock"))? {
-            return Ok((0, Vec::new()));
+        match store_path_state(&path)? {
+            StorePathState::Empty => Ok((0, Vec::new())),
+            StorePathState::EmptyWithLock | StorePathState::Initialized => {
+                let _lock = journal::lock_with_retry(&companion(&path, ".lock"), false)
+                    .map_err(|_| "桌面 daemon 会话 checkpoint 正被另一操作使用，请重试".to_string())?;
+                let (state, _) = read_locked(&path)?;
+                Ok((state.revision, state.sessions))
+            }
         }
-        let _lock = journal::lock_with_retry(&companion(&path, ".lock"), true)
-            .map_err(|_| "桌面 daemon 会话 checkpoint 正被另一操作使用，请重试".to_string())?;
-        let (state, _) = read_locked(&path)?;
-        Ok((state.revision, state.sessions))
     }
 
     pub fn replace(
@@ -203,9 +204,12 @@ impl DaemonCheckpointStore {
         sessions: Vec<DaemonSessionCheckpoint>,
     ) -> Result<u64, String> {
         let path = self.path()?;
-        let _ = ensure_store_paths(&path, true)?;
-        let _lock = journal::lock_with_retry(&companion(&path, ".lock"), true)
-            .map_err(|_| "桌面 daemon 会话 checkpoint 正被另一操作使用，请重试".to_string())?;
+        let state = store_path_state(&path)?;
+        let _lock = journal::lock_with_retry(
+            &companion(&path, ".lock"),
+            state == StorePathState::Empty,
+        )
+        .map_err(|_| "桌面 daemon 会话 checkpoint 正被另一操作使用，请重试".to_string())?;
         let (current, _) = read_locked(&path)?;
         if current.revision != expected_revision {
             return Err(
@@ -234,15 +238,22 @@ impl DaemonCheckpointStore {
 
     pub fn remove(&self, session_id: &str) -> Result<(), String> {
         let path = self.path()?;
-        let has_data = ensure_store_paths(&path, true)?;
-        let _lock = journal::lock_with_retry(&companion(&path, ".lock"), true)
+        match store_path_state(&path)? {
+            StorePathState::Empty => return Ok(()),
+            StorePathState::EmptyWithLock => {
+                return Err(
+                    "桌面 daemon 会话 checkpoint 存在孤立锁文件；保留原文件，需核实".to_string(),
+                );
+            }
+            StorePathState::Initialized => {}
+        }
+        let _lock = journal::lock_with_retry(&companion(&path, ".lock"), false)
             .map_err(|_| "桌面 daemon 会话 checkpoint 正被另一操作使用，请重试".to_string())?;
         let (current, _) = read_locked(&path)?;
-        if !has_data
-            || current
-                .sessions
-                .iter()
-                .all(|item| item.session_id != session_id)
+        if current
+            .sessions
+            .iter()
+            .all(|item| item.session_id != session_id)
         {
             return Ok(());
         }
@@ -275,16 +286,32 @@ struct CheckpointState {
     sessions: Vec<DaemonSessionCheckpoint>,
 }
 
-fn ensure_store_paths(path: &Path, write: bool) -> Result<bool, String> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StorePathState {
+    Empty,
+    EmptyWithLock,
+    Initialized,
+}
+
+fn store_path_state(path: &Path) -> Result<StorePathState, String> {
     let data_exists = regular_or_missing(path)?;
-    let lock_exists = regular_or_missing(&companion(path, ".lock"))?;
+    let lock_path = companion(path, ".lock");
+    let lock_exists = regular_or_missing(&lock_path)?;
     if data_exists && !lock_exists {
         return Err("桌面 daemon 会话 checkpoint 缺少锁文件；保留原文件，需核实".to_string());
     }
-    if !write && !data_exists && lock_exists {
+    if data_exists {
+        return Ok(StorePathState::Initialized);
+    }
+    if !lock_exists {
+        return Ok(StorePathState::Empty);
+    }
+    let lock_metadata = std::fs::symlink_metadata(&lock_path)
+        .map_err(|_| "无法读取桌面 daemon 会话 checkpoint 锁文件".to_string())?;
+    if lock_metadata.len() != 0 {
         return Err("桌面 daemon 会话 checkpoint 存在孤立锁文件；保留原文件，需核实".to_string());
     }
-    Ok(data_exists)
+    Ok(StorePathState::EmptyWithLock)
 }
 
 fn read_locked_or_direct(path: &Path) -> Result<Vec<u8>, String> {
@@ -408,7 +435,7 @@ fn validate_sessions(sessions: &[DaemonSessionCheckpoint]) -> Result<(), String>
 fn write_new_regular_or_replace(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let exists = regular_or_missing(path)?;
     if !exists {
-        journal::append(path, bytes, true).map_err(|_| storage_error())
+        journal::install_new(path, bytes).map_err(|_| storage_error())
     } else {
         let parent = path.parent().ok_or_else(|| storage_error())?;
         let mut candidate = None;
@@ -492,7 +519,7 @@ mod tests {
         }
     }
 
-    fn store(label: &str) -> (DaemonCheckpointStore, PathBuf) {
+    fn open_store(label: &str) -> (DaemonCheckpointStore, PathBuf) {
         let path = temp_path(label);
         let store = DaemonCheckpointStore::default();
         store.configure(path.clone()).unwrap();
@@ -501,7 +528,7 @@ mod tests {
 
     #[test]
     fn roundtrip_revision_cas_and_unknown_fields_reject() {
-        let (store, path) = store("roundtrip");
+        let (store, path) = open_store("roundtrip");
         let revision = store.replace(0, vec![checkpoint("s1")]).unwrap();
         assert_eq!(revision, 1);
         let (read_revision, sessions) = store.snapshot().unwrap();
@@ -520,8 +547,69 @@ mod tests {
     }
 
     #[test]
+    fn empty_store_remove_creates_no_files_and_reopens_cleanly() {
+        let (store, path) = open_store("empty-remove");
+        let lock = companion(&path, ".lock");
+
+        store.remove("missing-session").unwrap();
+
+        assert!(!path.exists());
+        assert!(!lock.exists());
+        assert_eq!(store.snapshot().unwrap(), (0, Vec::new()));
+
+        let reopened = DaemonCheckpointStore::default();
+        reopened.configure(path.clone()).unwrap();
+        assert_eq!(reopened.snapshot().unwrap(), (0, Vec::new()));
+        reopened.replace(0, vec![checkpoint("s1")]).unwrap();
+        assert!(reopened.remove("s1").is_ok());
+    }
+
+    #[test]
+    fn failed_first_replace_and_empty_lock_remain_recoverable() {
+        let (store, path) = open_store("first-replace-recover");
+        let lock = companion(&path, ".lock");
+
+        let error = store.replace(1, Vec::new()).unwrap_err();
+        assert!(error.contains("revision"));
+        assert!(!path.exists());
+        assert!(lock.exists());
+        assert_eq!(store.snapshot().unwrap(), (0, Vec::new()));
+
+        let mut invalid = checkpoint("bad-summary");
+        invalid.error_summary = Some("raw backend stderr".to_string());
+        assert!(store.replace(0, vec![invalid]).is_err());
+        assert!(!path.exists());
+        assert_eq!(store.snapshot().unwrap(), (0, Vec::new()));
+
+        let reopened = DaemonCheckpointStore::default();
+        reopened.configure(path.clone()).unwrap();
+        assert_eq!(reopened.snapshot().unwrap(), (0, Vec::new()));
+        reopened.replace(0, vec![checkpoint("s1")]).unwrap();
+        assert_eq!(reopened.snapshot().unwrap().0, 1);
+    }
+
+    #[test]
+    fn orphan_lock_is_rejected_by_remove_and_nonempty_lock_fails_closed() {
+        let (store, path) = open_store("orphan-lock-remove");
+        let lock = companion(&path, ".lock");
+        fs::write(&lock, b"").unwrap();
+        assert!(
+            store
+                .remove("missing-session")
+                .unwrap_err()
+                .contains("孤立锁")
+        );
+        assert_eq!(store.snapshot().unwrap(), (0, Vec::new()));
+
+        fs::write(&lock, b"unexpected").unwrap();
+        assert!(store.snapshot().is_err());
+        let reopened = DaemonCheckpointStore::default();
+        assert!(reopened.configure(path).is_err());
+    }
+
+    #[test]
     fn checksum_size_and_revision_zero_fail_closed_without_reset() {
-        let (store, path) = store("integrity");
+        let (store, path) = open_store("integrity");
         store.replace(0, vec![checkpoint("s1")]).unwrap();
         let before = fs::read(&path).unwrap();
         let mut damaged = before.clone();
@@ -538,13 +626,13 @@ mod tests {
         assert!(reopened.configure(path.clone()).is_err());
         assert_eq!(fs::read(&path).unwrap(), damaged);
 
-        let (store2, path2) = store("size");
+        let (store2, path2) = open_store("size");
         let oversized = vec![b' '; (CHECKPOINT_BYTES as usize) + 1];
         fs::write(&path2, &oversized).unwrap();
         fs::write(companion(&path2, ".lock"), b"").unwrap();
         assert!(store2.snapshot().is_err());
 
-        let (store3, path3) = store("zero-revision");
+        let (store3, path3) = open_store("zero-revision");
         let mut row = CheckpointFile {
             schema: CHECKPOINT_SCHEMA,
             revision: 0,
@@ -559,7 +647,7 @@ mod tests {
 
     #[test]
     fn links_corrupt_data_and_missing_lock_fail_closed() {
-        let (store, path) = store("links");
+        let (store, path) = open_store("links");
         store.replace(0, vec![checkpoint("s1")]).unwrap();
         #[cfg(unix)]
         {
@@ -577,7 +665,7 @@ mod tests {
 
     #[test]
     fn lock_conflict_and_fixed_error_summary_whitelist() {
-        let (store, path) = store("lock");
+        let (store, path) = open_store("lock");
         store.replace(0, vec![checkpoint("s1")]).unwrap();
         let guard = OpenOptions::new()
             .read(true)

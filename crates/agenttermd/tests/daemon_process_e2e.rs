@@ -2310,14 +2310,10 @@ fn background_pty_new_desktop_websocket_reattaches_tail_and_reports_trimmed_epoc
         &first_bytes,
         &mut terminal_queries_answered,
     );
-    let ready_deadline = Instant::now() + WAIT_TIMEOUT;
     while !first_bytes
         .windows(b"PTY_READY".len())
         .any(|window| window == b"PTY_READY")
     {
-        let remaining = ready_deadline
-            .checked_duration_since(Instant::now())
-            .expect("PTY fixture ready before timeout");
         let message = read_ws_message(&mut first, "initial PTY_READY output");
         match message.get("method").and_then(Value::as_str) {
             Some(protocol::BACKGROUND_PTY_OUTPUT) => {
