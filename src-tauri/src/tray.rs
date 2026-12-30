@@ -4,20 +4,24 @@ use tauri::{App, AppHandle, Manager, Runtime};
 use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 
 const SHOW_WINDOW: &str = "show-window";
-const HIDE_WINDOW: &str = "hide-window";
+const CLOSE_WINDOW: &str = "close-window";
+const LEGACY_HIDE_WINDOW: &str = "hide-window";
 const QUIT_APP: &str = "quit-app";
+const SHOW_WINDOW_LABEL: &str = "显示 AgentTerm";
+const CLOSE_WINDOW_LABEL: &str = "关闭窗口（会话继续运行）";
+const QUIT_APP_LABEL: &str = "结束全部会话并退出";
 
 #[derive(Debug, Eq, PartialEq)]
 pub enum TrayCommand {
     Show,
-    Hide,
+    CloseWindow,
     Quit,
 }
 
 pub fn parse_tray_command(id: &str) -> Option<TrayCommand> {
     match id {
         SHOW_WINDOW => Some(TrayCommand::Show),
-        HIDE_WINDOW => Some(TrayCommand::Hide),
+        CLOSE_WINDOW | LEGACY_HIDE_WINDOW => Some(TrayCommand::CloseWindow),
         QUIT_APP => Some(TrayCommand::Quit),
         _ => None,
     }
@@ -56,10 +60,10 @@ pub fn report_shutdown_error<R: Runtime>(app: &AppHandle<R>, error: &str) {
 }
 
 pub fn install_tray(app: &App) -> Result<(), Box<dyn std::error::Error>> {
-    let show = MenuItem::with_id(app, SHOW_WINDOW, "显示 AgentTerm", true, None::<&str>)?;
-    let hide = MenuItem::with_id(app, HIDE_WINDOW, "隐藏窗口", true, None::<&str>)?;
-    let quit = MenuItem::with_id(app, QUIT_APP, "退出 AgentTerm", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&show, &hide, &quit])?;
+    let show = MenuItem::with_id(app, SHOW_WINDOW, SHOW_WINDOW_LABEL, true, None::<&str>)?;
+    let close = MenuItem::with_id(app, CLOSE_WINDOW, CLOSE_WINDOW_LABEL, true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, QUIT_APP, QUIT_APP_LABEL, true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&show, &close, &quit])?;
     let icon = app
         .default_window_icon()
         .expect("AgentTerm default window icon should exist")
@@ -76,7 +80,7 @@ pub fn install_tray(app: &App) -> Result<(), Box<dyn std::error::Error>> {
                     eprintln!("Unable to show AgentTerm: {error}");
                 }
             }
-            Some(TrayCommand::Hide) => {
+            Some(TrayCommand::CloseWindow) => {
                 if let Err(error) = hide_main_window(app) {
                     eprintln!("Unable to hide AgentTerm: {error}");
                 }
@@ -109,8 +113,16 @@ mod tests {
     #[test]
     fn tray_menu_ids_map_to_the_expected_commands() {
         assert_eq!(parse_tray_command("show-window"), Some(TrayCommand::Show));
-        assert_eq!(parse_tray_command("hide-window"), Some(TrayCommand::Hide));
+        assert_eq!(parse_tray_command("close-window"), Some(TrayCommand::CloseWindow));
+        assert_eq!(parse_tray_command("hide-window"), Some(TrayCommand::CloseWindow));
         assert_eq!(parse_tray_command("quit-app"), Some(TrayCommand::Quit));
+    }
+
+    #[test]
+    fn tray_labels_explain_background_running_and_explicit_exit() {
+        assert_eq!(super::SHOW_WINDOW_LABEL, "显示 AgentTerm");
+        assert_eq!(super::CLOSE_WINDOW_LABEL, "关闭窗口（会话继续运行）");
+        assert_eq!(super::QUIT_APP_LABEL, "结束全部会话并退出");
     }
 
     #[test]

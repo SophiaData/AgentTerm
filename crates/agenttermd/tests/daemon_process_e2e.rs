@@ -368,7 +368,8 @@ impl Harness {
             .env("AGENTTERM_DAEMON_DATA_DIR", &self.data_dir)
             .env("AGENTTERM_MAX_CONCURRENT_WORKERS", "1")
             .env("AGENTTERM_CODER_BIN", &self.sleeper)
-            .env("AGENTTERM_CODER_ARGS_JSON", "[]");
+            .env("AGENTTERM_CODER_ARGS_JSON", "[]")
+            .env_remove("AGENTTERM_BACKGROUND_PTY");
         for (key, value) in extra_env {
             command.env(key, value);
         }
@@ -818,7 +819,9 @@ fn decode_pty_output_event(
 #[test]
 fn process_e2e_startup_auth_and_health_share_the_golden_contract() {
     let harness = Harness::new("health");
-    let mut daemon = harness.start_daemon();
+    // The shared golden pins the stable baseline contract. The default-on
+    // background PTY capability is verified separately below.
+    let mut daemon = harness.start_daemon_with_env(&[("AGENTTERM_BACKGROUND_PTY", "0")]);
     let golden_health: Value = serde_json::from_str(HEALTHZ_GOLDEN).expect("healthz golden JSON");
     let golden_caps: Value =
         serde_json::from_str(CAPABILITIES_GOLDEN).expect("capabilities golden JSON");
@@ -1604,9 +1607,9 @@ fn pty_rpc_body(method: &str) -> String {
 }
 
 #[test]
-fn background_pty_is_opt_in_and_only_the_local_admin_token_can_call_it() {
+fn background_pty_is_default_on_can_be_disabled_and_only_local_admin_can_call_it() {
     let harness = Harness::new("background-pty-auth");
-    let mut daemon = harness.start_daemon();
+    let mut daemon = harness.start_daemon_with_env(&[("AGENTTERM_BACKGROUND_PTY", "0")]);
     let client = daemon.client();
     let capabilities = client.ok("capabilities", json!({}));
     assert!(!json_features_contain(
@@ -1617,7 +1620,7 @@ fn background_pty_is_opt_in_and_only_the_local_admin_token_can_call_it() {
     assert_eq!(disabled["code"], "METHOD_NOT_FOUND");
     daemon.stop();
 
-    let mut daemon = harness.start_daemon_with_background_pty();
+    let mut daemon = harness.start_daemon();
     let client = daemon.client();
     let capabilities = client.ok("capabilities", json!({}));
     for expected in [
@@ -1636,7 +1639,7 @@ fn background_pty_is_opt_in_and_only_the_local_admin_token_can_call_it() {
     ] {
         assert!(
             json_features_contain(&capabilities, expected),
-            "enabled daemon capabilities must advertise {expected}: {capabilities}"
+            "default daemon capabilities must advertise {expected}: {capabilities}"
         );
     }
     let health = http_raw(daemon.port, "GET", "/healthz", Some(&daemon.token), None);

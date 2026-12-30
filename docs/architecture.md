@@ -424,6 +424,13 @@ Windows 手动 PTY 启动通过仓库内最小修补的 `portable-pty` 路径创
 - 生命周期按四类收敛：`Running` 安装新订阅线程并继续输入/输出/缩放/停止。`pty/stop` RPC 成功后，适配层只封锁输入并保留 `Running` 以继续接收已排队的尾部输出，通过条件变量和 2 秒上限等待订阅线程读完 `pty/output`、应用最终 `pty/exit`、执行 `decoder.finish()` 并结束；随后才同步写入 `Exited` checkpoint。订阅线程先报错、异常退出或等待超时会返回错误且不伪造 `Exited`。daemon 报告 `Exited` 时先读取 `pty/snapshot`，校验会话身份、PID/createdAtMs、最终偏移、`replayStartOffset`、`replayBytes` 与 base64 长度一致后才写 `Exited`，并把最终原始偏移写入 checkpoint 与历史结束事件，快照不可用或不一致时落为 `Unknown`；`StopFailed` 保留输入封锁、本地已有画面和待核实提示，不伪造退出；daemon 缺失、daemonId/PID/createdAtMs 错配、偏移超限或订阅窗口畸形归入 `Unknown`，输入封锁且不声明仍在运行或已经退出。输出期间 checkpoint 通过原子 dirty generation 与 running 位只启动一个 writer，每 250 ms 合并落盘；退出、确认停止和 `forget` 前同步写入，spawn 失败回滚 running 位并同步兜底。`forget` 先停止并 join 观察线程，再从会话表移除并删除 checkpoint，避免迟到线程回写。`SessionHistory` 在新 daemon 会话线程启动前写 Start，在自然退出、确认停止或重附着发现退出时补 End，daemon 结束原因只保留固定文本或纯数字 `exit code: N`；`list_history` 将仍存活的 daemon 会话 ID 纳入 live 集合。
 - 前端 `SessionInfo`/快照携带可选 `reattached`、`replayGap`、`reattachNotice`，会话栏显示“已重附着”“尾部回放缺口”“后台状态待核实”，终端顶部对进入尾部画面显示状态提示，对回放缺口或未知状态显示告警。旧本地 PTY 与 ACP 会话不迁移，默认 PTY、托盘退出、`stop_all`、Scheduler 和 ACP 审批语义不变。
 
+### 默认后台 PTY 与安全退出（2026-12-31，任务 75）
+
+- `agenttermd` 的 `BackgroundPtyService` 默认发布。`AGENTTERM_BACKGROUND_PTY` 未设置、为空、`1` 或 `true` 时提供 `pty/direct` 与 `pty/*`；显式 `0`/`false` 时保持旧控制面能力集合，非法值仍使 daemon 启动失败。桌面 `AGENTTERM_DESKTOP_DAEMON_PTY` 采用同一解析语义，默认只把 `claude`、`codex`、`agy` 非 ACP 直接手动会话路由到 daemon，DSH ACP 与未知工具保持原路径；显式 `0`/`false` 时回退本地 PTY。默认路径下 Tauri 启动配置 daemon checkpoint 和事件通道，并在历史、项目、Worktree 配置完成后执行一次互斥重附着；显式关闭时不触碰原 checkpoint，也不联系 daemon。
+- `DaemonPtySessions::tracked_ids` 暴露适配层当前跟踪的全部会话，包含失败和待核实记录。`SessionManager::stop_all` 在停止本地 PTY 与 ACP 会话后逐一调用 daemon 的退出停止逻辑；只有已确认停止的新增结果才写入 `"应用退出"` 历史，只有本地状态已确认 `Exited` 的 daemon 会话可作为幂等 no-op。非 `Exited` 会话在停止前必须核对当前 `/healthz` daemonId 与 checkpoint 一致，`daemonId` 变化、能力不可用、`NOT_FOUND`、`SESSION_EXITED`、`StopFailed`、`Unknown`、订阅线程失败或等待超时都进入 `failures`，不把“当前 daemon 找不到”或“已被淘汰”当作原受管进程树已退出。
+- 关闭窗口只隐藏界面，后台 daemon 会话、ACP 会话与 Scheduler 继续运行。托盘菜单使用“关闭窗口（会话继续运行）”；“结束全部会话并退出”进入 Tauri 退出路径。`stop_desktop_work` 只有在 `SessionManager::stop_all` 成功后才停止受控任务、关闭 Scheduler 并停止 ticker；随后主退出流程才清理 MCP/订阅并调用 `daemon_client::stop`。`ExitRequested` 中任一步失败都调用 `prevent_exit`、显示主窗口并报告错误；macOS 等直接交付最终 `Exit` 且无法阻止时，仍不标记 `shutdown_complete`、不停止 daemon sidecar，保留后台会话与后续人工核实。
+- daemon 会话继续不签发或注入 `schedule_task` MCP 参数、令牌或 Agy 配置，界面保留“定时任务不可用”和“后台状态待核实”提示。Scheduler 数据模型、ACP 审批语义、远程/移动白名单以及旧本地 PTY/ACP 会话不迁移边界保持不变。
+
 ### ACP 审批策略影子模式基础（2026-12-30，任务 72）
 
 - `AcpPolicyStore` 使用本地追加日志保存默认关闭的影子策略，固定 schema 1、乐观并发 revision、逐条记录 SHA-256 校验、文件锁、1 MiB 上限和带归档的压实恢复。损坏、摘要不符、未知字段、符号链接或非普通文件、过期 revision 均失败关闭，已有文件不被覆盖。存储只保存策略和管理审计，不写 CLI 配置，也不持久化用户已经作出的审批选择。

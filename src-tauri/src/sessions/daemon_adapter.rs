@@ -37,16 +37,17 @@ const CHECKPOINT_WRITER_RUNNING: u64 = 1 << 63;
 fn parse_daemon_pty_switch(value: Option<&str>) -> Result<bool, String> {
     let normalized = value.map(|value| value.trim().to_ascii_lowercase());
     match normalized.as_deref() {
-        None | Some("") | Some("0") | Some("false") => Ok(false),
-        Some("1") | Some("true") => Ok(true),
+        None | Some("") | Some("1") | Some("true") => Ok(true),
+        Some("0") | Some("false") => Ok(false),
         Some(_) => Err(format!("{DAEMON_PTY_ENV} 只能是 0、1、false 或 true")),
     }
 }
 
-/// Hidden desktop switch for routing non-ACP direct PTY sessions to the daemon.
+/// Desktop switch for routing non-ACP direct PTY sessions to the daemon.
 ///
-/// The switch is default-off. ACP (`dsh`) and all other non-direct paths never
-/// enter the daemon adapter.
+/// Routing is enabled by default and can be disabled with an explicit
+/// `0`/`false`. ACP (`dsh`) and all other non-direct paths never enter the
+/// daemon adapter.
 pub(super) fn daemon_tool_supported(tool_id: &str) -> bool {
     matches!(tool_id, "claude" | "codex" | "agy")
 }
@@ -58,7 +59,7 @@ pub(super) fn daemon_reattach_gate(value: Option<&str>) -> Result<bool, String> 
 pub(super) fn daemon_pty_opt_in() -> Result<bool, String> {
     match std::env::var(DAEMON_PTY_ENV) {
         Ok(value) => daemon_reattach_gate(Some(&value)),
-        Err(std::env::VarError::NotPresent) => Ok(false),
+        Err(std::env::VarError::NotPresent) => daemon_reattach_gate(None),
         Err(std::env::VarError::NotUnicode(_)) => Err(format!("{DAEMON_PTY_ENV} 不是有效文本")),
     }
 }
@@ -2045,6 +2046,62 @@ impl DaemonPtySessions {
     pub(super) fn live_ids(&self) -> Vec<String> {
         self.list_live().into_iter().map(|info| info.id).collect()
     }
+
+    pub(super) fn tracked_ids(&self) -> Vec<String> {
+        self.sessions
+            .lock()
+            .map(|sessions| sessions.keys().cloned().collect())
+            .unwrap_or_default()
+    }
+
+    /// Confirm or classify a daemon session during application shutdown.
+    ///
+    /// Returns `true` only when this call newly confirmed the stop and the
+    /// caller should record the application-exit reason. Only a locally
+    /// confirmed `Exited` session is an idempotent no-op. Running, StopFailed
+    /// and Unknown sessions fail closed when the daemonId changed, the stop is
+    /// unconfirmed, or the current daemon cannot find the session.
+    pub(super) fn stop_for_exit(&self, session_id: &str) -> Result<bool, String> {
+        let Some(session) = self.get(session_id)? else {
+            return Err("后台 PTY 会话不存在，无法确认原受管进程树已退出".to_string());
+        };
+        let (local_status, expected_daemon_id) = {
+            let state = session
+                .shared
+                .state
+                .lock()
+                .map_err(|_| "无法读取后台 PTY 会话状态".to_string())?;
+            (
+                matches!(&state.local_status, LocalStatus::Exited),
+                state.checkpoint.daemon_id.clone(),
+            )
+        };
+        if local_status {
+            return Ok(false);
+        }
+        let current_daemon_id = self
+            .backend
+            .ensure_capability()
+            .map_err(|error| format!("无法确认后台 PTY daemon 实例：{error}"))?;
+        if !daemon_ids_equal(&expected_daemon_id, &current_daemon_id) {
+            return Err("后台 PTY daemonId 已变化，无法确认原受管进程树已退出".to_string());
+        }
+        match self.stop(session_id) {
+            Ok(()) => Ok(true),
+            Err(error) => {
+                let state = session
+                    .shared
+                    .state
+                    .lock()
+                    .map_err(|_| "无法读取后台 PTY 会话状态".to_string())?;
+                if matches!(&state.local_status, LocalStatus::Exited) {
+                    Ok(false)
+                } else {
+                    Err(error)
+                }
+            }
+        }
+    }
 }
 
 fn unknown_checkpoint(item: &DaemonSessionCheckpoint, reason: &str) -> DaemonSessionCheckpoint {
@@ -2316,6 +2373,7 @@ fn is_exited_subscription_error(error: &DaemonPtyStreamError) -> bool {
 fn is_session_gone_error(error: &str) -> bool {
     error.contains("SESSION_EXITED")
         || error.contains("已退出")
+        || error.contains("已结束")
         || error.contains("NOT_FOUND")
         || error.contains("不存在")
 }
@@ -3198,13 +3256,14 @@ mod tests {
     }
 
     #[test]
-    fn daemon_switch_is_explicit_and_default_off() {
-        assert!(!daemon_reattach_gate(None).unwrap());
-        assert!(!daemon_reattach_gate(Some("")).unwrap());
-        assert!(!daemon_reattach_gate(Some("0")).unwrap());
-        assert!(!daemon_reattach_gate(Some("false")).unwrap());
+    fn daemon_switch_is_default_on_and_can_be_disabled_explicitly() {
+        assert!(daemon_reattach_gate(None).unwrap());
+        assert!(daemon_reattach_gate(Some("")).unwrap());
         assert!(daemon_reattach_gate(Some("1")).unwrap());
         assert!(daemon_reattach_gate(Some(" TRUE ")).unwrap());
+        assert!(!daemon_reattach_gate(Some("0")).unwrap());
+        assert!(!daemon_reattach_gate(Some("false")).unwrap());
+        assert!(!daemon_reattach_gate(Some(" FALSE ")).unwrap());
         for invalid in ["yes", "2", "on"] {
             assert!(daemon_reattach_gate(Some(invalid)).is_err());
         }
@@ -3722,6 +3781,220 @@ mod tests {
         );
         assert_ne!(saved[0].lifecycle_state, DaemonCheckpointLifecycle::Exited);
         assert!(saved[0].error_summary.is_some());
+    }
+
+    #[test]
+    fn session_manager_stop_all_confirms_daemon_sessions_before_returning() {
+        let (store, _) = checkpoint_store("stop-all-success");
+        let backend = FakeBackend::new(Vec::new());
+        let sessions = DaemonPtySessions::with_backend(backend.clone());
+        sessions.configure_checkpoint(store).unwrap();
+        let sink = RecordingSink::new();
+        sessions
+            .start_with_sink(start_request("session-stop-all-success"), sink.clone())
+            .unwrap();
+        let manager = super::super::SessionManager {
+            daemon_pty: sessions.clone(),
+            ..Default::default()
+        };
+
+        let stop_manager = manager.clone();
+        let (done_tx, done_rx) = mpsc::channel();
+        let stop_thread = thread::spawn(move || {
+            done_tx.send(stop_manager.stop_all()).unwrap();
+        });
+        wait_until(|| {
+            backend
+                .calls()
+                .iter()
+                .any(|(method, _)| method == protocol::BACKGROUND_PTY_STOP)
+        });
+        let mut exited = synthetic_session("session-stop-all-success", 0);
+        exited.state = BackgroundPtyState::Exited;
+        exited.exit_code = Some(0);
+        exited.exit_reason = Some("stopped".to_string());
+        backend.send_event(Ok(Some(RpcEvent {
+            jsonrpc: "2.0".to_string(),
+            method: protocol::BACKGROUND_PTY_EXIT.to_string(),
+            params: json!({
+                "sessionId": "session-stop-all-success",
+                "subscriptionId": "pty-sub-fake",
+                "session": exited,
+            }),
+        })));
+
+        let result = done_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(result.is_ok(), "{result:?}");
+        stop_thread.join().unwrap();
+        assert!(!sessions.is_running("session-stop-all-success"));
+        assert_eq!(sink.exits().last().unwrap().reason, "已停止");
+    }
+
+    #[test]
+    fn session_manager_stop_all_only_skips_locally_exited_daemon_sessions() {
+        let (store, _) = checkpoint_store("stop-all-exited");
+        let backend = FakeBackend::new(Vec::new());
+        let sessions = DaemonPtySessions::with_backend(backend.clone());
+        sessions.configure_checkpoint(store).unwrap();
+        let sink = RecordingSink::new();
+        let manager = super::super::SessionManager {
+            daemon_pty: sessions.clone(),
+            ..Default::default()
+        };
+
+        sessions
+            .start_with_sink(start_request("session-stop-all-exited"), sink.clone())
+            .unwrap();
+        let mut exited = synthetic_session("session-stop-all-exited", 0);
+        exited.state = BackgroundPtyState::Exited;
+        exited.exit_reason = Some("exited".to_string());
+        backend.send_event(Ok(Some(RpcEvent {
+            jsonrpc: "2.0".to_string(),
+            method: protocol::BACKGROUND_PTY_EXIT.to_string(),
+            params: json!({
+                "sessionId": "session-stop-all-exited",
+                "subscriptionId": "pty-sub-fake",
+                "session": exited,
+            }),
+        })));
+        wait_until(|| !sessions.is_running("session-stop-all-exited"));
+        manager.stop_all().unwrap();
+        assert!(
+            backend
+                .calls()
+                .iter()
+                .all(|(method, _)| method != protocol::BACKGROUND_PTY_STOP)
+        );
+        assert!(sessions.stop_for_exit("not-tracked").is_err());
+    }
+
+    #[test]
+    fn session_manager_stop_all_fails_closed_for_not_found_and_changed_daemon_id() {
+        let (store, _) = checkpoint_store("stop-all-not-found");
+        let backend = FakeBackend::new(Vec::new());
+        let sessions = DaemonPtySessions::with_backend(backend.clone());
+        sessions.configure_checkpoint(store).unwrap();
+        let manager = super::super::SessionManager {
+            daemon_pty: sessions.clone(),
+            ..Default::default()
+        };
+        sessions
+            .start_with_sink(
+                start_request("session-stop-all-not-found"),
+                RecordingSink::new(),
+            )
+            .unwrap();
+        backend.fail_next_rpc(protocol::BACKGROUND_PTY_STOP, "后台 PTY 会话不存在");
+        let error = manager.stop_all().unwrap_err();
+        assert!(error.contains("无法安全结束所有终端"), "{error}");
+        assert!(error.contains("后台 PTY 会话不存在"), "{error}");
+        backend.send_event(Err(DaemonPtyStreamError::new(
+            DaemonPtyStreamErrorKind::Protocol,
+            "测试结束",
+        )));
+        wait_until(|| !sessions.is_running("session-stop-all-not-found"));
+        sessions.forget("session-stop-all-not-found").unwrap();
+
+        sessions
+            .start_with_sink(
+                start_request("session-stop-all-restarted"),
+                RecordingSink::new(),
+            )
+            .unwrap();
+        *backend.subsequent_capability.lock().unwrap() =
+            Some(Ok("daemon-restarted".to_string()));
+        let error = manager.stop_all().unwrap_err();
+        assert!(error.contains("无法安全结束所有终端"), "{error}");
+        assert!(error.contains("daemonId 已变化"), "{error}");
+        assert!(
+            backend
+                .calls()
+                .iter()
+                .filter(|(method, _)| method == protocol::BACKGROUND_PTY_STOP)
+                .count()
+                == 1
+        );
+        backend.send_event(Err(DaemonPtyStreamError::new(
+            DaemonPtyStreamErrorKind::Protocol,
+            "测试结束",
+        )));
+        wait_until(|| !sessions.is_running("session-stop-all-restarted"));
+        sessions.forget("session-stop-all-restarted").unwrap();
+
+        sessions
+            .start_with_sink(
+                start_request("session-stop-all-backend-exited"),
+                RecordingSink::new(),
+            )
+            .unwrap();
+        backend.fail_next_rpc(protocol::BACKGROUND_PTY_STOP, "SESSION_EXITED");
+        let error = manager.stop_all().unwrap_err();
+        assert!(error.contains("无法安全结束所有终端"), "{error}");
+        assert!(error.contains("SESSION_EXITED"), "{error}");
+        backend.send_event(Err(DaemonPtyStreamError::new(
+            DaemonPtyStreamErrorKind::Protocol,
+            "测试结束",
+        )));
+        wait_until(|| !sessions.is_running("session-stop-all-backend-exited"));
+        sessions.forget("session-stop-all-backend-exited").unwrap();
+    }
+
+    #[test]
+    fn session_manager_stop_all_rejects_stop_failed_and_unknown_daemon_sessions() {
+        let (store, _) = checkpoint_store("stop-all-unconfirmed");
+        let backend = FakeBackend::new(Vec::new());
+        let sessions = DaemonPtySessions::with_backend(backend.clone());
+        sessions.configure_checkpoint(store).unwrap();
+        let manager = super::super::SessionManager {
+            daemon_pty: sessions.clone(),
+            ..Default::default()
+        };
+        sessions
+            .start_with_sink(
+                start_request("session-stop-all-unconfirmed"),
+                RecordingSink::new(),
+            )
+            .unwrap();
+        backend.fail_next_rpc(
+            protocol::BACKGROUND_PTY_STOP,
+            "无法确认整个受管进程树退出",
+        );
+        let error = manager.stop_all().unwrap_err();
+        assert!(error.contains("无法安全结束所有终端"), "{error}");
+        assert!(error.contains("无法确认整个受管进程树退出"), "{error}");
+        backend.fail_next_rpc(
+            protocol::BACKGROUND_PTY_STOP,
+            "无法确认整个受管进程树退出",
+        );
+        assert!(manager.stop_all().is_err());
+        backend.send_event(Err(DaemonPtyStreamError::new(
+            DaemonPtyStreamErrorKind::Protocol,
+            "测试结束",
+        )));
+        wait_until(|| !sessions.is_running("session-stop-all-unconfirmed"));
+        sessions.forget("session-stop-all-unconfirmed").unwrap();
+
+        let (unknown_store, _) = checkpoint_store("stop-all-unknown");
+        let mut item = checkpoint_for("session-stop-all-unknown", Some(42), 6_000, 0);
+        item.tool_id = "dsh".to_string();
+        item.tool_name = "DSH".to_string();
+        unknown_store.replace(0, vec![item]).unwrap();
+        let unknown_backend = FakeBackend::new(Vec::new());
+        let unknown_sessions = DaemonPtySessions::with_backend(unknown_backend.clone());
+        unknown_sessions.configure_checkpoint(unknown_store.clone()).unwrap();
+        unknown_sessions.reattach(&unknown_store, |_| Ok(launch_path())).unwrap();
+        let unknown_manager = super::super::SessionManager {
+            daemon_pty: unknown_sessions.clone(),
+            ..Default::default()
+        };
+        unknown_backend.fail_next_rpc(
+            protocol::BACKGROUND_PTY_STOP,
+            "后台 PTY 会话不存在",
+        );
+        let error = unknown_manager.stop_all().unwrap_err();
+        assert!(error.contains("无法安全结束所有终端"), "{error}");
+        assert!(error.contains("后台 PTY 会话不存在"), "{error}");
+        unknown_sessions.forget("session-stop-all-unknown").unwrap();
     }
 
     #[test]

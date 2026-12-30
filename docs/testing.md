@@ -1,5 +1,14 @@
 # Testing policy
 
+## 2026-12-31 · 默认后台 PTY 与安全退出（任务 75，待 PR 验证）
+
+- 开关回归：`daemon_adapter` 与 `background_pty` 单测确认 `AGENTTERM_DESKTOP_DAEMON_PTY`、`AGENTTERM_BACKGROUND_PTY` 在未设置、空值、`1`、`true` 时启用，显式 `0`/`false` 关闭，非法值失败；`route_through_daemon` 仍排除 DSH 与未知工具。真实 daemon 子进程 E2E 以默认环境确认 `/healthz`、`/capabilities` 与 RPC 都发布 `pty/direct` 及 `pty/*`，并以 `AGENTTERM_BACKGROUND_PTY=0` 确认旧能力集合与 `METHOD_NOT_FOUND`。
+- 重附着门禁回归：`daemon_reattach_gate_runs_reconciliation_by_default` 确认未设置环境时执行互斥重附着；显式 `0`/`false` 继续保留原 checkpoint、不配置通道且不联系 daemon，非法值失败。
+- `SessionManager::stop_all` 回归覆盖本地 PTY、ACP 与 daemon 会话合并停止：`session_manager_stop_all_confirms_daemon_sessions_before_returning` 确认等待 daemon 最终退出事件后才成功；`session_manager_stop_all_only_skips_locally_exited_daemon_sessions` 确认仅本地已确认 `Exited` 可幂等跳过且不发送 `pty/stop`；`session_manager_stop_all_fails_closed_for_not_found_and_changed_daemon_id` 确认 `Running` 遇到 `NOT_FOUND`、`SESSION_EXITED` 或 daemonId 变化都列入失败，不以“已被淘汰”推断进程退出；`session_manager_stop_all_rejects_stop_failed_and_unknown_daemon_sessions` 确认 `StopFailed` 与 `Unknown` 即使收到 `NOT_FOUND` 也不能关闭成功。
+- 退出状态机回归：`daemon_sidecar_stops_only_after_all_desktop_work_is_confirmed` 覆盖全部工作确认成功时完成清理、`ExitRequested` 失败时取消退出并显示错误、最终 `Exit` 失败时保留 daemon sidecar；只有 `stop_desktop_work` 成功后才停止受控任务、Scheduler、ticker、MCP 订阅并调用 `daemon_client::stop`。
+- 托盘回归：菜单 ID 映射测试覆盖 `show-window`、`close-window`（兼容旧 `hide-window`）与 `quit-app`，文案固定为“显示 AgentTerm”“关闭窗口（会话继续运行）”“结束全部会话并退出”；关闭窗口处理继续只隐藏界面，不调用会话停止或 daemon 停止。
+- 本机未运行测试、构建、lint、格式、检查、安装或打包（含 `git diff --check`）；完整验证交由独立 PR 的 GitHub Actions，macOS 保持暂停。最终精确 head 的 Project quality 与仅 Windows `Build packages` 结果待回填。
+
 ## 2026-12-30 · 桌面 daemon 会话重附着（任务 74，待 PR 验证）
 
 - `daemon_checkpoint` 单元回归覆盖严格 schema 1 字段白名单、camelCase roundtrip、revision CAS、未知字段/校验损坏/大小超限/revision 0 失败关闭、缺少锁文件、符号链接（Unix）、锁冲突与固定分类错误摘要白名单。`empty_store_remove_creates_no_files_and_reopens_cleanly` 确认空 store 移除不创建数据或锁文件且 snapshot/重配仍可用；`failed_first_replace_and_empty_lock_remain_recoverable` 确认首次写入在创建锁后因 revision 或校验失败退出时只留下可恢复空锁，后续 snapshot、重配和首次写入正常；`orphan_lock_is_rejected_by_remove_and_nonempty_lock_fails_closed` 确认孤立锁在 remove 时报错、非空锁在读取和重配时失败关闭。`lock_conflict_and_fixed_error_summary_whitelist` 同时核对重复收敛幂等、任意后端原文不会写入 checkpoint。损坏文件后的替换尝试不会覆盖原文件，序列化结果不包含输出、输入、argv、环境、模型覆盖、MCP/Scheduler 令牌或 Cookie。

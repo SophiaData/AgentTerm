@@ -2136,11 +2136,19 @@ impl SessionManager {
                 .keys()
                 .cloned(),
         );
+        let daemon_ids = self.daemon_pty.tracked_ids();
         let mut failures = Vec::new();
         for id in ids {
             match self.stop_with_reason(&id, "应用退出") {
                 Ok(()) => {}
                 Err(error) if error == "会话不存在或已结束" => {}
+                Err(error) => failures.push(format!("{id}: {error}")),
+            }
+        }
+        for id in daemon_ids {
+            match self.daemon_pty.stop_for_exit(&id) {
+                Ok(true) => self.record_end(&id, Some("应用退出".to_string()), None),
+                Ok(false) => {}
                 Err(error) => failures.push(format!("{id}: {error}")),
             }
         }
@@ -2585,7 +2593,7 @@ mod tests {
         let projects = crate::projects::ProjectStore::default();
         let worktrees = crate::worktree::WorktreeManager::default();
 
-        for value in [None, Some(""), Some("0"), Some("false"), Some(" FALSE ")] {
+        for value in [Some("0"), Some("false"), Some(" FALSE ")] {
             let enabled = super::daemon_adapter::daemon_reattach_gate(value).unwrap();
             assert!(!enabled);
             manager
@@ -2606,7 +2614,7 @@ mod tests {
     }
 
     #[test]
-    fn daemon_reattach_gate_runs_reconciliation_only_when_explicitly_enabled() {
+    fn daemon_reattach_gate_runs_reconciliation_by_default() {
         let backend = CountingDaemonBackend::new();
         let manager = SessionManager {
             daemon_pty: DaemonPtySessions::with_backend(backend.clone()),
@@ -2622,7 +2630,7 @@ mod tests {
         let projects = crate::projects::ProjectStore::default();
         let worktrees = crate::worktree::WorktreeManager::default();
 
-        let enabled = super::daemon_adapter::daemon_reattach_gate(Some("true")).unwrap();
+        let enabled = super::daemon_adapter::daemon_reattach_gate(None).unwrap();
         assert!(enabled);
         manager
             .reattach_daemon_sessions_gated(&projects, &worktrees, enabled)

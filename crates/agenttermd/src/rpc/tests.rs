@@ -62,7 +62,7 @@ fn board_request(board: &BoardService, method: &str, params: serde_json::Value) 
 }
 
 #[test]
-fn background_pty_rpc_is_hidden_until_the_default_off_service_is_enabled() {
+fn background_pty_rpc_is_hidden_until_the_service_is_configured() {
     let state = new_state();
     assert!(
         !super::capabilities("daemon-test".into())

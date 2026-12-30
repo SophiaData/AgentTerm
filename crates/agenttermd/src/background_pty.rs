@@ -142,6 +142,15 @@ pub struct BackgroundPtyService {
     start_gate: Mutex<()>,
 }
 
+fn parse_background_pty_switch(value: Option<&str>) -> Result<bool, String> {
+    let normalized = value.map(|value| value.trim().to_ascii_lowercase());
+    match normalized.as_deref() {
+        None | Some("") | Some("1") | Some("true") => Ok(true),
+        Some("0") | Some("false") => Ok(false),
+        Some(_) => Err("AGENTTERM_BACKGROUND_PTY 只能是 0、1、false 或 true".to_string()),
+    }
+}
+
 impl Default for BackgroundPtyService {
     fn default() -> Self {
         Self::new()
@@ -156,18 +165,12 @@ impl BackgroundPtyService {
         }
     }
 
-    /// The service is exposed only when `AGENTTERM_BACKGROUND_PTY` is explicitly
-    /// enabled. Missing, empty, `0` and `false` keep the default-off path.
+    /// The service is published by default and can be disabled explicitly with
+    /// `AGENTTERM_BACKGROUND_PTY=0` or `false`.
     pub fn from_env() -> Result<Option<Arc<Self>>, String> {
         let enabled = match std::env::var("AGENTTERM_BACKGROUND_PTY") {
-            Ok(value) => match value.trim().to_ascii_lowercase().as_str() {
-                "" | "0" | "false" => false,
-                "1" | "true" => true,
-                _ => {
-                    return Err("AGENTTERM_BACKGROUND_PTY 只能是 0、1、false 或 true".to_string());
-                }
-            },
-            Err(std::env::VarError::NotPresent) => false,
+            Ok(value) => parse_background_pty_switch(Some(&value))?,
+            Err(std::env::VarError::NotPresent) => parse_background_pty_switch(None)?,
             Err(std::env::VarError::NotUnicode(_)) => {
                 return Err("AGENTTERM_BACKGROUND_PTY 不是有效文本".to_string());
             }
@@ -1703,6 +1706,20 @@ mod tests {
             .lock()
             .unwrap()
             .drain_events(&session_id, &subscription_id)
+    }
+
+    #[test]
+    fn background_pty_switch_is_default_on_and_can_be_disabled_explicitly() {
+        assert!(parse_background_pty_switch(None).unwrap());
+        assert!(parse_background_pty_switch(Some("")).unwrap());
+        assert!(parse_background_pty_switch(Some("1")).unwrap());
+        assert!(parse_background_pty_switch(Some(" TRUE ")).unwrap());
+        assert!(!parse_background_pty_switch(Some("0")).unwrap());
+        assert!(!parse_background_pty_switch(Some("false")).unwrap());
+        assert!(!parse_background_pty_switch(Some(" FALSE ")).unwrap());
+        for invalid in ["yes", "2", "on"] {
+            assert!(parse_background_pty_switch(Some(invalid)).is_err());
+        }
     }
 
     #[test]
