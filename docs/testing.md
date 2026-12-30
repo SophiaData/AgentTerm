@@ -1,5 +1,14 @@
 # Testing policy
 
+## 2026-12-30 · 本地版本化 Playbook 与定时任务来源绑定（任务 67，PR #250 已合入）
+
+- Rust 回归覆盖首版创建、编辑只追加不可变新版本、旧版本逐字段保持不变、过期 revision 拒绝且不写入新版本、非法 ID/精确版本/revision、参数数量/名称/类型/最大长度/缺失与多余参数、模板未闭合/嵌套/未知或未使用引用、展开后总长度、控制字符与隐藏/双向控制字符，以及名称、说明、模板、参数显示名、参数说明和值中的明显凭据样式拒绝。
+- 渲染回归确认参数中的 `$(...)`、反引号、`${...}` 和 `{{other}}` 只按传入文本出现，不会二次展开或交给模板/命令解析；后端会重新计算展开结果，伪造或过期预览被拒绝。
+- 定时任务与运行回归确认保存精确 Playbook ID、版本、revision、参数、参数摘要、模板摘要、展开指令与摘要；执行结果复制同一来源快照，重载后保持；Playbook 升版不改变既有排期或运行来源；旧任务、旧运行和旧存储摘要继续兼容；损坏 Playbook 日志 fail-closed，且不会阻断旧通用任务读取或运行。
+- 权限回归确认 Playbook 不改变 CLI 或工具参数，不自动授予权限或自动批准；通用 Tauri 直建命令仅接受精确 Playbook 绑定并强制 `enabled=false`、`approvalPending=false`、`sourceSessionId=null`，拒绝自由文本；Agent `schedule_task` 仍默认待确认，Autopilot 规则拒绝 Playbook 绑定。
+- 前端回归覆盖按需打开 Playbook 工作台、保存模板与参数、编辑旧版本时使用当前 aggregate revision 新建版本并保留参数说明、填写参数并显示后端展开预览、从预览传入默认停用的定时任务字段、启用任务，以及任务详情和运行历史只读显示版本、摘要、参数和实际指令内容。
+- PR #250 最终 head `1586f28409d0b9d24150c813fbc30af24e1ded52` 的 [Project quality `52770975512`](https://github.com/SophiaData/AgentTerm/actions/runs/52770975512) 通过：`changes`、`frontend`（格式、ESLint、TypeScript、前端测试、构建与契约检查）和 `rust-windows`（Rust fmt、clippy、测试及既有真实 CLI/HTTPS 验收）成功，macOS `quality (macos-latest)` 按暂停策略跳过；[PR #250](https://github.com/SophiaData/AgentTerm/pull/250) 已合入 `main`（`716e0641cf55f9afefcffff2cb84ffb10193db56`），主线 [Project quality `52772695264`](https://github.com/SophiaData/AgentTerm/actions/runs/52772695264) 通过。本机未运行测试、构建、lint、格式、检查、安装或打包；测试只使用临时存储、合成项目和合成指令，不访问真实凭据、网络、生产数据或其他工作树。
+
 ## 2026-12-30 · 手动新建会话的本次模型选择（任务 65，PR #248 已合入）
 
 - `sessionModel` 与 `WorkspaceStartView` 回归覆盖留空/空白使用 CLI 默认、模型别名/完整 ID/自有代理 ID 接受、选项样式与空白/控制字符/Windows cmd 元字符/长度边界拒绝、仅 Claude Code 与 Codex 可指定模型、非法输入禁用对应启动并显示明确错误、点击「使用 CLI 默认」清空、切换项目自动清理，以及不支持工具与历史接续不接收模型。

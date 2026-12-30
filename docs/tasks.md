@@ -1,7 +1,7 @@
 # AgentTerm 当前状态
 
 > 本文件是 2026-12-30 的项目级 NOW 入口。平台能力、已验证范围、限制和开放缺口只按本页下方 12-30 事实更新；单个任务细节以对应 handoff 为准。
-> 截至 2026-12-30，Windows x64 为可用测试版，macOS arm64 仍为构建预览且测试暂停。任务 65 的 [PR #248](https://github.com/SophiaData/AgentTerm/pull/248) 已合入 `main`（`cb1ee5d2bfeb340b0e2f440695c49f4440aad904`，主线 Project quality `52758745392` 通过）；任务 66 的 [PR #249](https://github.com/SophiaData/AgentTerm/pull/249) 已合入 `main`（最终 head `907017b092892db26f0462d8b42640bcb50be61c`，merge `73c39eb8ce7e796d332d04c868502f849670cffd`，主线 Project quality `52762415400` 通过）。任务 62 的 [PR #246](https://github.com/SophiaData/AgentTerm/pull/246) 目前仍为开放 PR，待合入。
+> 截至 2026-12-30，Windows x64 为可用测试版，macOS arm64 仍为构建预览且测试暂停。任务 65 的 [PR #248](https://github.com/SophiaData/AgentTerm/pull/248) 已合入 `main`（`cb1ee5d2bfeb340b0e2f440695c49f4440aad904`，主线 Project quality `52758745392` 通过）；任务 66 的 [PR #249](https://github.com/SophiaData/AgentTerm/pull/249) 已合入 `main`（最终 head `907017b092892db26f0462d8b42640bcb50be61c`，merge `73c39eb8ce7e796d332d04c868502f849670cffd`，主线 Project quality `52762415400` 通过）。任务 67 的 [PR #250](https://github.com/SophiaData/AgentTerm/pull/250) 已合入 `main`（最终 head `1586f28409d0b9d24150c813fbc30af24e1ded52`，merge `716e0641cf55f9afefcffff2cb84ffb10193db56`，主线 Project quality `52772695264` 通过）；任务 62 的 [PR #246](https://github.com/SophiaData/AgentTerm/pull/246) 目前仍为开放 PR，待合入。
 > Hologres 是可选数据源通道，因数据库级只读硬门未满足而保持关闭，不构成 AgentTerm 核心交付或开发开工阻塞。2026-12-04 状态入口、任务 1–48 开发流水与 12-28 总目标旧快照已迁入 [历史归档](context/history/task-status-snapshot-before-20261230.md)，历史索引见 [历史目录](context/history/README.md)。
 
 ## 当前能力表（2026-12-30）
@@ -13,6 +13,7 @@
 | 手动 CLI 会话        | 已支持                        | Claude Code、Codex、Agy 独立 PTY；WebView 重载后恢复标签并管理存活进程。任务 65 为 Claude Code / Codex 新建会话提供本次模型参数；任务 66 可把已就绪来源会话的说明追加到同项目或同工作树就绪 ACP 目标草稿，不自动发送。 |
 | 项目文件             | 已支持                        | 按需目录树、只读文本预览、刷新和系统资源管理器入口；不提供应用内编辑、删除或重命名。                                                                                                                                   |
 | 定时任务             | 已支持                        | Agent 在会话内创建，工作台查看、暂停、启用、立即运行、停止和删除；Windows 只直接启动 `.exe`。                                                                                                                          |
+| Playbook 与来源绑定  | 已支持                        | 自动化空间可保存不可变 Playbook，按精确版本与参数生成后端预览，再创建默认停用定时任务；任务与运行记录保留来源快照，旧任务兼容。Playbook 不改工具、数据、网络或审批权限，拒绝明显凭据样式但不保证识别全部凭据。         |
 | 主任务账本与持久队列 | 已支持                        | 单主任务占用、待核实恢复、人工完成/人工结束、任务历史、人工决定与外部回执核实；SQLite FIFO 持久队列、取消、数据库重开恢复、队首显式派发和单主任务容量约束已合入。                                                      |
 | 工作流、并行组与恢复 | 已支持                        | SQLite 工作流图、并行组、Worktree 写者租约、暂停/恢复前缀校验、状态未知失败关闭和单 WS 重放恢复；跨项目同时最多一个主任务。                                                                                            |
 | 数据任务与排障交付   | 已支持（MaxCompute）          | Teambition 只读来源导入与来源身份、MaxCompute 只读查询和同作业续查、六份建模草稿、统一排障报告、最终审查证据门禁与证据失效重检已合入；Hologres 通道仍关闭。                                                            |
@@ -33,7 +34,7 @@
 - 产品开放缺口包括真实业务系统写入与外部业务回执、实际移动设备、macOS arm64 真机、签名/公证及正式安装验收。Hologres 仅在独立 `data-mcp` 任务补齐数据库级只读负例后作为可选通道恢复；真实在线模型/账号不作为继续开发门槛。
 - 没有可靠工时基线，不承诺完成日期；每轮按 GitHub Actions 精确 head 和主线结果更新本页。
 
-## 当前任务记录（49–66）
+## 当前任务记录（49–67）
 
 以下保留当前台账编号记录；任务 1–48 与 2026-12-04 旧状态已迁入 [历史归档](context/history/task-status-snapshot-before-20261230.md)。
 
@@ -67,3 +68,5 @@
 <!-- 任务 66 保持独立编号。 -->
 
 66. **普通手动会话之间的草稿交接（[PR #249](https://github.com/SophiaData/AgentTerm/pull/249) 已合入）**。会话栏为已就绪来源提供「交接」，对话框只列出同项目或同工作树内已打开的其他会话；用户必须显式选择一个正在运行、状态明确、连接就绪的 ACP 目标并填写说明，预览按 UTF-8 限制 32 KiB，只包含双方名称、工具名、用户说明与人工核对提示。确认时重新校验会话状态后切换目标焦点，把预览追加到 ACP 对话或原始协议输入区已有草稿末尾，由用户人工核对后发送；不覆盖草稿、不自动发送、不新建会话、不调用 `worktree_handoff`、不改变后端权限或 Worktree 边界，也不复制本地路径、终端输出、凭据或原生上下文。来源/目标相同、跨项目/工作树、退出、状态未知、尚未就绪、正在结束、目标非 ACP 或用户切离目标时拒绝并失败关闭。源码提交 `c9803fa`、文档回填提交 `bcc85e6`、同步 `main` 后的合并提交 `db717e6819edce912fab65cd6b418861ac2b5b01` 与最终文档 head `907017b092892db26f0462d8b42640bcb50be61c` 的 Project quality `52746977525`、`52748477107`、`52759413811`、`52760874693` 均通过；PR #249 已合入 `main`（`73c39eb8ce7e796d332d04c868502f849670cffd`），主线 [Project quality `52762415400`](https://github.com/SophiaData/AgentTerm/actions/runs/52762415400) 通过，macOS 保持暂停。见[任务 66 交接](handoffs/task-66.md)。
+
+67. **本地版本化 Playbook 与定时任务来源绑定（[PR #250](https://github.com/SophiaData/AgentTerm/pull/250) 已合入）**。自动化空间提供本地不可变版本化 Playbook，可保存模板与最多 8 个有界文本参数、选择精确 ID/版本/revision、填写参数并查看后端展开预览，再从该版本创建默认停用的通用定时任务；Agent `schedule_task` 也支持传入精确绑定。界面直建入口仅接受精确 Playbook 绑定并强制默认停用，普通自由文本任务仍走 Agent 待确认入口。任务保存 Playbook ID、版本、revision、参数、参数/模板/展开指令摘要与展开后的指令，每次运行复制实际使用的同一来源快照，旧任务和旧运行继续兼容。新版本不改变既有排期或在途运行，Playbook 不改变 CLI、工具、数据、网络或审批权限；持久化自由文本拒绝明显凭据样式，并明确不保证识别全部凭据。最终 head `1586f28409d0b9d24150c813fbc30af24e1ded52` 的 Project quality `52770975512` 通过，PR 已合入 `main`（`716e0641cf55f9afefcffff2cb84ffb10193db56`），主线 Project quality `52772695264` 通过，macOS 保持暂停。见[任务 67 交接](handoffs/task-67.md)。

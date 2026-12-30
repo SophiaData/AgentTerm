@@ -164,4 +164,48 @@ describe("ScheduledTasks interactions", () => {
     await act(async () => rejectOld(new Error("obsolete error")));
     expect(screen.queryByText("obsolete error")).toBeNull();
   });
+
+  it("shows immutable Playbook binding and run provenance without editing it", async () => {
+    const binding = {
+      playbookId: "pb-1",
+      version: 2,
+      revision: 4,
+      parameters: { project: "数据仓库" },
+      parametersSha256: "a".repeat(64),
+      templateSha256: "b".repeat(64),
+      promptSha256: "c".repeat(64),
+    };
+    const traced = {
+      ...task,
+      enabled: true,
+      approvalPending: false,
+      prompt: "汇总 数据仓库 的发布状态",
+      playbook: binding,
+      runs: [
+        {
+          startedAtMs: 10,
+          finishedAtMs: 20,
+          status: "成功",
+          exitCode: 0,
+          output: "done",
+          playbook: {
+            ...binding,
+            prompt: "汇总 数据仓库 的发布状态",
+          },
+        },
+      ],
+    };
+    invoke.mockResolvedValueOnce([[traced], null]);
+    render(<ScheduledTasks onClose={vi.fn()} onNotice={vi.fn()} />);
+
+    expect(
+      (await screen.findAllByText(/Playbook pb-1 · v2 · r4/)).length,
+    ).toBeGreaterThanOrEqual(2);
+    expect(
+      screen.getByText(/参数摘要 aaaaaaaaaaaa · 指令摘要 cccccccccccc/),
+    ).toBeTruthy();
+    expect(
+      screen.getAllByText("汇总 数据仓库 的发布状态").length,
+    ).toBeGreaterThanOrEqual(2);
+  });
 });

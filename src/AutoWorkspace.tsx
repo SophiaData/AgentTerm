@@ -7,6 +7,7 @@ import AutoRuleForm, {
   type RuleFormValues,
 } from "./AutoRuleForm";
 import AutoRuleList from "./AutoRuleList";
+import PlaybookWorkspace from "./playbooks/PlaybookWorkspace";
 import {
   errorText,
   useAutopilotRules,
@@ -56,6 +57,7 @@ function AutoWorkspace({
   const [actionError, setActionError] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [playbookOpen, setPlaybookOpen] = useState(false);
   const [pending, setPending] = useState<Record<string, RulePending>>({});
   const [form, setForm] = useState<RuleFormValues>(() => ({
     ...EMPTY_RULE_FORM,
@@ -316,13 +318,22 @@ function AutoWorkspace({
           <span className="at-kicker">Automation · v2.1</span>
           <h1 id="auto-space-title">自动化</h1>
         </div>
-        <button
-          type="button"
-          className="at-subtle-button"
-          onClick={() => void load()}
-        >
-          刷新
-        </button>
+        <div className="autopilot-heading-actions">
+          <button
+            type="button"
+            className="at-subtle-button"
+            onClick={() => setPlaybookOpen((open) => !open)}
+          >
+            {playbookOpen ? "收起 Playbook" : "Playbook 与定时任务"}
+          </button>
+          <button
+            type="button"
+            className="at-subtle-button"
+            onClick={() => void load()}
+          >
+            刷新
+          </button>
+        </div>
       </div>
       {loadError ? (
         <div className="at-inline-error" role="alert">
@@ -365,6 +376,13 @@ function AutoWorkspace({
           onSave={() => void save()}
         />
       </div>
+      {playbookOpen ? (
+        <PlaybookWorkspace
+          projects={projects}
+          onNotice={setFeedback}
+          onClose={() => setPlaybookOpen(false)}
+        />
+      ) : null}
     </section>
   );
 }
