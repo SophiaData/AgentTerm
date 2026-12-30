@@ -2248,20 +2248,16 @@ fn background_pty_adapter_contract_preserves_split_utf8_and_explicit_offsets() {
         ("AGENTTERM_BACKGROUND_PTY", "1"),
         ("AGENTTERM_PTY_UTF8_FIXTURE", "1"),
     ]);
-    let health = http_raw(
-        daemon.port,
-        "GET",
-        "/healthz",
-        Some(&daemon.token),
-        None,
-    );
+    let health = http_raw(daemon.port, "GET", "/healthz", Some(&daemon.token), None);
     assert_eq!(health.status, 200);
     let health: Value = serde_json::from_str(&health.body).expect("healthz JSON");
-    assert!(health["features"]
-        .as_array()
-        .expect("healthz feature list")
-        .iter()
-        .any(|feature| feature.as_str() == Some(protocol::FEATURE_BACKGROUND_PTY)));
+    assert!(
+        health["features"]
+            .as_array()
+            .expect("healthz feature list")
+            .iter()
+            .any(|feature| feature.as_str() == Some(protocol::FEATURE_BACKGROUND_PTY))
+    );
 
     let client = daemon.client();
     let session_id = "session-73adapter-contract";
@@ -2321,12 +2317,7 @@ fn background_pty_adapter_contract_preserves_split_utf8_and_explicit_offsets() {
             .checked_duration_since(Instant::now())
             .expect("PTY adapter fixture ready before timeout");
         let event = ws.read_event(protocol::BACKGROUND_PTY_OUTPUT, remaining);
-        let bytes = decode_pty_output_event(
-            &event,
-            session_id,
-            &subscription_id,
-            &mut next_offset,
-        );
+        let bytes = decode_pty_output_event(&event, session_id, &subscription_id, &mut next_offset);
         answer_pty_terminal_queries_in_bytes(
             &client,
             session_id,
@@ -2350,12 +2341,7 @@ fn background_pty_adapter_contract_preserves_split_utf8_and_explicit_offsets() {
             .checked_duration_since(Instant::now())
             .expect("PTY adapter UTF-8 stream before timeout");
         let event = ws.read_event(protocol::BACKGROUND_PTY_OUTPUT, remaining);
-        let bytes = decode_pty_output_event(
-            &event,
-            session_id,
-            &subscription_id,
-            &mut next_offset,
-        );
+        let bytes = decode_pty_output_event(&event, session_id, &subscription_id, &mut next_offset);
         saw_split_utf8_event |= std::str::from_utf8(&bytes).is_err();
         emitted.extend_from_slice(&bytes);
     }
@@ -2434,9 +2420,7 @@ fn background_pty_utf8_fixture() {
                 output
                     .write_all("你".repeat(4000).as_bytes())
                     .expect("write UTF-8 fixture payload");
-                output
-                    .write_all(b"UTF8_DONE\r\n")
-                    .expect("write UTF8_DONE");
+                output.write_all(b"UTF8_DONE\r\n").expect("write UTF8_DONE");
                 output.flush().expect("flush UTF-8 fixture payload");
             }
             "quit" => return,

@@ -18,9 +18,9 @@ use serde_json::Value;
 use tauri::Emitter;
 use tungstenite::client::IntoClientRequest;
 use tungstenite::http::HeaderValue;
-use tungstenite::protocol::{Message, WebSocket, WebSocketConfig};
-use tungstenite::protocol::frame::coding::CloseCode;
 use tungstenite::protocol::CloseFrame;
+use tungstenite::protocol::frame::coding::CloseCode;
+use tungstenite::protocol::{Message, WebSocket, WebSocketConfig};
 
 const START_WAIT_ATTEMPTS: usize = 40;
 const RPC_CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
@@ -392,29 +392,35 @@ impl DaemonPtyConnection {
                 format!("无法连接 agenttermd PTY WS：{error}"),
             )
         })?;
-        stream.set_read_timeout(Some(RPC_IO_TIMEOUT)).map_err(|error| {
-            DaemonPtyStreamError::new(
-                DaemonPtyStreamErrorKind::Transport,
-                format!("无法设置 agenttermd PTY WS 读取超时：{error}"),
-            )
-        })?;
-        stream.set_write_timeout(Some(RPC_IO_TIMEOUT)).map_err(|error| {
-            DaemonPtyStreamError::new(
-                DaemonPtyStreamErrorKind::Transport,
-                format!("无法设置 agenttermd PTY WS 写入超时：{error}"),
-            )
-        })?;
+        stream
+            .set_read_timeout(Some(RPC_IO_TIMEOUT))
+            .map_err(|error| {
+                DaemonPtyStreamError::new(
+                    DaemonPtyStreamErrorKind::Transport,
+                    format!("无法设置 agenttermd PTY WS 读取超时：{error}"),
+                )
+            })?;
+        stream
+            .set_write_timeout(Some(RPC_IO_TIMEOUT))
+            .map_err(|error| {
+                DaemonPtyStreamError::new(
+                    DaemonPtyStreamErrorKind::Transport,
+                    format!("无法设置 agenttermd PTY WS 写入超时：{error}"),
+                )
+            })?;
         let config = WebSocketConfig::default()
             .max_message_size(Some(MAX_RPC_BYTES))
             .max_frame_size(Some(MAX_RPC_BYTES))
             .max_write_buffer_size(MAX_RPC_BYTES.saturating_mul(2));
-        let (mut socket, _) = tungstenite::client::client_with_config(request, stream, Some(config))
-            .map_err(|error| {
-                DaemonPtyStreamError::new(
-                    DaemonPtyStreamErrorKind::Transport,
-                    format!("agenttermd PTY WS 握手失败：{error}"),
-                )
-            })?;
+        let (mut socket, _) =
+            tungstenite::client::client_with_config(request, stream, Some(config)).map_err(
+                |error| {
+                    DaemonPtyStreamError::new(
+                        DaemonPtyStreamErrorKind::Transport,
+                        format!("agenttermd PTY WS 握手失败：{error}"),
+                    )
+                },
+            )?;
 
         let hello_id = "desktop-pty-hello";
         send_ws_request(&mut socket, hello_id, "hello", Value::Null)?;
@@ -450,30 +456,27 @@ impl DaemonPtyConnection {
                 "afterOffset": after_offset,
             }),
         )?;
-        let subscribe_result =
-            read_ws_response(&mut socket, &subscribe_id, &mut pending)?;
-        if subscribe_result.get("kind").and_then(Value::as_str)
-            != Some("BackgroundPtySubscription")
+        let subscribe_result = read_ws_response(&mut socket, &subscribe_id, &mut pending)?;
+        if subscribe_result.get("kind").and_then(Value::as_str) != Some("BackgroundPtySubscription")
         {
             return Err(DaemonPtyStreamError::new(
                 DaemonPtyStreamErrorKind::Protocol,
                 "agenttermd PTY 订阅响应类型无效",
             ));
         }
-        let subscription: protocol::BackgroundPtySubscription = serde_json::from_value(
-            subscribe_result.get("value").cloned().ok_or_else(|| {
+        let subscription: protocol::BackgroundPtySubscription =
+            serde_json::from_value(subscribe_result.get("value").cloned().ok_or_else(|| {
                 DaemonPtyStreamError::new(
                     DaemonPtyStreamErrorKind::Protocol,
                     "agenttermd PTY 订阅响应缺少 value",
                 )
-            })?,
-        )
-        .map_err(|error| {
-            DaemonPtyStreamError::new(
-                DaemonPtyStreamErrorKind::Protocol,
-                format!("agenttermd PTY 订阅响应无效：{error}"),
-            )
-        })?;
+            })?)
+            .map_err(|error| {
+                DaemonPtyStreamError::new(
+                    DaemonPtyStreamErrorKind::Protocol,
+                    format!("agenttermd PTY 订阅响应无效：{error}"),
+                )
+            })?;
         if subscription.session.session_id != session_id {
             return Err(DaemonPtyStreamError::new(
                 DaemonPtyStreamErrorKind::Protocol,
@@ -489,10 +492,7 @@ impl DaemonPtyConnection {
                     format!("无法设置 agenttermd PTY WS 轮询超时：{error}"),
                 )
             })?;
-        Ok((
-            Self { socket, pending },
-            subscription,
-        ))
+        Ok((Self { socket, pending }, subscription))
     }
 
     pub fn receive(&mut self) -> Result<Option<RpcEvent>, DaemonPtyStreamError> {
@@ -693,7 +693,10 @@ fn pty_close_error(frame: Option<CloseFrame>) -> DaemonPtyStreamError {
         if reason.is_empty() {
             format!("agenttermd PTY WS 已关闭（{}）", u16::from(frame.code))
         } else {
-            format!("agenttermd PTY WS 已关闭（{}）：{reason}", u16::from(frame.code))
+            format!(
+                "agenttermd PTY WS 已关闭（{}）：{reason}",
+                u16::from(frame.code)
+            )
         },
     )
 }

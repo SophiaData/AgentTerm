@@ -27,9 +27,7 @@ mod native_claude_tests;
 mod pty_process;
 
 use cli_history::*;
-use daemon_adapter::{
-    DaemonPtySessions, DaemonPtyStartRequest, route_through_daemon,
-};
+use daemon_adapter::{DaemonPtySessions, DaemonPtyStartRequest, route_through_daemon};
 #[cfg(windows)]
 pub(crate) use pty_process::WinJob;
 #[cfg(unix)]
@@ -1986,11 +1984,7 @@ pub fn start_session(
             )?;
             drop(reservation);
             if let Some(source_id) = confirmed_recovery_source_id {
-                state.record_end(
-                    &source_id,
-                    Some("已确认接续，原结果待核实".into()),
-                    None,
-                );
+                state.record_end(&source_id, Some("已确认接续，原结果待核实".into()), None);
             }
             return Ok(info);
         }

@@ -34,9 +34,7 @@ fn parse_daemon_pty_switch(value: Option<&str>) -> Result<bool, String> {
     match normalized.as_deref() {
         None | Some("") | Some("0") | Some("false") => Ok(false),
         Some("1") | Some("true") => Ok(true),
-        Some(_) => Err(format!(
-            "{DAEMON_PTY_ENV} 只能是 0、1、false 或 true"
-        )),
+        Some(_) => Err(format!("{DAEMON_PTY_ENV} 只能是 0、1、false 或 true")),
     }
 }
 
@@ -51,9 +49,7 @@ pub(super) fn route_through_daemon(tool_id: &str) -> Result<bool, String> {
     match std::env::var(DAEMON_PTY_ENV) {
         Ok(value) => parse_daemon_pty_switch(Some(&value)),
         Err(std::env::VarError::NotPresent) => Ok(false),
-        Err(std::env::VarError::NotUnicode(_)) => {
-            Err(format!("{DAEMON_PTY_ENV} 不是有效文本"))
-        }
+        Err(std::env::VarError::NotUnicode(_)) => Err(format!("{DAEMON_PTY_ENV} 不是有效文本")),
     }
 }
 
@@ -107,8 +103,7 @@ impl DaemonPtyBackend for RealDaemonPtyBackend {
         session_id: &str,
         after_offset: u64,
     ) -> Result<SubscribedDaemonPty, DaemonPtyStreamError> {
-        let (connection, subscription) =
-            DaemonPtyConnection::subscribe(session_id, after_offset)?;
+        let (connection, subscription) = DaemonPtyConnection::subscribe(session_id, after_offset)?;
         Ok(SubscribedDaemonPty {
             subscription,
             stream: Box::new(RealDaemonPtyStream { connection }),
@@ -320,9 +315,7 @@ impl DaemonPtySessions {
         }
         if subscription.reset_required {
             self.stop_after_failed_start(&request.session_id);
-            return Err(
-                "后台 PTY 初始输出流要求重置；按约束显式失败，不回退本地启动".to_string(),
-            );
+            return Err("后台 PTY 初始输出流要求重置；按约束显式失败，不回退本地启动".to_string());
         }
         if subscription.output_start_offset != 0 {
             self.stop_after_failed_start(&request.session_id);
@@ -431,9 +424,7 @@ impl DaemonPtySessions {
         }
         if snapshot.session.replay_start_offset != 0 {
             self.stop_after_failed_start(&request.session_id);
-            return Err(
-                "后台 PTY 在订阅前已退出且回放已裁剪，无法无损恢复输出".to_string(),
-            );
+            return Err("后台 PTY 在订阅前已退出且回放已裁剪，无法无损恢复输出".to_string());
         }
         let bytes = match decode_output_base64(&snapshot.output_base64) {
             Ok(bytes) => bytes,
@@ -485,9 +476,7 @@ impl DaemonPtySessions {
             protocol::BACKGROUND_PTY_STOP,
             json!({ "sessionId": session_id }),
         ) {
-            eprintln!(
-                "AgentTerm could not stop failed daemon PTY start {session_id}: {error}"
-            );
+            eprintln!("AgentTerm could not stop failed daemon PTY start {session_id}: {error}");
         }
     }
 
@@ -593,11 +582,9 @@ impl DaemonPtySessions {
             .backend
             .rpc(protocol::BACKGROUND_PTY_LIST, Value::Null)
             .ok()
-            .and_then(|value| decode_rpc_result::<Vec<BackgroundPtySession>>(
-                value,
-                "BackgroundPtySessions",
-            )
-            .ok())
+            .and_then(|value| {
+                decode_rpc_result::<Vec<BackgroundPtySession>>(value, "BackgroundPtySessions").ok()
+            })
             .map(|sessions| {
                 sessions
                     .into_iter()
@@ -641,9 +628,7 @@ impl DaemonPtySessions {
             if state.daemon_state == BackgroundPtyState::Exited {
                 return Err("会话不存在或已结束".to_string());
             }
-            if state.input_blocked
-                || state.daemon_state == BackgroundPtyState::StopFailed
-            {
+            if state.input_blocked || state.daemon_state == BackgroundPtyState::StopFailed {
                 return Err(INPUT_BLOCKED.to_string());
             }
         }
@@ -682,12 +667,7 @@ impl DaemonPtySessions {
         Ok(())
     }
 
-    pub(super) fn resize(
-        &self,
-        session_id: &str,
-        rows: u16,
-        cols: u16,
-    ) -> Result<(), String> {
+    pub(super) fn resize(&self, session_id: &str, rows: u16, cols: u16) -> Result<(), String> {
         if !self.contains(session_id) {
             return Err("会话不存在或已结束".to_string());
         }
@@ -745,9 +725,7 @@ impl DaemonPtySessions {
             json!({ "sessionId": session_id }),
         ) {
             Ok(_) => {}
-            Err(error)
-                if error.contains("不存在") || error.contains("NOT_FOUND") =>
-            {
+            Err(error) if error.contains("不存在") || error.contains("NOT_FOUND") => {
                 // The daemon may have evicted an already-exited retained entry.
             }
             Err(error) if error.contains("仍在运行") || error.contains("SESSION_RUNNING") => {
@@ -853,7 +831,10 @@ fn prepare_command(binary: &Path, args: Vec<String>) -> (String, Vec<String>) {
             clean_binary.to_string_lossy().into_owned(),
         ];
         wrapped.extend(args);
-        (windows_cmd_executable().to_string_lossy().into_owned(), wrapped)
+        (
+            windows_cmd_executable().to_string_lossy().into_owned(),
+            wrapped,
+        )
     } else {
         (clean_binary.to_string_lossy().into_owned(), args)
     }
@@ -882,8 +863,7 @@ fn decode_output_base64(value: &str) -> Result<Vec<u8>, String> {
 }
 
 fn is_exited_subscription_error(error: &DaemonPtyStreamError) -> bool {
-    error.rpc_code.as_deref() == Some("SESSION_EXITED")
-        || error.message.contains("已退出")
+    error.rpc_code.as_deref() == Some("SESSION_EXITED") || error.message.contains("已退出")
 }
 
 fn split_input_utf8(data: &str, limit: usize) -> Vec<&str> {
@@ -941,40 +921,19 @@ fn run_subscription(
         match stream.receive() {
             Ok(None) => continue,
             Ok(Some(event)) if event.method == protocol::BACKGROUND_PTY_OUTPUT => {
-                if let Err(failure) = apply_output_event(
-                    &session,
-                    &sink,
-                    &session_id,
-                    &subscription_id,
-                    event.params,
-                ) {
-                    fail_session(
-                        &session,
-                        &backend,
-                        &sink,
-                        &session_id,
-                        failure,
-                    );
+                if let Err(failure) =
+                    apply_output_event(&session, &sink, &session_id, &subscription_id, event.params)
+                {
+                    fail_session(&session, &backend, &sink, &session_id, failure);
                     return;
                 }
             }
             Ok(Some(event)) if event.method == protocol::BACKGROUND_PTY_EXIT => {
-                match apply_exit_event(
-                    &session,
-                    &sink,
-                    &session_id,
-                    &subscription_id,
-                    event.params,
-                ) {
+                match apply_exit_event(&session, &sink, &session_id, &subscription_id, event.params)
+                {
                     Ok(()) => return,
                     Err(failure) => {
-                        fail_session(
-                            &session,
-                            &backend,
-                            &sink,
-                            &session_id,
-                            failure,
-                        );
+                        fail_session(&session, &backend, &sink, &session_id, failure);
                         return;
                     }
                 }
@@ -984,13 +943,7 @@ fn run_subscription(
                 if session.stop.load(Ordering::SeqCst) {
                     return;
                 }
-                fail_session(
-                    &session,
-                    &backend,
-                    &sink,
-                    &session_id,
-                    error.into(),
-                );
+                fail_session(&session, &backend, &sink, &session_id, error.into());
                 return;
             }
         }
@@ -1004,35 +957,26 @@ fn apply_output_event(
     expected_subscription_id: &str,
     params: Value,
 ) -> Result<(), StreamFailure> {
-    let params: OutputEventParams = serde_json::from_value(params).map_err(|error| {
-        stream_failure(format!("后台 PTY 输出事件无效：{error}"), false)
-    })?;
+    let params: OutputEventParams = serde_json::from_value(params)
+        .map_err(|error| stream_failure(format!("后台 PTY 输出事件无效：{error}"), false))?;
     if params.session_id != expected_session_id
         || params.subscription_id != expected_subscription_id
     {
-        return Err(stream_failure(
-            "后台 PTY 输出事件标识不匹配",
-            false,
-        ));
+        return Err(stream_failure("后台 PTY 输出事件标识不匹配", false));
     }
     let bytes = decode_output_base64(&params.output_base64)
         .map_err(|error| stream_failure(error, false))?;
-    if params.end_offset.checked_sub(params.start_offset) != Some(bytes.len() as u64)
-    {
-        return Err(stream_failure(
-            "后台 PTY 输出事件长度与偏移不一致",
-            true,
-        ));
+    if params.end_offset.checked_sub(params.start_offset) != Some(bytes.len() as u64) {
+        return Err(stream_failure("后台 PTY 输出事件长度与偏移不一致", true));
     }
     let event = {
-        let mut state = session.shared.state.lock().map_err(|_| {
-            stream_failure("后台 PTY 会话状态暂时不可用", false)
-        })?;
+        let mut state = session
+            .shared
+            .state
+            .lock()
+            .map_err(|_| stream_failure("后台 PTY 会话状态暂时不可用", false))?;
         if !matches!(&state.local_status, LocalStatus::Running) {
-            return Err(stream_failure(
-                "后台 PTY 会话退出后仍收到输出事件",
-                false,
-            ));
+            return Err(stream_failure("后台 PTY 会话退出后仍收到输出事件", false));
         }
         if params.start_offset != state.raw_offset {
             return Err(stream_failure(
@@ -1070,9 +1014,8 @@ fn apply_exit_event(
     expected_subscription_id: &str,
     params: Value,
 ) -> Result<(), StreamFailure> {
-    let params: ExitEventParams = serde_json::from_value(params).map_err(|error| {
-        stream_failure(format!("后台 PTY 退出事件无效：{error}"), false)
-    })?;
+    let params: ExitEventParams = serde_json::from_value(params)
+        .map_err(|error| stream_failure(format!("后台 PTY 退出事件无效：{error}"), false))?;
     if params.session_id != expected_session_id
         || params.subscription_id != expected_subscription_id
         || params.session.session_id != expected_session_id
@@ -1080,16 +1023,15 @@ fn apply_exit_event(
         return Err(stream_failure("后台 PTY 退出事件标识不匹配", false));
     }
     if params.session.state != BackgroundPtyState::Exited {
-        return Err(stream_failure(
-            "后台 PTY 退出事件状态无效",
-            false,
-        ));
+        return Err(stream_failure("后台 PTY 退出事件状态无效", false));
     }
     let reason = daemon_exit_reason(&params.session);
     let tail_event = {
-        let mut state = session.shared.state.lock().map_err(|_| {
-            stream_failure("后台 PTY 会话状态暂时不可用", false)
-        })?;
+        let mut state = session
+            .shared
+            .state
+            .lock()
+            .map_err(|_| stream_failure("后台 PTY 会话状态暂时不可用", false))?;
         if params.session.offset != state.raw_offset {
             return Err(stream_failure(
                 format!(
@@ -1139,9 +1081,7 @@ fn fail_session(
         let Ok(mut state) = session.shared.state.lock() else {
             return;
         };
-        if matches!(&state.local_status, LocalStatus::Exited)
-            || state.exit_emitted
-        {
+        if matches!(&state.local_status, LocalStatus::Exited) || state.exit_emitted {
             return;
         }
         let tail = state.decoder.finish();
@@ -1250,12 +1190,10 @@ mod tests {
             match self.receiver.recv_timeout(Duration::from_millis(20)) {
                 Ok(result) => result,
                 Err(mpsc::RecvTimeoutError::Timeout) => Ok(None),
-                Err(mpsc::RecvTimeoutError::Disconnected) => Err(
-                    DaemonPtyStreamError::new(
-                        DaemonPtyStreamErrorKind::Closed,
-                        "测试输出流已关闭",
-                    ),
-                ),
+                Err(mpsc::RecvTimeoutError::Disconnected) => Err(DaemonPtyStreamError::new(
+                    DaemonPtyStreamErrorKind::Closed,
+                    "测试输出流已关闭",
+                )),
             }
         }
 
@@ -1343,13 +1281,13 @@ mod tests {
                     self.snapshot_state.lock().unwrap().clone(),
                 ])
                 .into_value()),
-                protocol::BACKGROUND_PTY_INPUT => Ok(RpcResult::BackgroundPtyInput(
-                    BackgroundPtyInputResult {
+                protocol::BACKGROUND_PTY_INPUT => {
+                    Ok(RpcResult::BackgroundPtyInput(BackgroundPtyInputResult {
                         session: self.snapshot_state.lock().unwrap().clone(),
                         bytes_written: params["data"].as_str().unwrap_or("").len(),
-                    },
-                )
-                .into_value()),
+                    })
+                    .into_value())
+                }
                 protocol::BACKGROUND_PTY_RESIZE
                 | protocol::BACKGROUND_PTY_BLOCK_INPUT
                 | protocol::BACKGROUND_PTY_STOP => Ok(RpcResult::BackgroundPtySession(
@@ -1377,10 +1315,7 @@ mod tests {
             self.event_senders.lock().unwrap().push(sender);
             let subscription = BackgroundPtySubscription {
                 subscription_id: "pty-sub-fake".to_string(),
-                session: synthetic_session(
-                    session_id,
-                    self.initial_output.len() as u64,
-                ),
+                session: synthetic_session(session_id, self.initial_output.len() as u64),
                 output_base64: BASE64.encode(&self.initial_output),
                 requested_offset: Some(after_offset),
                 output_start_offset: after_offset,
@@ -1481,9 +1416,11 @@ mod tests {
         let text = format!("你a🚀{}", "好".repeat(MAX_INPUT_REQUEST_BYTES));
         let chunks = split_input_utf8(&text, MAX_INPUT_REQUEST_BYTES);
         assert!(chunks.len() >= 2);
-        assert!(chunks
-            .iter()
-            .all(|chunk| !chunk.is_empty() && chunk.len() <= MAX_INPUT_REQUEST_BYTES));
+        assert!(
+            chunks
+                .iter()
+                .all(|chunk| !chunk.is_empty() && chunk.len() <= MAX_INPUT_REQUEST_BYTES)
+        );
         assert_eq!(chunks.concat(), text);
     }
 
@@ -1537,7 +1474,13 @@ mod tests {
                 == text.len()
         });
         let outputs = sink.outputs();
-        assert_eq!(outputs.iter().map(|event| event.data.as_str()).collect::<String>(), text);
+        assert_eq!(
+            outputs
+                .iter()
+                .map(|event| event.data.as_str())
+                .collect::<String>(),
+            text
+        );
         assert!(outputs.iter().all(|event| !event.data.contains('\u{FFFD}')));
         assert_eq!(outputs.last().unwrap().end_offset, text.len() as u64);
 
@@ -1546,10 +1489,12 @@ mod tests {
         assert_eq!(snapshot.data, text);
         assert_eq!(snapshot.offset, text.len() as u64);
         assert!(snapshot.running);
-        assert!(backend
-            .calls()
-            .iter()
-            .any(|(method, _)| method == protocol::BACKGROUND_PTY_SNAPSHOT));
+        assert!(
+            backend
+                .calls()
+                .iter()
+                .any(|(method, _)| method == protocol::BACKGROUND_PTY_SNAPSHOT)
+        );
     }
 
     #[test]
@@ -1563,10 +1508,12 @@ mod tests {
             .unwrap_err();
         assert!(error.contains("重置"));
         assert_eq!(backend.subscribe_count(), 1);
-        assert!(backend
-            .calls()
-            .iter()
-            .any(|(method, _)| method == protocol::BACKGROUND_PTY_STOP));
+        assert!(
+            backend
+                .calls()
+                .iter()
+                .any(|(method, _)| method == protocol::BACKGROUND_PTY_STOP)
+        );
         assert!(!sessions.contains("session-reset"));
     }
 
@@ -1587,9 +1534,12 @@ mod tests {
         assert!(exit.reason.contains("PTY stream queue full"));
         assert!(exit.reason.contains("未自动重置"));
         assert_eq!(backend.subscribe_count(), 1);
-        assert!(backend.calls().iter().any(|(method, _)| {
-            method == protocol::BACKGROUND_PTY_BLOCK_INPUT
-        }));
+        assert!(
+            backend
+                .calls()
+                .iter()
+                .any(|(method, _)| { method == protocol::BACKGROUND_PTY_BLOCK_INPUT })
+        );
         let snapshot_error = sessions.snapshot("session-overflow").unwrap_err();
         assert!(snapshot_error.contains("输出流失败"));
     }
@@ -1631,9 +1581,11 @@ mod tests {
             .map(|(_, params)| params["data"].as_str().unwrap().to_string())
             .collect();
         assert_eq!(inputs.concat(), data);
-        assert!(inputs
-            .iter()
-            .all(|input| input.len() <= MAX_INPUT_REQUEST_BYTES));
+        assert!(
+            inputs
+                .iter()
+                .all(|input| input.len() <= MAX_INPUT_REQUEST_BYTES)
+        );
     }
 
     #[test]
