@@ -173,7 +173,7 @@ impl WinJob {
         ok != 0 && in_job != 0
     }
 
-    fn active_process_count(&self) -> IoResult<u32> {
+    fn active_process_count(&self) -> std::io::Result<u32> {
         let mut accounting = BasicAccounting::default();
         let ok = unsafe {
             QueryInformationJobObject(
@@ -202,7 +202,7 @@ impl crate::JobControl for WinJob {
         self.contains(pid)
     }
 
-    fn active_process_count(&self) -> IoResult<u32> {
+    fn active_process_count(&self) -> std::io::Result<u32> {
         WinJob::active_process_count(self)
     }
 }
