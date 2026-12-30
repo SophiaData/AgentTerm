@@ -4,14 +4,13 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::task_document::{Assignment, AttemptState, Document, validate_assignments};
-use crate::task_relay::{Envelope, RelayError, ReportStatus, Ticket};
+use crate::task_relay::{Cli, Envelope, RelayError, ReportStatus, Ticket};
 
 /// Contract version carried by every automatic team report.
 const REPORT_VERSION: u32 = 2;
 const PROMPT_LIMIT: usize = 32 * 1024;
 const REPLY_LIMIT: usize = 1024;
 const SUMMARY_LIMIT: usize = 2048;
-const SESSION_LIMIT: usize = 256;
 const TEAM_STEPS: [&str; 6] = [
     "planner",
     "agent-1",
@@ -447,6 +446,7 @@ fn check_report(
 /// validate_assignments is InvalidPlan. Every successful parse returns the
 /// SHA-256 hex digest of the raw session identifier, never the identifier.
 pub(crate) fn parse(
+    cli: Cli,
     bytes: &[u8],
     ticket: &Ticket,
     step_id: &str,
@@ -456,16 +456,7 @@ pub(crate) fn parse(
     if bytes.len() > crate::task_process::OUTPUT_LIMIT {
         return Err(invalid());
     }
-    let envelope: Envelope = serde_json::from_slice(bytes).map_err(|_| invalid())?;
-    if envelope.kind != "result"
-        || envelope.subtype != "success"
-        || envelope.is_error
-        || envelope.session_id.trim().is_empty()
-        || envelope.session_id.len() > SESSION_LIMIT
-        || envelope.session_id.chars().any(char::is_control)
-    {
-        return Err(invalid());
-    }
+    let envelope = Envelope::decode(cli, bytes)?;
     let role = StepRole::parse(step_id).ok_or_else(invalid)?;
     let session_hash = format!("{:x}", Sha256::digest(envelope.session_id.as_bytes()));
     let result = envelope.result.as_str();
@@ -673,6 +664,20 @@ mod tests {
         .expect("envelope JSON")
     }
 
+    fn codex_envelope(result: &str, session: &str) -> Vec<u8> {
+        [
+            json!({"type": "thread.started", "thread_id": session}),
+            json!({"type": "turn.started"}),
+            json!({"type": "item.completed", "item": {"id": "item_0", "type": "agent_message", "text": result}}),
+            json!({"type": "turn.completed"}),
+        ]
+        .iter()
+        .map(Value::to_string)
+        .collect::<Vec<_>>()
+        .join("\n")
+        .into_bytes()
+    }
+
     fn parse_wire(
         value: &Value,
         step_id: &str,
@@ -680,6 +685,7 @@ mod tests {
         session: &str,
     ) -> Result<(ReportStatus, String, Vec<Assignment>, String), RelayError> {
         parse(
+            Cli::Claude,
             &envelope(&value.to_string(), session),
             &ticket(),
             step_id,
@@ -751,6 +757,7 @@ mod tests {
             }
         }
         let parsed = parse(
+            Cli::Claude,
             &envelope(example, "planner-session"),
             &ticket(),
             "planner",
@@ -816,6 +823,7 @@ mod tests {
         assert!(contract.get("assignments").is_none());
         let example = text.rsplit_once("response_contract=").unwrap().1;
         let parsed = parse(
+            Cli::Claude,
             &envelope(example, "agent-2-session"),
             &ticket(),
             "agent-2",
@@ -889,6 +897,7 @@ mod tests {
         assert!(contract.get("assignments").is_none());
         let example = text.rsplit_once("response_contract=").unwrap().1;
         let parsed = parse(
+            Cli::Claude,
             &envelope(example, "reviewer-session"),
             &ticket(),
             "team-reviewer",
@@ -1393,26 +1402,26 @@ mod tests {
         ];
         for bytes in cases {
             assert_eq!(
-                parse(&bytes, &ticket(), "agent-1", "3:9:3").unwrap_err(),
+                parse(Cli::Claude, &bytes, &ticket(), "agent-1", "3:9:3").unwrap_err(),
                 RelayError::UnverifiedReport
             );
         }
         let mut oversized = envelope(&result, "session-x");
         oversized.resize(crate::task_process::OUTPUT_LIMIT + 1, b' ');
         assert_eq!(
-            parse(&oversized, &ticket(), "agent-1", "3:9:3").unwrap_err(),
+            parse(Cli::Claude, &oversized, &ticket(), "agent-1", "3:9:3").unwrap_err(),
             RelayError::UnverifiedReport
         );
         let good = envelope(&result, "session-x");
         assert_eq!(
-            parse(&good, &ticket(), "worker", "3:9:3").unwrap_err(),
+            parse(Cli::Claude, &good, &ticket(), "worker", "3:9:3").unwrap_err(),
             RelayError::UnverifiedReport
         );
         assert_eq!(
-            parse(&good, &ticket(), "agent-5", "3:9:3").unwrap_err(),
+            parse(Cli::Claude, &good, &ticket(), "agent-5", "3:9:3").unwrap_err(),
             RelayError::UnverifiedReport
         );
-        assert!(parse(&good, &ticket(), "agent-1", "3:9:3").is_ok());
+        assert!(parse(Cli::Claude, &good, &ticket(), "agent-1", "3:9:3").is_ok());
     }
 
     #[test]
@@ -1420,6 +1429,7 @@ mod tests {
         let duplicated = r#"{"version":2,"version":2,"task_id":"task-1","generation":3,"dispatch_id":"3:9:2","step_id":"planner","status":"blocked","summary":"回报"}"#;
         assert_eq!(
             parse(
+                Cli::Claude,
                 &envelope(duplicated, "session-x"),
                 &ticket(),
                 "planner",
@@ -1431,6 +1441,7 @@ mod tests {
         let duplicated_assignments = r#"{"version":2,"task_id":"task-1","generation":3,"dispatch_id":"3:9:2","step_id":"planner","status":"ready","summary":"回报","assignments":[{"title":"一","title":"二","assignee":"a","acceptance":"b"}]}"#;
         assert_eq!(
             parse(
+                Cli::Claude,
                 &envelope(duplicated_assignments, "session-x"),
                 &ticket(),
                 "planner",
@@ -1442,6 +1453,7 @@ mod tests {
         let trailing = format!("{} extra", report("planner", "3:9:2", "blocked", "回报"));
         assert_eq!(
             parse(
+                Cli::Claude,
                 &envelope(&trailing, "session-x"),
                 &ticket(),
                 "planner",
@@ -1450,5 +1462,46 @@ mod tests {
             .unwrap_err(),
             RelayError::UnverifiedReport
         );
+    }
+
+    #[test]
+    fn codex_jsonl_accepts_complete_turn_and_rejects_incomplete_malformed_or_out_of_order_events() {
+        let report = report("agent-1", "3:9:3", "ready", "回报").to_string();
+        let valid = codex_envelope(&report, "codex-session");
+        let parsed = parse(Cli::Codex, &valid, &ticket(), "agent-1", "3:9:3").unwrap();
+        assert_eq!(parsed.0, ReportStatus::Ready);
+        assert_eq!(parsed.3, digest("codex-session"));
+
+        let lines: Vec<&str> = std::str::from_utf8(&valid).unwrap().lines().collect();
+        assert_eq!(lines.len(), 4);
+        let mut half_line = lines[..3].to_vec();
+        half_line.push(&lines[3][..lines[3].len() - 1]);
+        half_line.push(lines[3]);
+        let half_line = half_line.join("\n");
+        let mut invalid_json = lines[..3].to_vec();
+        invalid_json.push("{");
+        invalid_json.push(lines[3]);
+        let invalid_json = invalid_json.join("\n");
+        let invalid = [
+            lines[..3].join("\n"),
+            lines[..1]
+                .iter()
+                .chain([&lines[2], &lines[1], &lines[3]])
+                .copied()
+                .collect::<Vec<_>>()
+                .join("\n"),
+            half_line,
+            invalid_json,
+            format!(
+                "{}\n{{\"type\":\"turn.started\"}}",
+                std::str::from_utf8(&valid).unwrap()
+            ),
+        ];
+        for bytes in invalid {
+            assert_eq!(
+                parse(Cli::Codex, bytes.as_bytes(), &ticket(), "agent-1", "3:9:3").unwrap_err(),
+                RelayError::UnverifiedReport
+            );
+        }
     }
 }

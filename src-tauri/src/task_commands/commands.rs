@@ -594,6 +594,7 @@ pub fn dispatch_controlled_task(
 }
 
 #[tauri::command(async)]
+#[allow(clippy::too_many_arguments)] // Tauri injects state beside the IPC args.
 pub fn dispatch_team_task(
     state: tauri::State<'_, TaskLedgerState>,
     sessions: tauri::State<'_, SessionManager>,
@@ -627,8 +628,8 @@ pub fn dispatch_team_task(
     }
     let info = sessions
         .session_info(&session_id)
-        .map_err(|_| "关联的 Claude Code 会话不存在或已经结束".to_string())?;
-    crate::task_dispatch::validate_controlled_dispatch(
+        .map_err(|_| "关联的 CLI 会话不存在或已经结束".to_string())?;
+    let cli = crate::task_dispatch::validate_controlled_dispatch(
         &snapshot,
         &document,
         &info,
@@ -637,9 +638,6 @@ pub fn dispatch_team_task(
         generation,
         expected_revision,
     )?;
-    if info.tool_id != "claude" {
-        return Err("自动团队流程当前仅支持已关联的 Claude Code 会话".into());
-    }
     let step = crate::task_relay::team_next_step_for_command(&document, reply.as_deref())?;
     let _ = crate::task_team::prompt(
         &crate::task_relay::Ticket {
@@ -670,8 +668,8 @@ pub fn dispatch_team_task(
     let plan = crate::task_relay::Plan {
         project_dir,
         goal: document.plan.goal,
-        worker: crate::task_relay::Cli::Claude,
-        reviewer: crate::task_relay::Cli::Claude,
+        worker: cli,
+        reviewer: cli,
         timeout: std::time::Duration::from_secs(300),
     };
     drop(runtime);

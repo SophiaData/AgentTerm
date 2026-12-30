@@ -773,6 +773,34 @@ fn controlled_dispatch_requires_a_matching_live_session_link() {
 }
 
 #[test]
+fn controlled_dispatch_resolves_codex_sessions_to_the_codex_relay() {
+    for tool_id in ["codex", "codex-cli"] {
+        let (snapshot, mut document, mut info) = controlled_dispatch_fixture(None);
+        info.tool_id = tool_id.into();
+        info.tool_name = "Codex".into();
+        document.session_link = Some(SessionLink {
+            id: info.id.clone(),
+            tool_id: info.tool_id.clone(),
+            tool_name: info.tool_name.clone(),
+            project_path: info.project_path.clone(),
+        });
+        assert_eq!(
+            validate_controlled_dispatch(
+                &snapshot,
+                &document,
+                &info,
+                &info.id,
+                "task-controlled",
+                1,
+                2,
+            )
+            .unwrap(),
+            Cli::Codex
+        );
+    }
+}
+
+#[test]
 fn controlled_dispatch_rejects_stale_revision_cross_project_and_unsupported_tool() {
     let link = SessionLink {
         id: "session-controlled".into(),

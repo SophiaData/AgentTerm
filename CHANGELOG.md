@@ -2,6 +2,14 @@
 
 > 给老板看的白话流水账：每完成一个功能记一条，新条目在最上面。
 
+## 未发布：自动团队流程支持 Codex 会话
+
+- 自动拆解、补充回复、恢复后继续与后端团队接力按任务关联的 Claude Code 或 Codex 会话分派；Agy、会话不匹配、跨项目、旧 revision 等仍拒绝。
+- Codex 团队回报复用结构化 JSONL 校验，按线程启动、轮次开始、完成事件和完成顺序解析；缺少完成标记、半行或非法 JSON、事件乱序及完成后的尾随事件进入未核实，不当作成功。
+- 回归使用隔离假 CLI 覆盖只读沙箱、Web 搜索关闭、禁用子代理、JSON 输出、四个全新会话顺序和 session hash 不落原始 ID；另覆盖 Codex 自动拆解、等待补充、继续运行、切换 CLI 拒绝及按所选 CLI 显示费用。全程不涉及真实登录、账号、Cookie、Token 或线上模型。
+- 本机未运行测试、构建、lint、格式、检查、安装或打包，完整验证交由本 PR 的 GitHub Actions；macOS 保持暂停。
+- [PR #233](https://github.com/SophiaData/AgentTerm/pull/233) 的源码提交 `26221f18a11db3aea6362249b3d9ed73ace4668e` 已通过 [Project quality 52648893589](https://github.com/SophiaData/AgentTerm/actions/runs/52648893589)，等待主会话复审与合并。
+
 ## 未发布：Hologres 只读查询硬门核验（暂不启用）
 
 - 核对本地 `data-mcp` `master`（`d4ce98f3c01f20fd194f3bf9365cfbdae260599b`）：Hologres 查询服务以 `autocommit=True` 建立连接并直接执行 SQL，没有配置数据库级只读事务或证明只读账号边界。SQL 文本策略也明确说明它是保守词法检查，不能代替数据库授权边界。

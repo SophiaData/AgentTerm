@@ -8,6 +8,7 @@ import {
   phaseLabels,
   phaseMessages,
   recoveryObservationLabels,
+  teamCliLabel,
   teamRoleLabel,
   type Preview,
   type WorkbenchView,
@@ -142,6 +143,7 @@ export function TaskCardView({
     canContinueTeam,
     teamSteps,
   } = model;
+  const teamCli = teamCliLabel(sessionLink?.toolId ?? currentSession?.toolId);
   return (
     <article className="task-card">
       <div className="task-heading">
@@ -371,7 +373,7 @@ export function TaskCardView({
                 {busy ? "正在提交…" : "继续自动协作"}
               </button>
               <span>
-                从下一步骤继续，已回报的步骤不会重跑；继续运行会消耗 Claude
+                从下一步骤继续，已回报的步骤不会重跑；继续运行会消耗 {teamCli}{" "}
                 会话费用，回报不代表审批通过。
               </span>
             </div>
@@ -432,7 +434,8 @@ export function TaskCardView({
             </div>
           ) : document && sessionLink && isReservation(active.phase) ? (
             <p className="tool-detail">
-              选择已关联且仍运行中的 Claude Code 会话后，才会显示受控执行入口。
+              选择已关联且仍运行中的 Claude Code 或 Codex
+              会话后，才会显示受控执行入口。
             </p>
           ) : null}
           {canTeamDispatch ? (
@@ -440,7 +443,7 @@ export function TaskCardView({
               <p className="tool-detail">
                 自动拆解会先规划 1–4
                 个有序分工，再逐步执行并做最终审查；仅依据给定材料，会消耗
-                Claude 会话费用，回报不代表审批通过。
+                {teamCli} 会话费用，回报不代表审批通过。
               </p>
               <p className="tool-detail">
                 每个角色使用全新会话；任一角色等待补充时流程会暂停，回答后只重试所问步骤。
@@ -475,7 +478,7 @@ export function TaskCardView({
                 </span>
               </div>
               <p className="tool-detail">
-                每个角色使用全新会话。仅依据给定材料，继续运行会消耗 Claude
+                每个角色使用全新会话。仅依据给定材料，继续运行会消耗 {teamCli}{" "}
                 会话费用；回报不代表审批通过或任务完成。
               </p>
               <p className="tool-detail">
@@ -498,6 +501,7 @@ export function TaskCardView({
                 replyBlocker={replyBlocker}
                 latestAttemptStepId={latestAttempt?.stepId ?? ""}
                 replyRounds={replyRounds}
+                cliLabel={teamCli}
                 onReplyTeam={onReplyTeam}
               />
               <ol className="task-steps">

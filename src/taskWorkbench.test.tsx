@@ -1034,7 +1034,7 @@ describe("task workbench", () => {
     expect(html).toContain("此步骤未通过");
     expect(html).not.toContain("验收未通过");
   });
-  it("offers automatic team dispatch only for an untouched reservation with a live bound Claude session", () => {
+  it("offers automatic team dispatch only for an untouched reservation with a live bound team session", () => {
     const current = linkedReserved();
     const render = (
       target: WorkbenchView = current,
@@ -1068,6 +1068,21 @@ describe("task workbench", () => {
     expect(
       render(current, { ...linkedSession, toolId: "codex", toolName: "Codex" }),
     ).not.toContain("自动拆解并派发");
+    const codex = {
+      ...linkedSession,
+      toolId: "codex",
+      toolName: "Codex",
+    };
+    const codexTask = linkedReserved();
+    codexTask.document!.sessionLink = { ...codex };
+    const codexHtml = render(codexTask, codex);
+    expect(codexHtml).toContain("自动拆解并派发");
+    expect(codexHtml).toContain("Codex 会话费用");
+    expect(codexHtml).not.toContain("Claude 会话费用");
+    const agy = { ...linkedSession, toolId: "agy", toolName: "Agy" };
+    const agyTask = linkedReserved();
+    agyTask.document!.sessionLink = { ...agy };
+    expect(render(agyTask, agy)).not.toContain("自动拆解并派发");
 
     delete current.document!.sessionLink;
     expect(render()).not.toContain("自动拆解并派发");
@@ -1082,8 +1097,14 @@ describe("task workbench", () => {
     recovering.ledger.active!.recoveryRequired = true;
     expect(render(recovering)).not.toContain("自动拆解并派发");
   });
-  it("submits team decomposition with reply null only after the explicit button click", async () => {
+  it("submits Codex team decomposition with reply null only after the explicit button click", async () => {
+    const codex = {
+      ...linkedSession,
+      toolId: "codex",
+      toolName: "Codex",
+    };
     const reserved = linkedReserved();
+    reserved.document!.sessionLink = { ...codex };
     const dispatched: WorkbenchView = {
       ...reserved,
       ledger: {
@@ -1113,7 +1134,7 @@ describe("task workbench", () => {
             onDraftChange={() => {}}
             onAddProject={() => {}}
             onRefreshProjects={() => {}}
-            currentSession={linkedSession}
+            currentSession={codex}
             onOpenWorktreeReview={() => {}}
           />,
         );
@@ -1135,6 +1156,72 @@ describe("task workbench", () => {
           "自动拆解请求已提交，仅表示已受理；正在回读团队进度。",
         ),
       ).toBeTruthy();
+    } finally {
+      cleanup();
+      invoke.mockReset();
+    }
+  });
+  it("submits a Codex team reply with the linked session and current revision", async () => {
+    const codex = {
+      ...linkedSession,
+      toolId: "codex",
+      toolName: "Codex",
+    };
+    const blocked = blockedTeamView();
+    blocked.document!.sessionLink = { ...codex };
+    const replied: WorkbenchView = {
+      ...blocked,
+      ledger: {
+        ...blocked.ledger,
+        revision: 6,
+        active: { ...blocked.ledger.active!, phase: "running" },
+      },
+      document: {
+        ...blocked.document!,
+        revision: 5,
+        events: [
+          ...blocked.document!.events,
+          teamReplyEvent("1:7:3", 15, "agent-1", "补充只读范围"),
+        ],
+      },
+      dispatchActive: true,
+    };
+    invoke
+      .mockResolvedValueOnce(blocked)
+      .mockResolvedValueOnce(replied)
+      .mockResolvedValue({ ...replied, dispatchActive: false });
+    try {
+      await act(async () => {
+        render(
+          <TaskWorkbench
+            projects={[]}
+            projectBusy={false}
+            projectError={null}
+            draft={emptyPlan()}
+            onDraftChange={() => {}}
+            onAddProject={() => {}}
+            onRefreshProjects={() => {}}
+            currentSession={codex}
+            onOpenWorktreeReview={() => {}}
+          />,
+        );
+      });
+      fireEvent.change(screen.getByLabelText("你的回复"), {
+        target: { value: "补充只读范围" },
+      });
+      await act(async () => {
+        fireEvent.click(
+          screen.getByRole("button", { name: "提交回复并重试当前步骤" }),
+        );
+      });
+      expect(invoke).toHaveBeenCalledWith("dispatch_team_task", {
+        taskId: "task-1",
+        generation: 1,
+        expectedRevision: 5,
+        sessionId: "session-1",
+        reply: "补充只读范围",
+      });
+      await waitFor(() => expect(invoke).toHaveBeenCalledTimes(3));
     } finally {
       cleanup();
       invoke.mockReset();
@@ -1280,6 +1367,17 @@ describe("task workbench", () => {
     expect(
       render(blocked, { ...linkedSession, toolId: "codex", toolName: "Codex" }),
     ).not.toContain("提交回复并重试当前步骤");
+    const codex = {
+      ...linkedSession,
+      toolId: "codex",
+      toolName: "Codex",
+    };
+    const codexBlocked = blockedTeamView();
+    codexBlocked.document!.sessionLink = { ...codex };
+    const codexHtml = render(codexBlocked, codex);
+    expect(codexHtml).toContain("提交回复并重试当前步骤");
+    expect(codexHtml).toContain("Codex 会话费用");
+    expect(codexHtml).not.toContain("Claude 会话费用");
     expect(
       render(blocked, { ...linkedSession, id: "session-2" }),
     ).not.toContain("提交回复并重试当前步骤");
@@ -1623,6 +1721,17 @@ describe("task workbench", () => {
     expect(plannerHtml).not.toContain("自动拆解并派发");
     expect(plannerHtml).not.toContain("提交回复并重试当前步骤");
     expect(renderHtml(agentDone)).toContain("继续自动协作");
+    const codex = {
+      ...linkedSession,
+      toolId: "codex",
+      toolName: "Codex",
+    };
+    const codexPlanner = recovered([teamPlannerStart, teamPlannerReported]);
+    codexPlanner.document!.sessionLink = { ...codex };
+    const codexHtml = renderHtml(codexPlanner, codex);
+    expect(codexHtml).toContain("继续自动协作");
+    expect(codexHtml).toContain("Codex 会话费用");
+    expect(codexHtml).not.toContain("Claude 会话费用");
 
     const blocked = recovered([
       teamPlannerStart,
