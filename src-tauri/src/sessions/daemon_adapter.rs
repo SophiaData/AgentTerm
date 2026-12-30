@@ -6,8 +6,8 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use agentterm_core::protocol::{
-    self, BackgroundPtyInputResult, BackgroundPtySession, BackgroundPtySnapshot,
-    BackgroundPtyState, BackgroundPtySubscription, RpcEvent,
+    self, BackgroundPtySession, BackgroundPtySnapshot, BackgroundPtyState,
+    BackgroundPtySubscription, RpcEvent,
 };
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
@@ -270,7 +270,7 @@ impl DaemonPtySessions {
             return Err("会话已存在，请换一个会话再启动".to_string());
         }
 
-        let (program, args) = prepare_command(&request.binary, request.args);
+        let (program, args) = prepare_command(&request.binary, request.args.clone());
         let started_value = self
             .backend
             .rpc(
@@ -289,13 +289,25 @@ impl DaemonPtySessions {
             match decode_rpc_result(started_value, "BackgroundPtySession") {
                 Ok(started) => started,
                 Err(error) => {
-                    self.stop_after_failed_start(&request.session_id);
-                    return Err(error);
+                    return Err(self.cleanup_failed_start(
+                        &request.session_id,
+                        &request,
+                        error,
+                        true,
+                    ));
                 }
             };
         if started.session_id != request.session_id {
-            self.stop_after_failed_start(&request.session_id);
-            return Err("agenttermd 返回的后台 PTY 会话标识不匹配".to_string());
+            let failure = format!(
+                "agenttermd 返回的后台 PTY 会话标识不匹配（请求 {}，实际 {}）",
+                request.session_id, started.session_id
+            );
+            return Err(self.cleanup_failed_start(
+                &started.session_id,
+                &request,
+                failure,
+                false,
+            ));
         }
 
         let subscribed = match self.backend.subscribe(&request.session_id, 0) {
@@ -304,35 +316,66 @@ impl DaemonPtySessions {
                 return self.finish_fast_exit(request, error);
             }
             Err(error) => {
-                self.stop_after_failed_start(&request.session_id);
-                return Err(format!("无法订阅后台 PTY 输出流：{error}"));
+                let failure = format!("无法订阅后台 PTY 输出流：{error}");
+                return Err(self.cleanup_failed_start(
+                    &request.session_id,
+                    &request,
+                    failure,
+                    true,
+                ));
             }
         };
         let subscription = subscribed.subscription;
         if subscription.session.session_id != request.session_id {
-            self.stop_after_failed_start(&request.session_id);
-            return Err("后台 PTY 订阅响应的会话标识不匹配".to_string());
-        }
-        if subscription.reset_required {
-            self.stop_after_failed_start(&request.session_id);
-            return Err("后台 PTY 初始输出流要求重置；按约束显式失败，不回退本地启动".to_string());
-        }
-        if subscription.output_start_offset != 0 {
-            self.stop_after_failed_start(&request.session_id);
-            return Err(format!(
-                "后台 PTY 初始输出偏移不连续（期望 0，实际 {}）；按约束显式失败",
-                subscription.output_start_offset
+            return Err(self.cleanup_failed_start(
+                &request.session_id,
+                &request,
+                "后台 PTY 订阅响应的会话标识不匹配".to_string(),
+                true,
             ));
         }
-        let initial_bytes = decode_output_base64(&subscription.output_base64)
-            .map_err(|error| self.start_failure_with_cleanup(&request.session_id, error))?;
+        if subscription.reset_required {
+            return Err(self.cleanup_failed_start(
+                &request.session_id,
+                &request,
+                "后台 PTY 初始输出流要求重置；按约束显式失败，不回退本地启动".to_string(),
+                true,
+            ));
+        }
+        if subscription.output_start_offset != 0 {
+            let failure = format!(
+                "后台 PTY 初始输出偏移不连续（期望 0，实际 {}）；按约束显式失败",
+                subscription.output_start_offset
+            );
+            return Err(self.cleanup_failed_start(
+                &request.session_id,
+                &request,
+                failure,
+                true,
+            ));
+        }
+        let initial_bytes = match decode_output_base64(&subscription.output_base64) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                return Err(self.cleanup_failed_start(
+                    &request.session_id,
+                    &request,
+                    error,
+                    true,
+                ));
+            }
+        };
         if initial_bytes.len() as u64
             != subscription
                 .output_end_offset
                 .saturating_sub(subscription.output_start_offset)
         {
-            self.stop_after_failed_start(&request.session_id);
-            return Err("后台 PTY 初始回放长度与偏移不一致".to_string());
+            return Err(self.cleanup_failed_start(
+                &request.session_id,
+                &request,
+                "后台 PTY 初始回放长度与偏移不一致".to_string(),
+                true,
+            ));
         }
 
         let mut state = new_session_state(&request, BackgroundPtyState::Running);
@@ -379,18 +422,15 @@ impl DaemonPtySessions {
                 Ok(info)
             }
             Err(error) => {
-                if let Ok(mut sessions) = self.sessions.lock() {
-                    sessions.remove(&request.session_id);
-                }
-                self.stop_after_failed_start(&request.session_id);
-                Err(format!("无法启动后台 PTY 输出线程：{error}"))
+                let failure = format!("无法启动后台 PTY 输出线程：{error}");
+                Err(self.cleanup_failed_start(
+                    &request.session_id,
+                    &request,
+                    failure,
+                    true,
+                ))
             }
         }
-    }
-
-    fn start_failure_with_cleanup(&self, session_id: &str, error: String) -> String {
-        self.stop_after_failed_start(session_id);
-        error
     }
 
     fn finish_fast_exit(
@@ -404,9 +444,14 @@ impl DaemonPtySessions {
         ) {
             Ok(value) => value,
             Err(error) => {
-                self.stop_after_failed_start(&request.session_id);
-                return Err(format!(
+                let failure = format!(
                     "无法订阅后台 PTY 输出流（{subscribe_error}），且无法读取退出快照：{error}"
+                );
+                return Err(self.cleanup_failed_start(
+                    &request.session_id,
+                    &request,
+                    failure,
+                    true,
                 ));
             }
         };
@@ -414,28 +459,49 @@ impl DaemonPtySessions {
             match decode_rpc_result(snapshot_value, "BackgroundPtySnapshot") {
                 Ok(snapshot) => snapshot,
                 Err(error) => {
-                    self.stop_after_failed_start(&request.session_id);
-                    return Err(error);
+                    return Err(self.cleanup_failed_start(
+                        &request.session_id,
+                        &request,
+                        error,
+                        true,
+                    ));
                 }
             };
         if snapshot.session.state != BackgroundPtyState::Exited {
-            self.stop_after_failed_start(&request.session_id);
-            return Err(format!("无法订阅后台 PTY 输出流：{subscribe_error}"));
+            let failure = format!("无法订阅后台 PTY 输出流：{subscribe_error}");
+            return Err(self.cleanup_failed_start(
+                &request.session_id,
+                &request,
+                failure,
+                true,
+            ));
         }
         if snapshot.session.replay_start_offset != 0 {
-            self.stop_after_failed_start(&request.session_id);
-            return Err("后台 PTY 在订阅前已退出且回放已裁剪，无法无损恢复输出".to_string());
+            return Err(self.cleanup_failed_start(
+                &request.session_id,
+                &request,
+                "后台 PTY 在订阅前已退出且回放已裁剪，无法无损恢复输出".to_string(),
+                true,
+            ));
         }
         let bytes = match decode_output_base64(&snapshot.output_base64) {
             Ok(bytes) => bytes,
             Err(error) => {
-                self.stop_after_failed_start(&request.session_id);
-                return Err(error);
+                return Err(self.cleanup_failed_start(
+                    &request.session_id,
+                    &request,
+                    error,
+                    true,
+                ));
             }
         };
         if bytes.len() != snapshot.session.replay_bytes {
-            self.stop_after_failed_start(&request.session_id);
-            return Err("后台 PTY 退出快照长度与回放字节数不一致".to_string());
+            return Err(self.cleanup_failed_start(
+                &request.session_id,
+                &request,
+                "后台 PTY 退出快照长度与回放字节数不一致".to_string(),
+                true,
+            ));
         }
         if snapshot
             .session
@@ -443,8 +509,12 @@ impl DaemonPtySessions {
             .checked_add(bytes.len() as u64)
             != Some(snapshot.session.offset)
         {
-            self.stop_after_failed_start(&request.session_id);
-            return Err("后台 PTY 退出快照偏移与回放字节数不一致".to_string());
+            return Err(self.cleanup_failed_start(
+                &request.session_id,
+                &request,
+                "后台 PTY 退出快照偏移与回放字节数不一致".to_string(),
+                true,
+            ));
         }
         let mut state = new_session_state(&request, BackgroundPtyState::Exited);
         let text = state.decoder.push(&bytes);
@@ -471,13 +541,104 @@ impl DaemonPtySessions {
         Ok(info)
     }
 
-    fn stop_after_failed_start(&self, session_id: &str) {
-        if let Err(error) = self.backend.rpc(
+    fn cleanup_failed_start(
+        &self,
+        daemon_session_id: &str,
+        request: &DaemonPtyStartRequest,
+        startup_failure: String,
+        update_existing: bool,
+    ) -> String {
+        let block_error = self
+            .backend
+            .rpc(
+                protocol::BACKGROUND_PTY_BLOCK_INPUT,
+                json!({ "sessionId": daemon_session_id }),
+            )
+            .err();
+        match self.backend.rpc(
             protocol::BACKGROUND_PTY_STOP,
-            json!({ "sessionId": session_id }),
+            json!({ "sessionId": daemon_session_id }),
         ) {
-            eprintln!("AgentTerm could not stop failed daemon PTY start {session_id}: {error}");
+            Ok(_) => {
+                let _ = self.backend.rpc(
+                    protocol::BACKGROUND_PTY_FORGET,
+                    json!({ "sessionId": daemon_session_id }),
+                );
+                if let Ok(mut sessions) = self.sessions.lock() {
+                    sessions.remove(daemon_session_id);
+                }
+                startup_failure
+            }
+            Err(stop_error) if is_session_gone_error(&stop_error) => {
+                let _ = self.backend.rpc(
+                    protocol::BACKGROUND_PTY_FORGET,
+                    json!({ "sessionId": daemon_session_id }),
+                );
+                if let Ok(mut sessions) = self.sessions.lock() {
+                    sessions.remove(daemon_session_id);
+                }
+                startup_failure
+            }
+            Err(stop_error) => {
+                let cleanup_detail = if let Some(block_error) = block_error {
+                    format!(
+                        "pty/stop 未确认（{stop_error}），pty/blockInput 也失败（{block_error}）"
+                    )
+                } else {
+                    format!("pty/stop 未确认（{stop_error}）")
+                };
+                let reason = format!(
+                    "{startup_failure}；清理未确认：{cleanup_detail}；已保留失败会话，快照不可信"
+                );
+                match self.retain_failed_start(
+                    daemon_session_id,
+                    request,
+                    &reason,
+                    update_existing,
+                ) {
+                    Ok(()) => reason,
+                    Err(error) => format!("{reason}；无法记录失败会话：{error}"),
+                }
+            }
         }
+    }
+
+    fn retain_failed_start(
+        &self,
+        session_id: &str,
+        request: &DaemonPtyStartRequest,
+        reason: &str,
+        update_existing: bool,
+    ) -> Result<(), String> {
+        if let Some(existing) = self.get(session_id)? {
+            if !update_existing {
+                return Ok(());
+            }
+            let mut state = existing
+                .shared
+                .state
+                .lock()
+                .map_err(|_| "无法更新后台 PTY 失败会话状态".to_string())?;
+            mark_failed_state(&mut state, reason);
+            existing.shared.changed.notify_all();
+            return Ok(());
+        }
+        let mut state = new_session_state(request, BackgroundPtyState::StopFailed);
+        state.info.id = session_id.to_string();
+        mark_failed_state(&mut state, reason);
+        let session = Arc::new(DaemonSession {
+            shared: Arc::new(SharedDaemonState {
+                state: Mutex::new(state),
+                changed: Condvar::new(),
+            }),
+            stop: Arc::new(AtomicBool::new(false)),
+            thread: Mutex::new(None),
+        });
+        self.sessions
+            .lock()
+            .map_err(|_| "后台 PTY 会话表暂时不可用，请重试".to_string())?
+            .insert(session_id.to_string(), session);
+        Ok(())
     }
 
     pub(super) fn snapshot(&self, session_id: &str) -> Result<Option<SessionSnapshot>, String> {
@@ -559,9 +720,12 @@ impl DaemonPtySessions {
             .state
             .lock()
             .map_err(|_| "无法读取后台 PTY 会话状态".to_string())?;
-        Ok((matches!(&state.local_status, LocalStatus::Running)
-            && state.daemon_state != BackgroundPtyState::Exited)
-            .then(|| state.info.clone()))
+        let listable = match &state.local_status {
+            LocalStatus::Failed(_) => true,
+            LocalStatus::Running => state.daemon_state != BackgroundPtyState::Exited,
+            LocalStatus::Exited => false,
+        };
+        Ok(listable.then(|| state.info.clone()))
     }
 
     pub(super) fn list_live(&self) -> Vec<SessionInfo> {
@@ -599,8 +763,10 @@ impl DaemonPtySessions {
             let daemon_state = daemon_live
                 .as_ref()
                 .and_then(|states| states.get(&session_id).copied());
-            if daemon_state == Some(BackgroundPtyState::Exited)
-                || (daemon_live.is_some() && daemon_state.is_none())
+            let failed = matches!(&state.local_status, LocalStatus::Failed(_));
+            if !failed
+                && (daemon_state == Some(BackgroundPtyState::Exited)
+                    || (daemon_live.is_some() && daemon_state.is_none()))
             {
                 continue;
             }
@@ -766,7 +932,10 @@ impl DaemonPtySessions {
             .shared
             .state
             .lock()
-            .map(|state| should_list_live(&state))
+            .map(|state| {
+                matches!(&state.local_status, LocalStatus::Running)
+                    && state.daemon_state != BackgroundPtyState::Exited
+            })
             .unwrap_or(false)
     }
 }
@@ -784,6 +953,7 @@ fn new_session_state(
             title: request.title.clone(),
             cli_session_id: request.cli_session_id.clone(),
             schedule_task_available: Some(false),
+            daemon_failure_reason: None,
         },
         local_status: if daemon_state == BackgroundPtyState::Exited {
             LocalStatus::Exited
@@ -800,8 +970,16 @@ fn new_session_state(
 }
 
 fn should_list_live(state: &DaemonSessionState) -> bool {
-    !matches!(&state.local_status, LocalStatus::Exited)
-        && state.daemon_state != BackgroundPtyState::Exited
+    matches!(&state.local_status, LocalStatus::Failed(_))
+        || (!matches!(&state.local_status, LocalStatus::Exited)
+            && state.daemon_state != BackgroundPtyState::Exited)
+}
+
+fn mark_failed_state(state: &mut DaemonSessionState, reason: &str) {
+    state.local_status = LocalStatus::Failed(reason.to_string());
+    state.daemon_state = BackgroundPtyState::StopFailed;
+    state.input_blocked = true;
+    state.info.daemon_failure_reason = Some(reason.to_string());
 }
 
 fn local_snapshot(state: &DaemonSessionState, running: bool) -> SessionSnapshot {
@@ -864,6 +1042,13 @@ fn decode_output_base64(value: &str) -> Result<Vec<u8>, String> {
 
 fn is_exited_subscription_error(error: &DaemonPtyStreamError) -> bool {
     error.rpc_code.as_deref() == Some("SESSION_EXITED") || error.message.contains("已退出")
+}
+
+fn is_session_gone_error(error: &str) -> bool {
+    error.contains("SESSION_EXITED")
+        || error.contains("已退出")
+        || error.contains("NOT_FOUND")
+        || error.contains("不存在")
 }
 
 fn split_input_utf8(data: &str, limit: usize) -> Vec<&str> {
@@ -1087,6 +1272,7 @@ fn fail_session(
         let tail = state.decoder.finish();
         append_output(&mut state, &tail);
         state.local_status = LocalStatus::Failed(failure.message.clone());
+        state.info.daemon_failure_reason = Some(failure.message.clone());
         state.input_blocked = true;
         state.exit_emitted = true;
         session.shared.changed.notify_all();
@@ -1147,7 +1333,7 @@ mod tests {
     use super::*;
     use std::sync::mpsc::{self, Receiver, Sender};
 
-    use agentterm_core::protocol::RpcResult;
+    use agentterm_core::protocol::{BackgroundPtyInputResult, RpcResult};
 
     struct RecordingSink {
         outputs: Mutex<Vec<SessionOutput>>,
@@ -1205,6 +1391,8 @@ mod tests {
         initial_output: Vec<u8>,
         reset_required: bool,
         subscribe_error: Mutex<Option<DaemonPtyStreamError>>,
+        start_response_session_id: Mutex<Option<String>>,
+        rpc_errors: Mutex<Vec<(String, String)>>,
         calls: Mutex<Vec<(String, Value)>>,
         event_senders: Mutex<Vec<Sender<Result<Option<RpcEvent>, DaemonPtyStreamError>>>>,
         snapshot_state: Mutex<BackgroundPtySession>,
@@ -1217,6 +1405,8 @@ mod tests {
                 initial_output,
                 reset_required: false,
                 subscribe_error: Mutex::new(None),
+                start_response_session_id: Mutex::new(None),
+                rpc_errors: Mutex::new(Vec::new()),
                 calls: Mutex::new(Vec::new()),
                 event_senders: Mutex::new(Vec::new()),
                 snapshot_state: Mutex::new(synthetic_session("pty-fake", 0)),
@@ -1244,6 +1434,19 @@ mod tests {
                 .count()
         }
 
+        fn fail_next_rpc(&self, method: &str, error: &str) {
+            self.rpc_errors
+                .lock()
+                .unwrap()
+                .push((method.to_string(), error.to_string()));
+        }
+
+        fn take_rpc_error(&self, method: &str) -> Option<String> {
+            let mut errors = self.rpc_errors.lock().unwrap();
+            let index = errors.iter().position(|(name, _)| name == method)?;
+            Some(errors.remove(index).1)
+        }
+
         fn set_snapshot_state(&self, state: BackgroundPtyState, offset: u64) {
             let mut snapshot = self.snapshot_state.lock().unwrap();
             snapshot.state = state;
@@ -1261,12 +1464,21 @@ mod tests {
                 .lock()
                 .unwrap()
                 .push((method.to_string(), params.clone()));
+            if let Some(error) = self.take_rpc_error(method) {
+                return Err(error);
+            }
             match method {
                 protocol::BACKGROUND_PTY_START => {
                     let session_id = params["sessionId"].as_str().unwrap_or("pty-fake");
                     self.snapshot_state.lock().unwrap().session_id = session_id.to_string();
+                    let response_id = self
+                        .start_response_session_id
+                        .lock()
+                        .unwrap()
+                        .clone()
+                        .unwrap_or_else(|| session_id.to_string());
                     Ok(
-                        RpcResult::BackgroundPtySession(synthetic_session(session_id, 0))
+                        RpcResult::BackgroundPtySession(synthetic_session(&response_id, 0))
                             .into_value(),
                     )
                 }
@@ -1446,11 +1658,11 @@ mod tests {
             .start_with_sink(start_request("session-utf8"), sink.clone())
             .unwrap();
         assert_eq!(info.schedule_task_available, Some(false));
+        assert!(info.daemon_failure_reason.is_none());
         assert_eq!(info.id, "session-utf8");
-        assert_eq!(
-            serde_json::to_value(&info).unwrap()["scheduleTaskAvailable"],
-            serde_json::json!(false)
-        );
+        let info_json = serde_json::to_value(&info).unwrap();
+        assert_eq!(info_json["scheduleTaskAvailable"], serde_json::json!(false));
+        assert!(info_json.get("daemonFailureReason").is_none());
 
         let text = "你好🚀";
         let bytes = text.as_bytes();
@@ -1499,7 +1711,7 @@ mod tests {
 
     #[test]
     fn initial_reset_required_fails_explicitly_and_stops_started_process() {
-        let backend = FakeBackend::new(Vec::new());
+        let mut backend = FakeBackend::new(Vec::new());
         Arc::get_mut(&mut backend).unwrap().reset_required = true;
         let sessions = DaemonPtySessions::with_backend(backend.clone());
         let sink = RecordingSink::new();
@@ -1508,13 +1720,95 @@ mod tests {
             .unwrap_err();
         assert!(error.contains("重置"));
         assert_eq!(backend.subscribe_count(), 1);
-        assert!(
-            backend
-                .calls()
-                .iter()
-                .any(|(method, _)| method == protocol::BACKGROUND_PTY_STOP)
+        let cleanup_calls: Vec<_> = backend
+            .calls()
+            .into_iter()
+            .filter(|(method, _)| {
+                method == protocol::BACKGROUND_PTY_BLOCK_INPUT
+                    || method == protocol::BACKGROUND_PTY_STOP
+            })
+            .map(|(method, _)| method)
+            .collect();
+        assert_eq!(
+            cleanup_calls,
+            vec![
+                protocol::BACKGROUND_PTY_BLOCK_INPUT.to_string(),
+                protocol::BACKGROUND_PTY_STOP.to_string(),
+            ]
         );
         assert!(!sessions.contains("session-reset"));
+        assert!(sessions.list_live().is_empty());
+    }
+
+    #[test]
+    fn mismatched_start_response_stops_the_actual_daemon_session() {
+        let backend = FakeBackend::new(Vec::new());
+        *backend.start_response_session_id.lock().unwrap() = Some("pty-actual-other".to_string());
+        let sessions = DaemonPtySessions::with_backend(backend.clone());
+        let error = sessions
+            .start_with_sink(
+                start_request("session-requested"),
+                RecordingSink::new(),
+            )
+            .unwrap_err();
+        assert!(error.contains("标识不匹配"));
+        let cleanup_sessions: Vec<_> = backend
+            .calls()
+            .into_iter()
+            .filter(|(method, _)| {
+                method == protocol::BACKGROUND_PTY_BLOCK_INPUT
+                    || method == protocol::BACKGROUND_PTY_STOP
+            })
+            .map(|(_, params)| params["sessionId"].as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(
+            cleanup_sessions,
+            vec![
+                "pty-actual-other".to_string(),
+                "pty-actual-other".to_string()
+            ]
+        );
+        assert!(!sessions.contains("session-requested"));
+        assert!(!sessions.contains("pty-actual-other"));
+    }
+
+    #[test]
+    fn unconfirmed_start_cleanup_retains_a_discoverable_untrusted_session() {
+        let mut backend = FakeBackend::new(Vec::new());
+        Arc::get_mut(&mut backend).unwrap().reset_required = true;
+        backend.fail_next_rpc(
+            protocol::BACKGROUND_PTY_STOP,
+            "无法确认整个受管进程树退出（STOP_UNCONFIRMED）",
+        );
+        let sessions = DaemonPtySessions::with_backend(backend.clone());
+        let error = sessions
+            .start_with_sink(
+                start_request("session-cleanup-failed"),
+                RecordingSink::new(),
+            )
+            .unwrap_err();
+        assert!(error.contains("重置"));
+        assert!(error.contains("清理未确认"));
+        assert!(error.contains("快照不可信"));
+        assert!(sessions.contains("session-cleanup-failed"));
+
+        let listed = sessions.list_live();
+        let failed = listed
+            .iter()
+            .find(|info| info.id == "session-cleanup-failed")
+            .expect("failed cleanup session is discoverable");
+        assert!(failed
+            .daemon_failure_reason
+            .as_deref()
+            .is_some_and(|reason| reason.contains("清理未确认")));
+
+        let snapshot_error = sessions
+            .snapshot("session-cleanup-failed")
+            .unwrap_err();
+        assert!(snapshot_error.contains("快照不可信"));
+        sessions.stop("session-cleanup-failed").unwrap();
+        sessions.forget("session-cleanup-failed").unwrap();
+        assert!(!sessions.contains("session-cleanup-failed"));
     }
 
     #[test]

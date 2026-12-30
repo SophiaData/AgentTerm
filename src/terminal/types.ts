@@ -6,6 +6,7 @@ export type SessionInfo = {
   title?: string | null;
   cliSessionId?: string | null;
   scheduleTaskAvailable?: boolean;
+  daemonFailureReason?: string;
 };
 
 export type SessionExit = {

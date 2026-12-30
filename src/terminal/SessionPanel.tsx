@@ -205,6 +205,14 @@ export default function SessionPanel({
               定时任务不可用
             </span>
           ) : null}
+          {session.daemonFailureReason ? (
+            <span
+              className="badge badge-attention"
+              title={session.daemonFailureReason}
+            >
+              后台状态待核实
+            </span>
+          ) : null}
           <span
             className={`badge ${
               !running

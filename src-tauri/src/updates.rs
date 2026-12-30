@@ -1009,6 +1009,7 @@ mod tests {
                     title: Some("修登录".into()),
                     cli_session_id: Some("01234567-89ab-4cde-8123-456789abcdef".into()),
                     schedule_task_available: None,
+                    daemon_failure_reason: None,
                 },
                 super::SessionInfo {
                     id: "s-2".into(),
@@ -1018,6 +1019,7 @@ mod tests {
                     title: None,
                     cli_session_id: None,
                     schedule_task_available: None,
+                    daemon_failure_reason: None,
                 },
             ],
             dispatch_active: true,
@@ -1118,6 +1120,7 @@ mod tests {
                 title: Some("多开调查".into()),
                 cli_session_id: None,
                 schedule_task_available: None,
+                daemon_failure_reason: None,
             }],
             dispatch_active: false,
             scheduled_task_id: None,

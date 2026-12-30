@@ -1116,6 +1116,7 @@ fn parses_config_options_and_handles_updates() {
             title: None,
             cli_session_id: Some("sess_cfg_1".into()),
             schedule_task_available: None,
+            daemon_failure_reason: None,
         },
         #[cfg(unix)]
         pgid: None,
@@ -1464,6 +1465,7 @@ fn explicit_stop_reason_survives_the_acp_exit_watcher() {
             title: None,
             cli_session_id: None,
             schedule_task_available: None,
+            daemon_failure_reason: None,
         },
         command,
         None,
@@ -1540,6 +1542,7 @@ fn failed_acp_terminate_rolls_back_the_stop_reason() {
             title: None,
             cli_session_id: Some("sess_rollback".into()),
             schedule_task_available: None,
+            daemon_failure_reason: None,
         },
         #[cfg(unix)]
         pgid: None,
@@ -1670,6 +1673,7 @@ fn terminate_flushes_session_close_before_killing_the_child() {
             title: None,
             cli_session_id: Some("sess_close".into()),
             schedule_task_available: None,
+            daemon_failure_reason: None,
         },
         #[cfg(unix)]
         pgid: None,

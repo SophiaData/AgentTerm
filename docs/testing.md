@@ -2,9 +2,9 @@
 
 ## 2026-12-30 · Desktop daemon PTY 适配层（任务 73，待主审）
 
-- Rust 适配层回归覆盖：`AGENTTERM_DESKTOP_DAEMON_PTY` 默认关闭且只接受显式 `0/1/false/true`；`dsh` 与未知工具不会路由到 daemon；能力缺失时直接失败且不调用 `pty/start`、不回退本地启动；初始 `resetRequired` 失败并停止已启动会话；`pty/output` 跨越 UTF-8 字节边界时增量解码不出现替换字符，快照与事件偏移可拼接；偏移不连续与 WebSocket `1013` 溢出只触发一次显式退出且不重新订阅；输入按 UTF-8 字符边界切到 16 KiB 内并按顺序发送；`pty/exit` 先发送全部尾部输出再只发送一次退出事件；`scheduleTaskAvailable=false` 正确序列化。
+- Rust 适配层回归覆盖：`AGENTTERM_DESKTOP_DAEMON_PTY` 默认关闭且只接受显式 `0/1/false/true`；`dsh` 与未知工具不会路由到 daemon；能力缺失时直接失败且不调用 `pty/start`、不回退本地启动；启动响应 ID 错配时清理实际返回的会话；初始 `resetRequired` 失败时先 `pty/blockInput` 再 `pty/stop`，成功清理不保留记录，停止未确认时保留可被 `list_sessions` 发现的失败记录、明确标记快照不可信且可继续 `stop`/`forget`；`pty/output` 跨越 UTF-8 字节边界时增量解码不出现替换字符，快照与事件偏移可拼接；偏移不连续与 WebSocket `1013` 溢出只触发一次显式退出且不重新订阅；输入按 UTF-8 字符边界切到 16 KiB 内并按顺序发送；`pty/exit` 先发送全部尾部输出再只发送一次退出事件；`scheduleTaskAvailable=false` 与 `daemonFailureReason` 正确序列化。
 - daemon 真实子进程契约回归新增于 `crates/agenttermd/tests/daemon_process_e2e.rs`：启用 `AGENTTERM_BACKGROUND_PTY=1` 后确认 `/healthz` 发布 `pty/direct`，以桌面会话 ID 形状启动真实 helper，订阅 `afterOffset=0`，在 12000 字节中文输出中跨 `pty/output` 事件拆分多字节字符，验证原始字节可以重新拼成完整 UTF-8、事件偏移连续、`pty/exit` 位于全部输出之后且与最终偏移一致，并覆盖 `pty/forget`。该测试只使用临时目录、合成 helper 与回环端口，不读取真实凭据、模型或生产数据。
-- 前端最小回归确认 `SessionInfo.scheduleTaskAvailable` 为可选类型，daemon 会话在会话栏显示“定时任务不可用”，旧本地和 ACP 会话不显示该标记且响应字段保持不变。
+- 前端最小回归确认 `SessionInfo.scheduleTaskAvailable` 与 `daemonFailureReason` 为可选类型，daemon 会话在会话栏显示“定时任务不可用”，清理未确认时显示“后台状态待核实”，旧本地和 ACP 会话不显示这些标记且响应字段保持不变。
 - 本机不运行测试、构建、lint、格式、检查、安装或打包；完整验证只走 GitHub Actions，macOS 按暂停策略跳过。最终精确 head 的 Project quality 结果待回填。
 
 ## 2026-12-30 · Daemon 后台 PTY 契约扩展（任务 71，待主审）

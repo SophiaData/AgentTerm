@@ -66,6 +66,8 @@ pub struct SessionInfo {
     pub cli_session_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub schedule_task_available: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub daemon_failure_reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -986,6 +988,7 @@ impl SessionManager {
                 title: normalized_title.clone(),
                 cli_session_id: cli_session_id.clone(),
                 schedule_task_available: None,
+                daemon_failure_reason: None,
             };
             let emit_id = session_id.to_string();
             let approval_state = self.clone();
@@ -1144,6 +1147,7 @@ impl SessionManager {
             title: normalized_title.clone(),
             cli_session_id: cli_session_id.clone(),
             schedule_task_available: None,
+            daemon_failure_reason: None,
         };
         let root_identity = child.process_id().and_then(|pid| {
             crate::task_process::process_start_token(pid).map(|token| (pid, token))
@@ -2380,6 +2384,7 @@ mod tests {
                     title: None,
                     cli_session_id: None,
                     schedule_task_available: None,
+                    daemon_failure_reason: None,
                 },
                 master: Box::new(FakeMaster),
                 #[cfg(unix)]
@@ -3639,6 +3644,7 @@ mod tests {
             title: None,
             cli_session_id: None,
             schedule_task_available: None,
+            daemon_failure_reason: None,
         };
         let record = super::SessionRecord {
             id: info.id.clone(),
@@ -4421,6 +4427,7 @@ mod tests {
             title: None,
             cli_session_id: Some("sess_original".into()),
             schedule_task_available: None,
+            daemon_failure_reason: None,
         };
         assert!(!super::session_recovery_gate(&ended, &[live]).0);
 
@@ -4836,6 +4843,7 @@ mod tests {
             title: None,
             cli_session_id: None,
             schedule_task_available: None,
+            daemon_failure_reason: None,
         };
         let mut command = std::process::Command::new(std::env::current_exe().unwrap());
         command

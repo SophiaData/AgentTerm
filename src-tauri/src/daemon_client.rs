@@ -661,12 +661,12 @@ fn read_ws_response(
         if let Some(error) = response.error {
             return Err(DaemonPtyStreamError::rpc(error.code, error.message));
         }
-        response.result.ok_or_else(|| {
+        return response.result.ok_or_else(|| {
             DaemonPtyStreamError::new(
                 DaemonPtyStreamErrorKind::Protocol,
                 "agenttermd PTY WS 响应缺少 result",
             )
-        })
+        });
     }
 }
 

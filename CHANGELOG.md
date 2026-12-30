@@ -5,8 +5,8 @@
 ## 未发布：桌面 daemon PTY 适配层（任务 73，待主审）
 
 - 新增默认关闭的隐藏开关 `AGENTTERM_DESKTOP_DAEMON_PTY=1`/`true`：只有显式启用时才把 Claude Code、Codex、Agy 非 ACP 直接手动会话路由到 daemon，DSH ACP、默认本地 PTY、Scheduler、托盘退出和 ACP 审批保持原样。启动前检查 `pty/direct` 能力，缺失时直接失败且不回退本地启动。
-- 桌面兼容映射 `start_session`、`list_sessions`、`session_snapshot`、`write_session_input`、`resize_session`、`stop_session`、`block_session_input`、`forget_session` 到 `pty/*`，保持原有返回字段与 `session-output-{id}`/`session-exit-{id}` 事件语义。Rust 按 UTF-8 字符边界分块输入并增量解码 `outputBase64`，保持前端字节偏移拼接且不截断多字节字符；初始 reset、偏移缺口和 WebSocket `1013` 溢出显式失败，不自动重置、重订阅或丢字节。
-- daemon 会话不签发或注入 `schedule_task` MCP 参数、令牌或 Agy 配置，并以可选 `scheduleTaskAvailable=false` 在会话栏显示“定时任务不可用”。新增 Rust 适配层回归、真实 daemon 子进程 UTF-8/偏移契约回归与最小前端显示测试；本机未运行测试、构建、lint、格式、检查、安装或打包，验证由独立 PR 的 GitHub Actions 完成，精确 head 结果待回填。
+- 桌面兼容映射 `start_session`、`list_sessions`、`session_snapshot`、`write_session_input`、`resize_session`、`stop_session`、`block_session_input`、`forget_session` 到 `pty/*`，保持原有返回字段与 `session-output-{id}`/`session-exit-{id}` 事件语义。Rust 按 UTF-8 字符边界分块输入并增量解码 `outputBase64`，保持前端字节偏移拼接且不截断多字节字符；初始 reset、偏移缺口和 WebSocket `1013` 溢出显式失败，不自动重置、重订阅或丢字节。启动响应 ID 错配时清理实际返回的 daemon 会话；初始化失败先封锁输入并停止，若停止未确认则保留失败会话记录，支持 `list_sessions` 提示、后续 `stop_session`/`forget_session`，并让快照明确返回不可信错误。
+- daemon 会话不签发或注入 `schedule_task` MCP 参数、令牌或 Agy 配置，并以可选 `scheduleTaskAvailable=false` 在会话栏显示“定时任务不可用”，清理未确认时以可选 `daemonFailureReason` 显示“后台状态待核实”。该适配层仅支持当前桌面进程内会话，桌面重启后的重新附着留待下一独立 PR。新增 Rust 适配层回归、真实 daemon 子进程 UTF-8/偏移契约回归与最小前端显示测试；本机未运行测试、构建、lint、格式、检查、安装或打包，验证由独立 PR 的 GitHub Actions 完成，精确 head 结果待回填。
 
 ## 未发布：Daemon 后台 PTY 契约扩展（任务 71，待主审）
 
