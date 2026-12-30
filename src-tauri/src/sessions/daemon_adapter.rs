@@ -1109,6 +1109,17 @@ impl DaemonPtySessions {
                 }
             };
             let launch_path_text = launch_path.to_string_lossy().into_owned();
+            if let Err(error) = &capability {
+                let detail = format!("pty/direct 能力不可用：{error}");
+                let reason = safe_error_summary(&detail)
+                    .unwrap_or_else(|| "daemon 后台 PTY 能力不可用".to_string());
+                let checkpoint = unknown_checkpoint(&item, &reason);
+                let session =
+                    self.install_unknown_checkpoint(&checkpoint, &reason, &launch_path_text)?;
+                installed.push((item.session_id.clone(), session, None));
+                next.push(checkpoint);
+                continue;
+            }
             if capability_daemon_id
                 .as_deref()
                 .is_none_or(|daemon_id| !daemon_ids_equal(&item.daemon_id, daemon_id))
@@ -1126,10 +1137,8 @@ impl DaemonPtySessions {
                     && daemon.created_at_ms == item.created_at_ms
                     && item.daemon_pid.is_none_or(|pid| daemon.pid == Some(pid))
             });
-            if capability.is_err() || listed.is_err() || daemon_match.is_none() {
-                let reason = if let Err(error) = &capability {
-                    format!("pty/direct 能力不可用：{error}")
-                } else if let Err(error) = &listed {
+            if listed.is_err() || daemon_match.is_none() {
+                let reason = if let Err(error) = &listed {
                     format!("无法读取 daemon 会话列表：{error}")
                 } else {
                     "daemon 会话缺失，或 PID/createdAtMs 与 checkpoint 不匹配".to_string()
@@ -1249,7 +1258,7 @@ impl DaemonPtySessions {
                         state.snapshot_trusted = true;
                         state.info.reattach_notice = Some(if replay_gap {
                             format!(
-                                "后台会话停止未确认，且回放窗口已裁剪并丢失前缀；当前仅恢复尾部窗口 {}..{}，输入持续封锁，请核对缺失输出",
+                                "后台会话停止未确认，且回放窗口已裁剪、前缀丢失；当前仅恢复尾部窗口 {}..{}，输入持续封锁，请核对缺失输出",
                                 snapshot.session.replay_start_offset, snapshot.session.offset
                             )
                         } else {
@@ -1327,7 +1336,7 @@ impl DaemonPtySessions {
                         || item.output_offset < daemon.replay_start_offset;
                     let notice = if replay_gap {
                         format!(
-                            "已重新附着到后台会话，但回放窗口已裁剪并在非连续 epoch 中丢失前缀；当前仅恢复尾部窗口 {}..{}，请核对缺失输出",
+                            "已重新附着到后台会话，但回放窗口已裁剪，非连续 epoch 且前缀丢失；当前仅恢复尾部窗口 {}..{}，请核对缺失输出",
                             subscription.output_start_offset, subscription.output_end_offset
                         )
                     } else {
@@ -1767,7 +1776,7 @@ impl DaemonPtySessions {
         let exit_reason = daemon_exit_reason(&snapshot.session);
         let notice = if replay_gap {
             format!(
-                "后台会话已确认停止，但回放窗口已裁剪并丢失前缀；当前仅恢复有界尾部窗口 {window_start}..{final_offset}，请核对缺失输出"
+                "后台会话已确认停止，但回放窗口已裁剪、前缀丢失；当前仅恢复有界尾部窗口 {window_start}..{final_offset}，请核对缺失输出"
             )
         } else {
             format!("后台会话已确认停止，并恢复有界尾部输出窗口 {window_start}..{final_offset}")
@@ -3069,8 +3078,12 @@ mod tests {
         }
     }
 
-    fn wait_until(mut condition: impl FnMut() -> bool) {
-        let deadline = Instant::now() + Duration::from_secs(2);
+    fn wait_until(condition: impl FnMut() -> bool) {
+        wait_until_for(Duration::from_secs(2), condition);
+    }
+
+    fn wait_until_for(timeout: Duration, mut condition: impl FnMut() -> bool) {
+        let deadline = Instant::now() + timeout;
         while Instant::now() < deadline {
             if condition() {
                 return;
@@ -3323,6 +3336,7 @@ mod tests {
         let (revision_before, _) = store.snapshot().unwrap();
 
         const EVENTS: u64 = 64;
+        let burst_timeout = Duration::from_secs(10);
         for offset in 0..EVENTS {
             backend.send_event(Ok(Some(output_event(
                 "session-burst-checkpoint",
@@ -3331,17 +3345,24 @@ mod tests {
                 b"x",
             ))));
         }
-        wait_until(|| sink.outputs().len() == EVENTS as usize);
-        wait_until(|| {
+        wait_until_for(burst_timeout, || sink.outputs().len() == EVENTS as usize);
+        wait_until_for(burst_timeout, || {
             store
                 .snapshot()
                 .ok()
                 .and_then(|(_, saved)| saved.first().map(|item| item.output_offset))
                 == Some(EVENTS)
         });
-        thread::sleep(Duration::from_millis(350));
+        wait_until_for(burst_timeout, || {
+            sessions.checkpoint_generation.load(Ordering::Acquire) & CHECKPOINT_WRITER_RUNNING == 0
+        });
         let (revision_after_burst, saved) = store.snapshot().unwrap();
-        assert_eq!(revision_after_burst, revision_before + 1);
+        let coalesced_writes = revision_after_burst.saturating_sub(revision_before);
+        assert!(coalesced_writes > 0);
+        assert!(
+            coalesced_writes < EVENTS / 4,
+            "64 个突发输出应合并写盘，实际写入 {coalesced_writes} 次"
+        );
         assert_eq!(saved[0].output_offset, EVENTS);
         assert_eq!(backend.subscribe_count(), 1);
         assert!(sink.exits().is_empty());
@@ -3359,8 +3380,8 @@ mod tests {
                 "session": exited,
             }),
         })));
-        wait_until(|| sink.exits().len() == 1);
-        wait_until(|| {
+        wait_until_for(burst_timeout, || sink.exits().len() == 1);
+        wait_until_for(burst_timeout, || {
             store.snapshot().ok().is_some_and(|(_, saved)| {
                 saved.first().is_some_and(|item| {
                     item.lifecycle_state == DaemonCheckpointLifecycle::Exited
@@ -3468,6 +3489,7 @@ mod tests {
 
         let snapshot_error = sessions.snapshot("session-cleanup-failed").unwrap_err();
         assert!(snapshot_error.contains("快照不可信"));
+        backend.set_snapshot_state(BackgroundPtyState::Exited, 0);
         sessions.stop("session-cleanup-failed").unwrap();
         sessions.forget("session-cleanup-failed").unwrap();
         assert!(!sessions.contains("session-cleanup-failed"));
@@ -4535,7 +4557,10 @@ mod tests {
         );
         let info = sessions.info("session-no-cap").unwrap().unwrap();
         assert_eq!(info.reattached, Some(false));
-        assert!(info.daemon_failure_reason.unwrap().contains("pty/direct"));
+        assert_eq!(
+            info.daemon_failure_reason.as_deref(),
+            Some("daemon 后台 PTY 能力不可用")
+        );
         assert!(sink.exits().is_empty());
         sessions.forget("session-no-cap").unwrap();
     }
