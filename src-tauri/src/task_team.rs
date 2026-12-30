@@ -1195,9 +1195,6 @@ pub(crate) fn parse(
     dispatch: &str,
 ) -> Result<(ReportStatus, String, Vec<Assignment>, String), RelayError> {
     let invalid = || RelayError::UnverifiedReport;
-    if bytes.len() > crate::task_process::OUTPUT_LIMIT {
-        return Err(invalid());
-    }
     let envelope = Envelope::decode(cli, bytes)?;
     let role = StepRole::parse(step_id).ok_or_else(invalid)?;
     let session_hash = format!("{:x}", Sha256::digest(envelope.session_id.as_bytes()));
@@ -2727,25 +2724,67 @@ mod tests {
         invalid_json.push(lines[3]);
         let invalid_json = invalid_json.join("\n");
         let invalid = [
-            lines[..3].join("\n"),
-            lines[..1]
-                .iter()
-                .chain([&lines[2], &lines[1], &lines[3]])
-                .copied()
-                .collect::<Vec<_>>()
-                .join("\n"),
-            half_line,
-            invalid_json,
-            format!(
-                "{}\n{{\"type\":\"turn.started\"}}",
-                std::str::from_utf8(&valid).unwrap()
+            (
+                lines[..3].join("\n"),
+                crate::task_relay::CodexEnvelopeStage::MissingCompletion,
+            ),
+            (
+                lines[..1]
+                    .iter()
+                    .chain([&lines[2], &lines[1], &lines[3]])
+                    .copied()
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+                crate::task_relay::CodexEnvelopeStage::UnexpectedEvent,
+            ),
+            (
+                half_line,
+                crate::task_relay::CodexEnvelopeStage::MalformedJson,
+            ),
+            (
+                invalid_json,
+                crate::task_relay::CodexEnvelopeStage::MalformedJson,
+            ),
+            (
+                format!(
+                    "{}\n{{\"type\":\"turn.started\"}}",
+                    std::str::from_utf8(&valid).unwrap()
+                ),
+                crate::task_relay::CodexEnvelopeStage::TrailingEvent,
             ),
         ];
-        for bytes in invalid {
-            assert_eq!(
-                parse(Cli::Codex, bytes.as_bytes(), &ticket(), "agent-1", "3:9:3").unwrap_err(),
-                RelayError::UnverifiedReport
-            );
+        for (bytes, expected_stage) in invalid {
+            match parse(Cli::Codex, bytes.as_bytes(), &ticket(), "agent-1", "3:9:3").unwrap_err() {
+                RelayError::UnverifiedCodexEnvelope(diagnostic) => {
+                    assert_eq!(diagnostic.stage, expected_stage);
+                    assert!(diagnostic.events > 0);
+                }
+                other => panic!("expected a Codex envelope diagnostic, got {other:?}"),
+            }
         }
+    }
+
+    #[test]
+    fn codex_envelope_and_report_failures_have_distinct_diagnostics() {
+        let envelope_error =
+            parse(Cli::Codex, b"{", &ticket(), "agent-1", "3:9:3").unwrap_err();
+        match envelope_error {
+            RelayError::UnverifiedCodexEnvelope(diagnostic) => {
+                assert_eq!(
+                    diagnostic.stage,
+                    crate::task_relay::CodexEnvelopeStage::MalformedJson
+                );
+                assert_eq!(diagnostic.events, 1);
+            }
+            other => panic!("expected a Codex envelope diagnostic, got {other:?}"),
+        }
+
+        let mut invalid_report = report("agent-1", "3:9:3", "ready", "回报");
+        invalid_report["summary"] = json!("");
+        let bytes = codex_envelope(&invalid_report.to_string(), "codex-session");
+        assert_eq!(
+            parse(Cli::Codex, &bytes, &ticket(), "agent-1", "3:9:3").unwrap_err(),
+            RelayError::UnverifiedReport
+        );
     }
 }
