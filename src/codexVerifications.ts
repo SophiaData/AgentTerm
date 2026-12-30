@@ -22,12 +22,15 @@ export type VerificationRecord = {
 
 type ProjectVerificationState = {
   records: VerificationRecord[];
+  pending: VerificationRecord[];
+  persisted: VerificationRecord[];
   warning: string;
   canPersist: boolean;
 };
 
 type StartVerificationResult =
   | { kind: "invalid" }
+  | { kind: "capacity"; record: VerificationRecord }
   | { kind: "pending"; record: VerificationRecord }
   | {
       kind: "existing";
@@ -38,6 +41,8 @@ type StartVerificationResult =
 
 type ParsedVerification = {
   records: VerificationRecord[];
+  pending: VerificationRecord[];
+  persisted: VerificationRecord[];
   warning: string;
   valid: boolean;
 };
@@ -50,6 +55,8 @@ type PendingCandidate = {
 
 const CORRUPT_STORE: ParsedVerification = {
   records: [],
+  pending: [],
+  persisted: [],
   warning: STORAGE_CORRUPT_WARNING,
   valid: false,
 };
@@ -99,10 +106,37 @@ function verificationStorageKey(projectPath: string) {
   return `${CODEX_VERIFICATION_STORAGE_PREFIX}:${projectPath}`;
 }
 
+function uniqueVerificationRecords(records: VerificationRecord[]) {
+  const unique = new Map<string, VerificationRecord>();
+  for (const record of records) {
+    const key = verificationKey(record);
+    if (!unique.has(key)) unique.set(key, record);
+  }
+  return [...unique.values()];
+}
+
+function selectPersistedVerificationRecords(
+  records: VerificationRecord[],
+  pending: VerificationRecord[],
+) {
+  return uniqueVerificationRecords([...pending, ...records]).slice(
+    0,
+    VERIFICATION_RECORDS_LIMIT,
+  );
+}
+
 function parseStoredVerificationRecords(
   raw: string | null,
 ): ParsedVerification {
-  if (raw === null) return { records: [], warning: "", valid: true };
+  if (raw === null) {
+    return {
+      records: [],
+      pending: [],
+      persisted: [],
+      warning: "",
+      valid: true,
+    };
+  }
   if (raw.length === 0 || raw.length > MAX_STORED_JSON_LENGTH) {
     return CORRUPT_STORE;
   }
@@ -113,12 +147,17 @@ function parseStoredVerificationRecords(
       typeof value !== "object" ||
       Array.isArray(value) ||
       value.version !== 1 ||
-      !Array.isArray(value.records)
+      !Array.isArray(value.records) ||
+      (value.pending !== undefined && !Array.isArray(value.pending))
     ) {
       return CORRUPT_STORE;
     }
     const records = new Map<string, VerificationRecord>();
-    let invalid = value.records.length > VERIFICATION_RECORDS_LIMIT;
+    const pending = new Map<string, VerificationRecord>();
+    let invalid =
+      value.records.length > VERIFICATION_RECORDS_LIMIT ||
+      (Array.isArray(value.pending) &&
+        value.pending.length > VERIFICATION_RECORDS_LIMIT);
     for (const item of value.records.slice(0, VERIFICATION_RECORDS_LIMIT)) {
       const record = normalizeVerificationRecord(item);
       if (!record) {
@@ -132,9 +171,41 @@ function parseStoredVerificationRecords(
       }
       records.set(key, record);
     }
+    if (Array.isArray(value.pending)) {
+      for (const item of value.pending.slice(0, VERIFICATION_RECORDS_LIMIT)) {
+        const record = normalizeVerificationRecord(item);
+        if (!record) {
+          invalid = true;
+          continue;
+        }
+        const key = verificationKey(record);
+        if (pending.has(key)) {
+          invalid = true;
+          continue;
+        }
+        pending.set(key, record);
+      }
+    }
+    const storedRecords = [...records.values()];
+    const storedPending = [...pending.values()];
+    const restoredRecords = uniqueVerificationRecords([
+      ...storedRecords,
+      ...storedPending,
+    ]);
+    const persisted = selectPersistedVerificationRecords(
+      restoredRecords,
+      storedPending,
+    );
+    const overflow = restoredRecords.length > VERIFICATION_RECORDS_LIMIT;
     return {
-      records: [...records.values()],
-      warning: invalid ? STORAGE_CORRUPT_WARNING : "",
+      records: restoredRecords,
+      pending: storedPending,
+      persisted,
+      warning: invalid
+        ? STORAGE_CORRUPT_WARNING
+        : overflow
+          ? STORAGE_LIMIT_WARNING
+          : "",
       valid: !invalid,
     };
   } catch {
@@ -149,6 +220,8 @@ export function getProjectVerificationState(
   if (cached) return cached;
   let state: ProjectVerificationState = {
     records: [],
+    pending: [],
+    persisted: [],
     warning: STORAGE_UNAVAILABLE_WARNING,
     canPersist: false,
   };
@@ -161,6 +234,8 @@ export function getProjectVerificationState(
         );
         state = {
           records: parsed.records,
+          pending: parsed.pending,
+          persisted: parsed.persisted,
           warning: parsed.warning,
           canPersist: parsed.valid,
         };
@@ -168,6 +243,8 @@ export function getProjectVerificationState(
     } catch {
       state = {
         records: [],
+        pending: [],
+        persisted: [],
         warning: STORAGE_UNAVAILABLE_WARNING,
         canPersist: false,
       };
@@ -197,20 +274,43 @@ function setProjectVerificationState(
   projectPath: string,
   nextState: ProjectVerificationState,
 ) {
-  let saved = nextState;
+  const pending = uniqueVerificationRecords(nextState.pending);
+  let saved: ProjectVerificationState = {
+    ...nextState,
+    pending,
+    persisted: [],
+  };
   const storageKey = verificationStorageKey(projectPath);
   if (nextState.canPersist && storageKey) {
     try {
+      const persisted = selectPersistedVerificationRecords(
+        nextState.records,
+        pending,
+      );
+      const persistedKeys = new Set(persisted.map(verificationKey));
+      const persistedPending = pending.filter((record) =>
+        persistedKeys.has(verificationKey(record)),
+      );
+      const stored: {
+        version: number;
+        records: VerificationRecord[];
+        pending?: VerificationRecord[];
+      } = {
+        version: 1,
+        records: persisted,
+      };
+      if (persistedPending.length > 0) stored.pending = persistedPending;
       localStorage.setItem(
         storageKey,
-        JSON.stringify({
-          version: 1,
-          records: nextState.records.slice(0, VERIFICATION_RECORDS_LIMIT),
-        }),
+        JSON.stringify(stored),
       );
-      const overflow = nextState.records.length > VERIFICATION_RECORDS_LIMIT;
+      const overflow =
+        uniqueVerificationRecords([...nextState.records, ...pending]).length >
+        VERIFICATION_RECORDS_LIMIT;
       saved = {
         ...nextState,
+        pending: persistedPending,
+        persisted,
         warning: overflow
           ? STORAGE_LIMIT_WARNING
           : nextState.warning === STORAGE_LIMIT_WARNING
@@ -220,6 +320,8 @@ function setProjectVerificationState(
     } catch {
       saved = {
         ...nextState,
+        pending,
+        persisted: [],
         warning: STORAGE_UNAVAILABLE_WARNING,
         canPersist: false,
       };
@@ -230,7 +332,7 @@ function setProjectVerificationState(
   return saved;
 }
 
-function isPendingTarget(projectPath: string, key: string) {
+function hasActivePendingRequest(projectPath: string, key: string) {
   for (const pending of pendingCandidates.values()) {
     if (
       pending.projectPath === projectPath &&
@@ -251,24 +353,33 @@ export function startVerification(
   if (!isUuid(threadId) || !isUuid(turnId)) return { kind: "invalid" };
   const record: VerificationRecord = { action, threadId, turnId };
   const key = verificationKey(record);
-  if (isPendingTarget(projectPath, key)) {
+  const state = getProjectVerificationState(projectPath);
+  if (
+    hasActivePendingRequest(projectPath, key) ||
+    state.pending.some((item) => verificationKey(item) === key)
+  ) {
     return { kind: "pending", record };
   }
-  const state = getProjectVerificationState(projectPath);
+  if (state.pending.length >= VERIFICATION_RECORDS_LIMIT) {
+    return { kind: "capacity", record };
+  }
   const existing = state.records.find((item) => verificationKey(item) === key);
   const requestId = ++nextRequestId;
+  const pending = [...state.pending, record];
   if (existing) {
     pendingCandidates.set(requestId, {
       projectPath,
       record: existing,
       staged: false,
     });
+    setProjectVerificationState(projectPath, { ...state, pending });
     return { kind: "existing", requestId, record: existing };
   }
   pendingCandidates.set(requestId, { projectPath, record, staged: true });
   setProjectVerificationState(projectPath, {
     ...state,
     records: [...state.records, record],
+    pending,
   });
   return { kind: "staged", requestId, record };
 }
@@ -279,13 +390,27 @@ export function markVerificationSubmitted(result: StartVerificationResult) {
   if (!pending) return;
   pendingCandidates.delete(result.requestId);
   const state = getProjectVerificationState(pending.projectPath);
-  if (state.records.length <= MAX_MEMORY_RECORDS) return;
+  const key = verificationKey(pending.record);
+  const nextPending = state.pending.filter(
+    (record) => verificationKey(record) !== key,
+  );
+  const nextRecords =
+    state.records.length > MAX_MEMORY_RECORDS
+      ? [
+          ...state.records.slice(0, VERIFICATION_RECORDS_LIMIT),
+          ...state.records.slice(-VERIFICATION_RECORDS_LIMIT),
+        ]
+      : state.records;
+  if (
+    nextPending.length === state.pending.length &&
+    nextRecords === state.records
+  ) {
+    return;
+  }
   setProjectVerificationState(pending.projectPath, {
     ...state,
-    records: [
-      ...state.records.slice(0, VERIFICATION_RECORDS_LIMIT),
-      ...state.records.slice(-VERIFICATION_RECORDS_LIMIT),
-    ],
+    records: nextRecords,
+    pending: nextPending,
   });
 }
 
@@ -294,15 +419,24 @@ export function cancelVerificationCandidate(result: StartVerificationResult) {
   const pending = pendingCandidates.get(result.requestId);
   if (!pending) return;
   pendingCandidates.delete(result.requestId);
-  if (!pending.staged) return;
   const state = getProjectVerificationState(pending.projectPath);
-  const nextRecords = state.records.filter(
-    (record) => record !== pending.record,
+  const key = verificationKey(pending.record);
+  const nextPending = state.pending.filter(
+    (record) => verificationKey(record) !== key,
   );
-  if (nextRecords.length === state.records.length) return;
+  const nextRecords = pending.staged
+    ? state.records.filter((record) => verificationKey(record) !== key)
+    : state.records;
+  if (
+    nextPending.length === state.pending.length &&
+    nextRecords.length === state.records.length
+  ) {
+    return;
+  }
   setProjectVerificationState(pending.projectPath, {
     ...state,
     records: nextRecords,
+    pending: nextPending,
   });
 }
 
@@ -312,9 +446,39 @@ export function removeVerificationRecord(
 ) {
   const state = getProjectVerificationState(projectPath);
   const key = verificationKey(record);
+  const active = hasActivePendingRequest(projectPath, key);
   const nextRecords = state.records.filter(
     (item) => verificationKey(item) !== key,
   );
-  if (nextRecords.length === state.records.length) return;
-  setProjectVerificationState(projectPath, { ...state, records: nextRecords });
+  const nextPending = active
+    ? state.pending
+    : state.pending.filter((item) => verificationKey(item) !== key);
+  if (
+    nextRecords.length === state.records.length &&
+    nextPending.length === state.pending.length
+  ) {
+    return;
+  }
+  setProjectVerificationState(projectPath, {
+    ...state,
+    records: nextRecords,
+    pending: nextPending,
+  });
+}
+
+export function acknowledgeRestoredVerification(
+  projectPath: string,
+  record: VerificationRecord,
+) {
+  const key = verificationKey(record);
+  if (hasActivePendingRequest(projectPath, key)) return;
+  const state = getProjectVerificationState(projectPath);
+  const nextPending = state.pending.filter(
+    (item) => verificationKey(item) !== key,
+  );
+  if (nextPending.length === state.pending.length) return;
+  setProjectVerificationState(projectPath, {
+    ...state,
+    pending: nextPending,
+  });
 }
