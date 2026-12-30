@@ -1,10 +1,17 @@
 # Testing policy
 
-## 2026-12-30 · 外部 Codex 待核对目标恢复（待 GitHub Actions 验证）
+## 2026-12-30 · Hologres 只读查询硬门（阻塞，未启用）
+
+- 只读核对本地 `data-mcp` `master`（`d4ce98f3c01f20fd194f3bf9365cfbdae260599b`）：`HoloQueryService._execute_sync` 使用 `psycopg.connect(..., autocommit=True)` 并直接 `cursor.stream(sql)`；连接参数没有数据库级只读事务设置，也没有可验证的只读账号边界。共享 SQL 策略注明它是保守词法检查，不能替代数据库授权，引擎仍需严格只读凭据。
+- `docs/architecture.md` 要求由实际工具能力限制生产写。当前证据不满足该硬门，因此 AgentTerm 保留 Hologres 拒绝逻辑，未改查询提交、证据解析、引擎校验、续查、隔离假网关或安装态探针。
+- 本轮为源码与文档核对，没有运行本地测试、构建、lint、格式、安装或打包，也没有真实登录、账号、凭据、生产查询或写入；macOS 继续暂停。该资料不产生功能通过结论。
+
+## 2026-12-30 · 外部 Codex 待核对目标恢复（PR #229 已合入）
 
 - `codexVerifications` 与工作台回归覆盖：按项目仅持久化 `action`、`threadId`、`turnId`，校验 UUID、重复项、版本、记录数和损坏内容；本地存储不可用时只在内存运行且不覆盖原内容。恢复后不自动调用 CLI，只有用户点击「只读核对」才调用 `codex_verify_turn`，移除记录只更新列表且不发送指令。
 - 并发与恢复回归覆盖：切项目或重挂载后按请求身份阻止重复提交，明确取消只回滚本次候选并保留旧目标，多目标独立核对且同一轮次不同动作共享只读结果；当前窗口超过 20 条时标明未持久化，第 41 条确认前不裁剪旧记录，取消不丢原有 40 条，提交成功后保留前 20 条持久化项与最近 20 条窗口项；移除在途记录不解除提交锁，迟到回执不重建已移除目标。
 - 本机未运行测试、构建、lint、格式或打包，完整验证交由本 PR 的 GitHub Actions；该回归不读取真实会话、日志或凭据，macOS 保持暂停。
+- [PR #229](https://github.com/SophiaData/AgentTerm/pull/229) 已合入 `main`（`4313cf0842da637d09651b4d4fe64954ae928559`）；最终源码提交 `8956985125572a029bbb8245ed552d8f41c1cc2c` 的 [Project quality 52637256400](https://github.com/SophiaData/AgentTerm/actions/runs/52637256400) 与主线 [Project quality 52638496144](https://github.com/SophiaData/AgentTerm/actions/runs/52638496144) 全部启用项通过，独立复审为 `APPROVE`，macOS 保持暂停。
 
 ## 2026-12-30 · Windows 安装版长时活跃任务待核实与显式续接（GitHub Actions 验证中）
 
