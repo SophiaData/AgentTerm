@@ -841,7 +841,11 @@ describe("task workbench", () => {
     const html = renderToStaticMarkup(
       <TaskCard view={current} busy={false} preview={null} {...callbacks} />,
     );
-    expect(html).not.toContain("核实并接回任务");
+    expect(html).toContain(
+      "任务已有派发或执行记录，占用继续保留，不能按未派发恢复或释放。",
+    );
+    expect(html).toMatch(/<button[^>]*disabled[^>]*>核实并接回任务<\/button>/);
+    expect(html).toMatch(/<button[^>]*disabled[^>]*>结束本次安排<\/button>/);
   });
   it("shows process evidence before offering a dispatched-task recovery", () => {
     const current = view();
@@ -947,15 +951,127 @@ describe("task workbench", () => {
     expect(html).not.toContain("确认取消任务");
     expect(html).toContain("受控执行会按执行 Agent");
   });
-  it("hides reservation cancellation after team execution has been recorded", () => {
+  it("disables reservation cancellation with a reason after team execution has been recorded", () => {
     const current = view();
     current.ledger.active!.phase = "recoveredReserved";
     current.document!.events = [{ ...start, team: { assignments: [] } }];
     const html = renderToStaticMarkup(
       <TaskCard view={current} busy={false} preview={null} {...callbacks} />,
     );
-    expect(html).not.toContain("取消这项任务");
+    expect(html).toMatch(/<button[^>]*disabled[^>]*>取消这项任务<\/button>/);
+    expect(html).toContain(
+      "任务已有派发或执行记录，占用继续保留，不能取消预留。",
+    );
     expect(html).not.toContain("仅适用于尚未执行的任务");
+  });
+  it("disables cancel and reservation recovery for unresolved external receipts", () => {
+    const receipt = {
+      receiptId: "receipt-1",
+      operationKind: "teambition_create",
+      externalSystem: "teambition",
+      externalObject: "project-1",
+      action: "teambition_create",
+      authorizationId: "auth-1",
+      idempotencyKey: "request-1",
+      status: "UNKNOWN" as const,
+      detail: "结果待核实",
+      artifactBindingSha256: "a".repeat(64),
+      recordedAtMs: 1,
+      awaitingResult: true,
+    };
+
+    const reserved = view();
+    reserved.ledger.active!.phase = "reserved";
+    reserved.document!.externalReceipts = [receipt];
+    const cancelHtml = renderToStaticMarkup(
+      <TaskCard view={reserved} busy={false} preview={null} {...callbacks} />,
+    );
+    expect(cancelHtml).toMatch(
+      /<button[^>]*disabled[^>]*>取消这项任务<\/button>/,
+    );
+    expect(cancelHtml).toContain(
+      "存在未决外部回执，需先核实外部结果，不能取消预留。",
+    );
+
+    const recovering = view();
+    recovering.ledger.active!.phase = "recoveredReserved";
+    recovering.ledger.active!.recoveryRequired = true;
+    recovering.document!.externalReceipts = [receipt];
+    const recoveryHtml = renderToStaticMarkup(
+      <TaskCard view={recovering} busy={false} preview={null} {...callbacks} />,
+    );
+    expect(recoveryHtml).toMatch(
+      /<button[^>]*disabled[^>]*>结束本次安排<\/button>/,
+    );
+    expect(recoveryHtml).toContain(
+      "存在未决外部回执，需先核实外部结果，不能接回或释放预留。",
+    );
+
+    const dispatched = view();
+    dispatched.ledger.active!.phase = "recoveryRequired";
+    dispatched.ledger.active!.recoveryRequired = true;
+    dispatched.document!.events = [start];
+    dispatched.document!.externalReceipts = [receipt];
+    dispatched.recovery = {
+      attempts: [
+        {
+          attemptId: start.attemptId,
+          stepId: start.stepId,
+          observation: "exited",
+          safeToResume: true,
+        },
+      ],
+      allExited: true,
+    };
+    const resumeHtml = renderToStaticMarkup(
+      <TaskCard view={dispatched} busy={false} preview={null} {...callbacks} />,
+    );
+    expect(resumeHtml).toMatch(
+      /<button[^>]*disabled[^>]*>核实并接回任务<\/button>/,
+    );
+    expect(resumeHtml).toContain(
+      "存在未决外部回执，需先核实外部结果，暂时不能接回任务。",
+    );
+  });
+  it("keeps real recovery and manual end for recovered tasks with execution events", () => {
+    const recovered = view();
+    recovered.ledger.active!.phase = "recoveredReserved";
+    recovered.ledger.active!.recoveryRequired = true;
+    recovered.document!.events = [start];
+    recovered.recovery = {
+      attempts: [
+        {
+          attemptId: start.attemptId,
+          stepId: start.stepId,
+          observation: "exited",
+          safeToResume: true,
+        },
+      ],
+      allExited: true,
+    };
+    recovered.allProcessesExited = true;
+    const html = renderToStaticMarkup(
+      <TaskCard view={recovered} busy={false} preview={null} {...callbacks} />,
+    );
+    expect(html).not.toMatch(
+      /<button[^>]*disabled[^>]*>核实并接回任务<\/button>/,
+    );
+    expect(html).toContain("核实并接回任务");
+    expect(html).toContain("人工核实并结束任务");
+    expect(html).toMatch(/<button[^>]*disabled[^>]*>结束本次安排<\/button>/);
+    expect(html).toContain(
+      "任务已有派发或执行记录，占用继续保留，不能按未派发恢复或释放。",
+    );
+
+    recovered.dispatchActive = true;
+    const runningHtml = renderToStaticMarkup(
+      <TaskCard view={recovered} busy={false} preview={null} {...callbacks} />,
+    );
+    expect(runningHtml).toMatch(
+      /<button[^>]*disabled[^>]*>核实并接回任务<\/button>/,
+    );
+    expect(runningHtml).not.toContain("人工核实并结束任务");
+    expect(runningHtml).toContain("受控执行仍在运行或收尾，暂时不能接回任务。");
   });
   it("offers manual end for a recovered team task after execution records exist", () => {
     const current = view();
@@ -2755,6 +2871,105 @@ describe("task workbench", () => {
           screen.getByText("存在尚未核实的 UNKNOWN 外部回执"),
         ).toBeTruthy(),
       );
+    } finally {
+      cleanup();
+      invoke.mockReset();
+    }
+  });
+  it("gates saved-plan handoff on active dispatch, events and unresolved receipts", async () => {
+    const boardSnapshot = {
+      revision: 1,
+      schemaVersion: 1,
+      tasks: [],
+      worktrees: [],
+      attempts: [],
+      taskEvents: [],
+      reviewComments: [],
+    };
+    const renderCurrent = async (current: WorkbenchView) => {
+      invoke.mockReset();
+      invoke.mockImplementation(async (command: string) => {
+        if (command === "workbench_snapshot") return current;
+        if (command === "board_snapshot") return boardSnapshot;
+        throw new Error(`unexpected command: ${command}`);
+      });
+      await act(async () => {
+        render(
+          <TaskWorkbench
+            projects={[]}
+            projectBusy={false}
+            projectError={null}
+            draft={emptyPlan()}
+            onDraftChange={() => {}}
+            onAddProject={() => {}}
+            onRefreshProjects={() => {}}
+            currentSession={null}
+            onOpenWorktreeReview={() => {}}
+            boardExpanded
+          />,
+        );
+      });
+    };
+    const reserved = () => {
+      const current = view();
+      current.ledger.active!.phase = "reserved";
+      return current;
+    };
+
+    try {
+      await renderCurrent(reserved());
+      await waitFor(() =>
+        expect(
+          screen.getByRole("button", {
+            name: "将已保存计划交接受管工作流",
+          }),
+        ).toBeTruthy(),
+      );
+      cleanup();
+
+      const dispatched = reserved();
+      dispatched.dispatchActive = true;
+      const withEvents = reserved();
+      withEvents.document!.events = [start];
+      const pending = reserved();
+      pending.document!.externalReceipts = [
+        {
+          receiptId: "receipt-pending",
+          operationKind: "teambition_create",
+          externalSystem: "teambition",
+          externalObject: "project-1",
+          action: "teambition_create",
+          authorizationId: "auth-1",
+          idempotencyKey: "request-1",
+          status: "SUCCEEDED",
+          detail: "等待结果",
+          artifactBindingSha256: "a".repeat(64),
+          recordedAtMs: 1,
+          awaitingResult: true,
+        },
+      ];
+      const unknown = reserved();
+      unknown.document!.externalReceipts = [
+        {
+          ...pending.document!.externalReceipts![0],
+          receiptId: "receipt-unknown",
+          status: "UNKNOWN",
+          awaitingResult: false,
+        },
+      ];
+
+      for (const current of [dispatched, withEvents, pending, unknown]) {
+        await renderCurrent(current);
+        await waitFor(() =>
+          expect(screen.getByText("核对 SQL 草稿")).toBeTruthy(),
+        );
+        expect(
+          screen.queryByRole("button", {
+            name: "将已保存计划交接受管工作流",
+          }),
+        ).toBeNull();
+        cleanup();
+      }
     } finally {
       cleanup();
       invoke.mockReset();

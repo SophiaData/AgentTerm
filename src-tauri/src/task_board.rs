@@ -212,13 +212,18 @@ pub fn handoff_workbench_task(
     let (snapshot, store) = state.current_store(&task_id, generation, expected_revision, true)?;
     let active = snapshot.active.as_ref().ok_or("没有当前任务")?;
     let document = store.snapshot()?;
+    let pending_external_receipt = document
+        .external_receipts
+        .iter()
+        .any(|receipt| receipt.awaiting_result || receipt.status == "UNKNOWN");
     if !active.phase.is_reserved()
         || !document.events.is_empty()
+        || pending_external_receipt
         || document.plan.task_id != task_id
         || document.plan.generation != generation
         || document.plan.project_id != active.project_id
     {
-        return Err("仅可交接尚未派发且身份一致的任务计划".into());
+        return Err("仅可交接尚未派发、没有未决外部回执且身份一致的任务计划".into());
     }
     let source_id = format!("{task_id}:{generation}");
     let description = format!(
@@ -263,10 +268,7 @@ pub fn handoff_workbench_task(
     }) {
         return Err("看板任务回读不一致，保留原任务占用".into());
     }
-    state
-        .ledger()?
-        .cancel_reservation(&state.owner_id, &task_id, generation, expected_revision)
-        .map_err(|error| error.to_string())?;
+    state.cancel_reservation_holding_runtime(runtime, &task_id, generation, expected_revision)?;
     Ok(())
 }
 

@@ -285,6 +285,139 @@ describe("taskCardModel", () => {
     expect(model.canReplyTeam).toBe(false);
   });
 
+  it("blocks reservation cancel and recovery for events or unresolved receipts", () => {
+    const executed = reservationView();
+    executed.document = {
+      ...blockedTeamView().document!,
+      events: [plannerStart],
+    };
+    const executedModel = taskCardModel(executed, null)!;
+    expect(executedModel.canCancelReservation).toBe(false);
+    expect(executedModel.cancelReservationBlocker).toContain("执行记录");
+
+    const pending = reservationView();
+    pending.document = {
+      ...blockedTeamView().document!,
+      events: [],
+      externalReceipts: [
+        {
+          receiptId: "receipt-1",
+          operationKind: "teambition_create",
+          externalSystem: "teambition",
+          externalObject: "task-1",
+          action: "teambition_create",
+          authorizationId: "auth-1",
+          idempotencyKey: "request-1",
+          status: "UNKNOWN",
+          detail: "结果待核实",
+          artifactBindingSha256: "a".repeat(64),
+          recordedAtMs: 1,
+          awaitingResult: true,
+        },
+      ],
+    };
+    const pendingModel = taskCardModel(pending, null)!;
+    expect(pendingModel.canCancelReservation).toBe(false);
+    expect(pendingModel.cancelReservationBlocker).toContain("外部回执");
+
+    const recovering = {
+      ...pending,
+      ledger: {
+        ...pending.ledger,
+        active: {
+          ...pending.ledger.active!,
+          phase: "recoveredReserved",
+          recoveryRequired: true,
+        },
+      },
+    };
+    const recoveringModel = taskCardModel(recovering, null)!;
+    expect(recoveringModel.canRecover).toBe(false);
+    expect(recoveringModel.reservationRecoveryBlocker).toContain("外部回执");
+
+    const dispatched = blockedTeamView();
+    dispatched.ledger.active!.phase = "recoveryRequired";
+    dispatched.ledger.active!.recoveryRequired = true;
+    dispatched.recovery = {
+      attempts: [
+        {
+          attemptId: "1:3:2",
+          stepId: "planner",
+          observation: "exited",
+          safeToResume: true,
+        },
+      ],
+      allExited: true,
+    };
+    expect(taskCardModel(dispatched, null)!.canResumeAfterRecovery).toBe(true);
+    dispatched.document!.externalReceipts = pending.document!.externalReceipts;
+    const blockedResume = taskCardModel(dispatched, null)!;
+    expect(blockedResume.canResumeAfterRecovery).toBe(false);
+    expect(blockedResume.recoveryResumeBlocker).toContain("外部回执");
+  });
+
+  it("keeps the real recovery path for recovered tasks with events and gates dispatchActive", () => {
+    const recovered = reservationView();
+    recovered.ledger.active!.phase = "recoveredReserved";
+    recovered.ledger.active!.recoveryRequired = true;
+    recovered.document = {
+      ...blockedTeamView().document!,
+      events: [plannerStart],
+    };
+    recovered.recovery = {
+      attempts: [
+        {
+          attemptId: "1:3:2",
+          stepId: "planner",
+          observation: "exited",
+          safeToResume: true,
+        },
+      ],
+      allExited: true,
+    };
+    recovered.allProcessesExited = true;
+    const recoveredModel = taskCardModel(recovered, null)!;
+    expect(recoveredModel.canRecover).toBe(false);
+    expect(recoveredModel.recoveryResumePath).toBe(true);
+    expect(recoveredModel.canResumeAfterRecovery).toBe(true);
+    expect(recoveredModel.canManuallyCompleteRecovery).toBe(true);
+    expect(recoveredModel.reservationRecoveryBlocker).toContain("执行记录");
+
+    recovered.dispatchActive = true;
+    const runningModel = taskCardModel(recovered, null)!;
+    expect(runningModel.canResumeAfterRecovery).toBe(false);
+    expect(runningModel.canManuallyCompleteRecovery).toBe(false);
+    expect(runningModel.recoveryResumeBlocker).toContain("受控执行");
+
+    const reserved = reservationView();
+    reserved.ledger.active!.phase = "reserved";
+    reserved.ledger.active!.recoveryRequired = true;
+    reserved.document = {
+      ...blockedTeamView().document!,
+      events: [plannerStart],
+    };
+    reserved.recovery = recovered.recovery;
+    const reservedModel = taskCardModel(reserved, null)!;
+    expect(reservedModel.canRecover).toBe(false);
+    expect(reservedModel.recoveryResumePath).toBe(false);
+    expect(reservedModel.canResumeAfterRecovery).toBe(false);
+    expect(reservedModel.canManuallyCompleteRecovery).toBe(false);
+
+    const cancellation = reservationView();
+    cancellation.dispatchActive = true;
+    const cancellationModel = taskCardModel(cancellation, null)!;
+    expect(cancellationModel.canCancelReservation).toBe(false);
+    expect(cancellationModel.cancelReservationBlocker).toContain("受控执行");
+
+    const recovery = reservationView();
+    recovery.ledger.active!.phase = "recoveredReserved";
+    recovery.ledger.active!.recoveryRequired = true;
+    recovery.dispatchActive = true;
+    const recoveryModel = taskCardModel(recovery, null)!;
+    expect(recoveryModel.canRecover).toBe(false);
+    expect(recoveryModel.reservationRecoveryBlocker).toContain("受控执行");
+  });
+
   it("offers Codex team dispatch, reply and continuation while rejecting unsupported tools", () => {
     const codex = {
       ...linkedSession,

@@ -1,15 +1,14 @@
 use super::knowledge_candidate::KnowledgeCandidate;
 use super::{
-    AuthorizationInput, DataWorkflowPackInput, ExternalOperationInput, ExternalReceiptInput,
-    PlanInput, TaskHistoryCursor, TaskHistoryDetailView, TaskHistoryPageView, TaskLedgerState,
-    TaskLedgerView, WorkbenchView,
+    AuthorizationInput, DataWorkflowPackInput, ExternalOperationContext, ExternalOperationInput,
+    ExternalReceiptInput, PlanInput, TaskHistoryCursor, TaskHistoryDetailView, TaskHistoryPageView,
+    TaskLedgerState, TaskLedgerView, WorkbenchView,
 };
 use crate::data_mcp::{EVIDENCE_PREFIX, QueryEvidence, ReadonlyQueryInput};
 use crate::projects::ProjectStore;
 use crate::sessions::SessionManager;
 use crate::task_document::{ArtifactPreview, DocumentStore, SessionLink};
 use crate::task_ledger::Phase;
-use sha2::{Digest, Sha256};
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
@@ -292,22 +291,17 @@ pub fn record_external_receipt(
     let (_, store) = state.current_store(&task_id, generation, expected_revision, true)?;
     let document = store.snapshot()?;
     let binding = document.artifact_binding(&input.artifact_ids)?;
-    store.record_external_receipt(crate::task_document::ExternalReceipt {
-        receipt_id: input.receipt_id,
-        operation_kind: input.operation_kind,
-        external_system: input.external_system,
-        external_object: input.external_object,
-        action: input.action,
-        authorization_id: input.authorization_id,
-        idempotency_key: input.idempotency_key,
-        status: input.status,
-        detail: input.detail,
-        artifact_binding_sha256: binding,
-        recorded_at_ms: now_millis(),
-        awaiting_result: false,
-        verified_execution: false,
-    })?;
-    state.workbench()
+    let document_revision = document.revision;
+    state.record_external_receipt(
+        ExternalOperationContext {
+            task_id: &task_id,
+            generation,
+            expected_revision,
+            document_revision,
+            binding: &binding,
+        },
+        input,
+    )
 }
 
 #[tauri::command(async)]
@@ -319,8 +313,19 @@ pub fn execute_authorized_external_operation(
     expected_revision: u64,
     input: ExternalOperationInput,
 ) -> Result<WorkbenchView, String> {
-    let (_, store) = state.current_store(&task_id, generation, expected_revision, true)?;
+    let (snapshot, store) = state.current_store(&task_id, generation, expected_revision, true)?;
     let document = store.snapshot()?;
+    let active = snapshot
+        .active
+        .as_ref()
+        .ok_or_else(|| "没有当前主任务".to_string())?;
+    if document.plan.task_id != task_id
+        || document.plan.generation != generation
+        || document.plan.project_id != active.project_id
+    {
+        return Err("任务计划与当前账本不匹配，不能执行外部操作".into());
+    }
+    let document_revision = document.revision;
     let binding = document.artifact_binding(&input.artifact_ids)?;
     if let Some(receipt) = document
         .external_receipts
@@ -406,37 +411,22 @@ pub fn execute_authorized_external_operation(
     if !confirmed {
         return Err("已取消外部操作".into());
     }
-    let (_, store) = state.current_store(&task_id, generation, expected_revision, true)?;
-    if store.snapshot()?.artifact_binding(&input.artifact_ids)? != binding {
-        return Err("产物版本已变化，请重新核实".into());
-    }
-    let pending = crate::task_document::ExternalReceipt {
-        receipt_id: format!(
-            "receipt-{:x}",
-            Sha256::digest(input.idempotency_key.as_bytes())
-        ),
-        operation_kind: input.operation_kind,
-        external_system: input.external_system,
-        external_object: input.external_object,
-        action: input.action,
-        authorization_id: input.authorization_id,
-        idempotency_key: input.idempotency_key,
-        status: "UNKNOWN".into(),
-        detail: "已登记执行意图，外部结果待核实".into(),
-        artifact_binding_sha256: binding,
-        recorded_at_ms: now_millis(),
-        awaiting_result: true,
-        verified_execution: false,
-    };
-    store.reserve_external_receipt(document.revision, pending.clone())?;
-    let execution = match operation {
-        PreparedExternalOperation::Teambition(operation) => {
-            crate::teambition::run_authorized_operation(operation)
-        }
-        PreparedExternalOperation::Knowledge(candidate) => candidate.submit(),
-    };
-    store.complete_external_receipt(&pending, execution.status, execution.detail)?;
-    state.workbench()
+    state.run_external_operation(
+        ExternalOperationContext {
+            task_id: &task_id,
+            generation,
+            expected_revision,
+            document_revision,
+            binding: &binding,
+        },
+        input,
+        || match operation {
+            PreparedExternalOperation::Teambition(operation) => {
+                crate::teambition::run_authorized_operation(operation)
+            }
+            PreparedExternalOperation::Knowledge(candidate) => candidate.submit(),
+        },
+    )
 }
 
 #[tauri::command(async)]
@@ -776,9 +766,5 @@ pub fn cancel_main_task_reservation(
     generation: u64,
     expected_revision: u64,
 ) -> Result<TaskLedgerView, String> {
-    state
-        .ledger()?
-        .cancel_reservation(&state.owner_id, &task_id, generation, expected_revision)
-        .map(|snapshot| state.view(snapshot))
-        .map_err(|error| error.to_string())
+    state.cancel_reservation(&task_id, generation, expected_revision)
 }

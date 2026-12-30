@@ -444,63 +444,59 @@ impl DocumentStore {
     }
 
     pub fn record_external_receipt(&self, receipt: ExternalReceipt) -> Result<Document, String> {
+        let (document, changed) = self.record_external_receipt_without_notification(receipt)?;
+        if changed {
+            self.notify_change();
+        }
+        Ok(document)
+    }
+
+    pub(crate) fn record_external_receipt_without_notification(
+        &self,
+        receipt: ExternalReceipt,
+    ) -> Result<(Document, bool), String> {
         validate_external_receipt(&receipt)?;
-        self.update(|document| {
-            if let Some(existing) = document
-                .external_receipts
-                .iter()
-                .find(|item| item.idempotency_key == receipt.idempotency_key)
-            {
-                let same = existing.receipt_id == receipt.receipt_id
-                    && existing.operation_kind == receipt.operation_kind
-                    && existing.external_system == receipt.external_system
-                    && existing.external_object == receipt.external_object
-                    && existing.action == receipt.action
-                    && existing.authorization_id == receipt.authorization_id
-                    && existing.status == receipt.status
-                    && existing.detail == receipt.detail
-                    && existing.awaiting_result == receipt.awaiting_result
-                    && existing.verified_execution == receipt.verified_execution
-                    && existing.artifact_binding_sha256 == receipt.artifact_binding_sha256;
-                return if same {
-                    Ok(false)
-                } else {
-                    Err("外部回执幂等键已用于不同内容，拒绝覆盖".into())
-                };
+        self.update_with_change(|document| apply_external_receipt(document, receipt))
+    }
+
+    pub(crate) fn record_external_receipt_checked_without_notification(
+        &self,
+        expected_revision: u64,
+        receipt: ExternalReceipt,
+    ) -> Result<(Document, bool), String> {
+        validate_external_receipt(&receipt)?;
+        self.update_with_change(|document| {
+            if document.revision != expected_revision {
+                return Err("任务文档已变化，请重新核对后再登记回执".into());
             }
-            let authorization = document
-                .authorizations
-                .iter()
-                .find(|item| item.authorization_id == receipt.authorization_id)
-                .ok_or_else(|| "外部回执引用的授权不存在".to_string())?;
-            if authorization.object != receipt.external_object
-                || authorization.action != receipt.action
-                || authorization.artifact_binding_sha256 != receipt.artifact_binding_sha256
-                || receipt.recorded_at_ms < authorization.granted_at_ms
-                || authorization
-                    .expires_at_ms
-                    .is_some_and(|expires| receipt.recorded_at_ms > expires)
-            {
-                return Err("外部回执与具体对象、动作、产物版本或授权有效期不一致".into());
-            }
-            if document.external_receipts.len() >= 64 {
-                return Err("外部回执数量达到上限64".into());
-            }
-            document.external_receipts.push(receipt);
-            document.evidence = None;
-            Ok(true)
+            apply_external_receipt(document, receipt)
         })
     }
+
+    #[cfg(test)]
     pub(crate) fn reserve_external_receipt(
         &self,
         expected_revision: u64,
         receipt: ExternalReceipt,
     ) -> Result<(), String> {
+        let (_, changed) =
+            self.reserve_external_receipt_without_notification(expected_revision, receipt)?;
+        if changed {
+            self.notify_change();
+        }
+        Ok(())
+    }
+
+    pub(crate) fn reserve_external_receipt_without_notification(
+        &self,
+        expected_revision: u64,
+        receipt: ExternalReceipt,
+    ) -> Result<(Document, bool), String> {
         validate_external_receipt(&receipt)?;
         if !receipt.awaiting_result {
             return Err("外部执行必须先登记待核实回执".into());
         }
-        self.update(|document| {
+        self.update_with_change(|document| {
             if document.revision != expected_revision
                 || document.external_receipts.iter().any(|item| {
                     item.idempotency_key == receipt.idempotency_key
@@ -518,8 +514,7 @@ impl DocumentStore {
             document.external_receipts.push(receipt);
             document.evidence = None;
             Ok(true)
-        })?;
-        Ok(())
+        })
     }
 
     pub(crate) fn complete_external_receipt(
@@ -937,6 +932,55 @@ impl DocumentStore {
             .map(|(_, bytes)| hash(&bytes) == artifact.sha256)
             .unwrap_or(false)
     }
+}
+
+fn apply_external_receipt(
+    document: &mut Document,
+    receipt: ExternalReceipt,
+) -> Result<bool, String> {
+    if let Some(existing) = document
+        .external_receipts
+        .iter()
+        .find(|item| item.idempotency_key == receipt.idempotency_key)
+    {
+        let same = existing.receipt_id == receipt.receipt_id
+            && existing.operation_kind == receipt.operation_kind
+            && existing.external_system == receipt.external_system
+            && existing.external_object == receipt.external_object
+            && existing.action == receipt.action
+            && existing.authorization_id == receipt.authorization_id
+            && existing.status == receipt.status
+            && existing.detail == receipt.detail
+            && existing.awaiting_result == receipt.awaiting_result
+            && existing.verified_execution == receipt.verified_execution
+            && existing.artifact_binding_sha256 == receipt.artifact_binding_sha256;
+        return if same {
+            Ok(false)
+        } else {
+            Err("外部回执幂等键已用于不同内容，拒绝覆盖".into())
+        };
+    }
+    let authorization = document
+        .authorizations
+        .iter()
+        .find(|item| item.authorization_id == receipt.authorization_id)
+        .ok_or_else(|| "外部回执引用的授权不存在".to_string())?;
+    if authorization.object != receipt.external_object
+        || authorization.action != receipt.action
+        || authorization.artifact_binding_sha256 != receipt.artifact_binding_sha256
+        || receipt.recorded_at_ms < authorization.granted_at_ms
+        || authorization
+            .expires_at_ms
+            .is_some_and(|expires| receipt.recorded_at_ms > expires)
+    {
+        return Err("外部回执与具体对象、动作、产物版本或授权有效期不一致".into());
+    }
+    if document.external_receipts.len() >= 64 {
+        return Err("外部回执数量达到上限64".into());
+    }
+    document.external_receipts.push(receipt);
+    document.evidence = None;
+    Ok(true)
 }
 
 impl Document {

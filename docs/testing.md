@@ -1,11 +1,18 @@
 # Testing policy
 
-## 2026-12-30 · 自动团队审查证据与显式释放闸门（PR #236 已创建，待 GitHub Actions）
+## 2026-12-30 · 外部操作与任务释放、取消、恢复竞争修复（独立 PR 待创建）
+
+- Rust 账本与工作台入口回归覆盖取消先于外部操作意图、意图先于取消与恢复、外部执行中未决回执阻断恢复、跨重启 `awaiting_result` 与 `UNKNOWN` 回执阻断、重复请求幂等、冲突请求拒绝、过期授权无副作用、账本锁竞争无副作用，以及运行中派发阻断取消、外部操作、恢复、释放和接回。持锁校验失败保持账本 active 与文档字节不变，通知在全部锁释放后按真实变更发送。
+- `RecoveredReserved` 二次重启回归覆盖已有执行记录且旧尝试全部退出时仍可真正接回和人工结束，以及未决等待结果或 `UNKNOWN` 回执对两条路径的阻断；`Reserved` 已有执行记录继续失败关闭，文档缺失的确实未执行预留仍可取消。
+- 前端回归覆盖取消、未派发恢复释放、已接回任务真正接回与人工结束在 `dispatchActive`、执行事件或未决回执下禁用并显示原因，以及看板交接入口在运行中、已有执行记录或未决外部回执时隐藏；`RecoveredReserved + events` 保留真正接回与全部退出后人工结束路径。
+- 本机未运行测试、构建、lint、格式、检查、安装或打包；独立 PR 与 GitHub Actions 待完成，macOS 保持暂停。该切片使用隔离任务文档和合成外部执行回执，不读取真实会话、日志、Cookie 或 Token，也不执行真实外部写入。
+
+## 2026-12-30 · 自动团队审查证据与显式释放闸门（PR #236 已合入）
 
 - Rust 团队与文档回归覆盖完整团队链生成 `team-evidence-v1`、阻塞后补答成功、复用会话拒绝、缺失 start/agent、乱序、重复会话、未确认退出、已请求停止的阻塞旧轮次、成功后的迟到事件、混合旧事件、审查摘要对计划/事件/产物/回复变化敏感、审查期间真实产物修改或追加产物、同路径 v1→v2 可审查并可释放确认、未登记 v3 与其它路径变化拒绝、重复结果幂等、冲突事件失败关闭，以及旧双角色继续使用 `evidence-gate-v1`。
 - 工作台后端真实入口回归覆盖团队证据确认完成、旧双角色确认完成、阻塞/失败与 `recoveredReserved` 人工结束、陈旧账本/文档 revision、真实产物变化、进程存活或身份缺失、未决等待结果或 `UNKNOWN` 外部回执；失败路径保持账本 active 和文档字节不变。
 - 前端回归覆盖完成与人工结束动作分离、同一 revision 下证据或 `allProcessesExited` 变化取消旧确认且不误触人工结束、UNKNOWN 回执隐藏人工结束并显示重新核对、人工结束传递账本与文档 revision 且保留后端失败原因。正文继续把真实在线模型/账号登录排除在研发门槛之外，真实业务数据、实际设备与 macOS 证据边界保持不变；该切片只使用隔离假 CLI/本地文档，不读取真实会话或凭据。
-- 本机未运行测试、构建、lint、格式、检查、安装或打包；PR #236 已创建，GitHub Actions 待验证，macOS 保持暂停。
+- 独立复审 `PASS`；head `1492317d24cd6ba88e7ce22b1728c1974bdc16b3` 的 [Project quality 52676865908](https://github.com/SophiaData/AgentTerm/actions/runs/52676865908) 通过（67 前端文件、`taskWorkbench` 63 项、`taskCardModel` 7 项，桌面 Rust 442 passed / 7 ignored，官方 CLI 与 HTTPS 通过），[PR #236](https://github.com/SophiaData/AgentTerm/pull/236) 已合入 `main`（`df556074be58fbe6606f2d883f749e7c9a15e56f`），主线 [Project quality 52678013127](https://github.com/SophiaData/AgentTerm/actions/runs/52678013127) 通过，macOS 保持暂停。本机未运行测试、构建、lint、格式、检查、安装或打包。
 
 ## 2026-12-30 · 主任务工作台持续状态推送（PR #235 已合入）
 

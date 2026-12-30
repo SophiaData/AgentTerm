@@ -642,6 +642,29 @@ impl Ledger {
         })
     }
 
+    /// Runs an active-task transaction while holding the ledger guard and data
+    /// lock. The caller owns notification after releasing every lock.
+    pub fn with_owned_active_task<T>(
+        &self,
+        owner_id: &str,
+        task_id: &str,
+        generation: u64,
+        expected_revision: u64,
+        operation: impl FnOnce(&ActiveTask) -> Result<T, LedgerError>,
+    ) -> Result<T, LedgerError> {
+        validate_field(owner_id)?;
+        validate_field(task_id)?;
+        self.with_locked(|file| {
+            let state = read_state(file)?;
+            require_owner(&state, owner_id, task_id, generation, expected_revision)?;
+            let task = state.active.as_ref().ok_or(LedgerError::Stale)?;
+            if task.phase == Phase::RecoveryRequired {
+                return Err(LedgerError::RecoveryRequired);
+            }
+            operation(task)
+        })
+    }
+
     /// Only the current process may cancel an untouched reservation. Once
     /// dispatch intent has been recorded, this API cannot free the slot.
     /// Verified stopping/completion is deliberately deferred to runtime work.
@@ -652,18 +675,36 @@ impl Ledger {
         generation: u64,
         expected_revision: u64,
     ) -> Result<Snapshot, LedgerError> {
+        self.cancel_reservation_checked(
+            owner_id,
+            task_id,
+            generation,
+            expected_revision,
+            |_| Ok(()),
+        )
+    }
+
+    /// Cancels a reservation only after the caller verifies the current
+    /// document state under the same ledger lock.
+    pub fn cancel_reservation_checked<F>(
+        &self,
+        owner_id: &str,
+        task_id: &str,
+        generation: u64,
+        expected_revision: u64,
+        verify: F,
+    ) -> Result<Snapshot, LedgerError>
+    where
+        F: FnOnce(&ActiveTask) -> Result<(), LedgerError>,
+    {
         self.with_locked_change(|file| {
             let mut state = read_state(file)?;
             require_owner(&state, owner_id, task_id, generation, expected_revision)?;
-            if !state
-                .active
-                .as_ref()
-                .ok_or(LedgerError::Stale)?
-                .phase
-                .is_reserved()
-            {
+            let task = state.active.clone().ok_or(LedgerError::Stale)?;
+            if !task.phase.is_reserved() {
                 return Err(LedgerError::CannotRelease);
             }
+            verify(&task)?;
             state.active = None;
             state.revision = next(state.revision)?;
             append(file, &state)?;
@@ -749,6 +790,35 @@ impl Ledger {
         )
     }
 
+    /// Recovers or releases an untouched reservation after the caller verifies
+    /// its document under the same ledger lock.
+    pub fn recover_reservation_checked<F>(
+        &self,
+        new_owner: &str,
+        task_id: &str,
+        generation: u64,
+        revision: u64,
+        release: bool,
+        verify: F,
+    ) -> Result<Snapshot, LedgerError>
+    where
+        F: FnOnce(&ActiveTask) -> Result<(), LedgerError>,
+    {
+        self.recover_with_checked(
+            new_owner,
+            task_id,
+            generation,
+            revision,
+            release,
+            |active| {
+                if active.owner_id == new_owner || !owner_has_exited(&active.owner_id) {
+                    return Err(LedgerError::RecoveryRequired);
+                }
+                verify(active)
+            },
+        )
+    }
+
     fn recover_with(
         &self,
         new_owner: &str,
@@ -758,10 +828,35 @@ impl Ledger {
         release: bool,
         stopped: impl FnOnce(&str) -> bool,
     ) -> Result<Snapshot, LedgerError> {
+        self.recover_with_checked(
+            new_owner,
+            task_id,
+            generation,
+            revision,
+            release,
+            |active| {
+                if active.owner_id == new_owner || !stopped(&active.owner_id) {
+                    Err(LedgerError::RecoveryRequired)
+                } else {
+                    Ok(())
+                }
+            },
+        )
+    }
+
+    fn recover_with_checked(
+        &self,
+        new_owner: &str,
+        task_id: &str,
+        generation: u64,
+        revision: u64,
+        release: bool,
+        check: impl FnOnce(&ActiveTask) -> Result<(), LedgerError>,
+    ) -> Result<Snapshot, LedgerError> {
         validate_field(new_owner)?;
         self.with_locked_change(|file| {
             let mut state = read_state(file)?;
-            let old = state.active.as_ref().ok_or(LedgerError::Stale)?;
+            let old = state.active.clone().ok_or(LedgerError::Stale)?;
             if state.generation != generation
                 || state.revision != revision
                 || old.task_id != task_id
@@ -771,9 +866,7 @@ impl Ledger {
             if !old.phase.is_reserved() {
                 return Err(LedgerError::CannotRelease);
             }
-            if old.owner_id == new_owner || !stopped(&old.owner_id) {
-                return Err(LedgerError::RecoveryRequired);
-            }
+            check(&old)?;
             if release {
                 state.active = None;
             } else {
@@ -1311,6 +1404,87 @@ mod tests {
             Err(LedgerError::Stale)
         ));
         assert_eq!(ledger.snapshot().unwrap(), second);
+    }
+
+    #[test]
+    fn checked_cancel_and_active_task_hold_ledger_lock_and_defer_notification() {
+        let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+        let ledger = Ledger::at(&fresh_path())
+            .unwrap()
+            .with_change_notifier(sender);
+        ledger.initialize().unwrap();
+        let _ = receiver.try_recv();
+        let claimed = ledger.claim("task-1", "project-1", "owner").unwrap();
+        assert!(receiver.try_recv().is_ok());
+
+        let checked = std::cell::Cell::new(false);
+        let failed = ledger
+            .cancel_reservation_checked("owner", "task-1", 1, claimed.revision, |active| {
+                checked.set(true);
+                assert_eq!(active.task_id, "task-1");
+                assert!(matches!(
+                    ledger.snapshot(),
+                    Err(LedgerError::LockUnavailable)
+                ));
+                Err(LedgerError::DocumentGate)
+            })
+            .unwrap_err();
+        assert!(matches!(failed, LedgerError::DocumentGate));
+        assert!(checked.get());
+        assert_eq!(ledger.snapshot().unwrap(), claimed);
+        assert!(receiver.try_recv().is_err());
+
+        let value = ledger
+            .with_owned_active_task("owner", "task-1", 1, claimed.revision, |active| {
+                assert_eq!(active.phase, Phase::Reserved);
+                assert!(matches!(
+                    ledger.snapshot(),
+                    Err(LedgerError::LockUnavailable)
+                ));
+                Ok(7_u64)
+            })
+            .unwrap();
+        assert_eq!(value, 7);
+        assert!(receiver.try_recv().is_err());
+        assert!(
+            ledger
+                .with_owned_active_task("other", "task-1", 1, claimed.revision, |_| { Ok(()) })
+                .is_err()
+        );
+        assert!(receiver.try_recv().is_err());
+    }
+
+    #[test]
+    fn checked_recovery_runs_verification_under_lock_and_preserves_state_on_failure() {
+        let ledger = fresh();
+        let claimed = ledger.claim("task-1", "project-1", "old").unwrap();
+        let checked = std::cell::Cell::new(false);
+        let failed = ledger
+            .recover_with_checked("new", "task-1", 1, claimed.revision, true, |active| {
+                checked.set(true);
+                assert_eq!(active.owner_id, "old");
+                assert!(matches!(
+                    ledger.snapshot(),
+                    Err(LedgerError::LockUnavailable)
+                ));
+                Err(LedgerError::DocumentGate)
+            })
+            .unwrap_err();
+        assert!(matches!(failed, LedgerError::DocumentGate));
+        assert!(checked.get());
+        assert_eq!(ledger.snapshot().unwrap(), claimed);
+
+        let released = ledger
+            .recover_with_checked("new", "task-1", 1, claimed.revision, true, |_| {
+                assert!(matches!(
+                    ledger.snapshot(),
+                    Err(LedgerError::LockUnavailable)
+                ));
+                Ok(())
+            })
+            .unwrap();
+        assert!(released.active.is_none());
+        assert_eq!(released.revision, claimed.revision + 1);
     }
 
     #[test]

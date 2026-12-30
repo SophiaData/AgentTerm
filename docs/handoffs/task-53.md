@@ -1,6 +1,6 @@
 # 自动团队审查证据与显式释放闸门（任务 53）
 
-- 状态：源码、回归与文档已完成，PR #236 已创建；GitHub Actions 待验证。
+- 状态：已完成并合入。独立复审 `PASS`，PR 与主线质量门均已完成。
 - 负责人：DeepSeek Flash 为执行者；主会话负责规划、只读审查、GitHub Actions 跟踪与后续集成。
 - 分支与基线：`feat/task53-team-release-20261230`，基线 `main` `74254b12986cd8254b85939148f987743f38e70e`。
 - 修改范围：`src-tauri/src/task_document/mod.rs`、`src-tauri/src/task_document/validation.rs`、`src-tauri/src/task_team.rs`、`src-tauri/src/task_relay/team.rs`、`src-tauri/src/task_relay/tests.rs`、`src-tauri/src/task_commands/model.rs`、`src-tauri/src/task_commands/state.rs`、`src-tauri/src/task_commands/commands.rs`、`src-tauri/src/task_commands/tests.rs`、`src-tauri/src/lib.rs`、`src/workbenchState.ts`、`src/taskCardModel.ts`、`src/taskCardModel.test.ts`、`src/TaskCard.tsx`、`src/TaskWorkbench.tsx`、`src/taskWorkbench.test.tsx`，以及 README、CHANGELOG、PRD、架构、任务台账、测试记录和任务日志。
@@ -24,5 +24,5 @@
 
 ## 验证状态
 
-- 本机未运行测试、构建、lint、格式、检查、安装或打包；PR 与 GitHub Actions 结果由主会话跟踪回填。
+- 本机未运行测试、构建、lint、格式、检查、安装或打包；独立复审 `PASS`，head `1492317d24cd6ba88e7ce22b1728c1974bdc16b3` 的 [Project quality 52676865908](https://github.com/SophiaData/AgentTerm/actions/runs/52676865908) 通过（67 前端文件、`taskWorkbench` 63 项、`taskCardModel` 7 项，桌面 Rust 442 passed / 7 ignored，官方 CLI 与 HTTPS 通过），[PR #236](https://github.com/SophiaData/AgentTerm/pull/236) 已合入 `main`（`df556074be58fbe6606f2d883f749e7c9a15e56f`），主线 [Project quality 52678013127](https://github.com/SophiaData/AgentTerm/actions/runs/52678013127) 通过。
 - 真实业务数据、实际移动设备、真实在线模型/账号证据、签名、公证与 macOS 真机仍不在本任务验收范围；官方 Claude/Codex CLI 的隔离回环验收不构成真实账号证据，macOS 保持暂停。

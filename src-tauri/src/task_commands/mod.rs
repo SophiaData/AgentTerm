@@ -12,4 +12,5 @@ mod tests;
 
 pub use commands::*;
 pub use model::*;
+pub(crate) use state::ExternalOperationContext;
 pub use state::TaskLedgerState;
