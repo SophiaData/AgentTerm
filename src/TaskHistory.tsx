@@ -516,8 +516,8 @@ export default function TaskHistory({
                               </small>
                             </div>
                             <p>
-                              任务 {decision.taskId} · 第{" "}
-                              {decision.generation} 代
+                              任务 {decision.taskId} · 第 {decision.generation}{" "}
+                              代
                             </p>
                             <p className="task-path">
                               {displayPath(decision.projectId)}
