@@ -838,8 +838,7 @@ pub fn dispatch_team_task(
         reviewer: cli,
         timeout: std::time::Duration::from_secs(300),
     };
-    state.start_team_dispatch_holding_runtime(runtime, ticket, plan, store, reply)?;
-    state.workbench()
+    state.start_team_dispatch_holding_runtime(runtime, ticket, plan, store, reply)
 }
 
 #[tauri::command(async)]
