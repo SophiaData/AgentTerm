@@ -23,6 +23,8 @@ pub(crate) use diagnostic::{
     ReviewerDiagnosticInput, ReviewerDiagnosticReport, document_involves_diagnostics,
     reviewer_diagnostic_input,
 };
+#[cfg(test)]
+pub(crate) use validation::team_review_input_sha256;
 pub(crate) use validation::validate_manual_reconciliation_input;
 pub use validation::validate_new_plan;
 pub(crate) use validation::validate_source_identity;
@@ -32,11 +34,7 @@ use validation::{
     validate_external_receipt, validate_manual_reconciliation, validate_plan,
     validate_process_identity, validate_roots, validate_session_link,
 };
-pub(crate) use validation::{
-    team_next_step, team_review_input_sha256_v2, validate_assignments,
-};
-#[cfg(test)]
-pub(crate) use validation::team_review_input_sha256;
+pub(crate) use validation::{team_next_step, team_review_input_sha256_v2, validate_assignments};
 
 const HEADER: &str = "AGENTTERM_TASK_DOCUMENT\t1\n";
 const JOURNAL_LIMIT: u64 = 8 * 1024 * 1024;
