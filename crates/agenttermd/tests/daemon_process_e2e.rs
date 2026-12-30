@@ -756,6 +756,63 @@ impl WsClient {
             }
         }
     }
+
+    fn request(&mut self, id: &str, method: &str, params: Value) -> Value {
+        self.send(json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": method,
+            "params": params,
+        }));
+        let deadline = Instant::now() + WAIT_TIMEOUT;
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            let message = match self.read(remaining) {
+                WsRead::Message(message) => message,
+                WsRead::TimedOut => panic!("timed out waiting for websocket response {id}"),
+                WsRead::Closed => panic!("websocket closed while waiting for response {id}"),
+            };
+            if message.get("id").and_then(Value::as_str) == Some(id) {
+                return message;
+            }
+        }
+    }
+
+    fn close(&mut self) {
+        let _ = self.socket.close(None);
+        let _ = self.socket.flush();
+    }
+}
+
+fn read_ws_message(ws: &mut WsClient, what: &str) -> Value {
+    match ws.read(WAIT_TIMEOUT) {
+        WsRead::Message(message) => message,
+        WsRead::TimedOut => panic!("timed out waiting for {what}"),
+        WsRead::Closed => panic!("websocket closed while waiting for {what}"),
+    }
+}
+
+fn decode_pty_output_event(
+    message: &Value,
+    session_id: &str,
+    subscription_id: &str,
+    next_offset: &mut u64,
+) -> Vec<u8> {
+    assert_eq!(message["method"], protocol::BACKGROUND_PTY_OUTPUT);
+    let params = &message["params"];
+    assert_eq!(params["sessionId"], session_id);
+    assert_eq!(params["subscriptionId"], subscription_id);
+    let start_offset = params["startOffset"].as_u64().expect("output startOffset");
+    let end_offset = params["endOffset"].as_u64().expect("output endOffset");
+    assert_eq!(
+        start_offset, *next_offset,
+        "stream offsets must be contiguous without gaps or duplicates"
+    );
+    let bytes = decode_base64(params);
+    assert_eq!(bytes.len() as u64, end_offset - start_offset);
+    assert!(bytes.len() <= agenttermd::background_pty::MAX_STREAM_CHUNK_BYTES);
+    *next_offset = end_offset;
+    bytes
 }
 
 #[test]
@@ -1510,6 +1567,15 @@ fn answer_pty_terminal_queries(client: &Client, session_id: &str, answered: &mut
         json!({"sessionId": session_id}),
     );
     let bytes = decode_base64(&snapshot);
+    answer_pty_terminal_queries_in_bytes(client, session_id, &bytes, answered);
+}
+
+fn answer_pty_terminal_queries_in_bytes(
+    client: &Client,
+    session_id: &str,
+    bytes: &[u8],
+    answered: &mut [bool; 3],
+) {
     let queries: [(&[u8], &str); 3] = [
         (b"\x1b[6n".as_slice(), "\x1b[1;1R"),
         (b"\x1b[c".as_slice(), "\x1b[?1;2c"),
@@ -1563,6 +1629,10 @@ fn background_pty_is_opt_in_and_only_the_local_admin_token_can_call_it() {
         protocol::BACKGROUND_PTY_INPUT,
         protocol::BACKGROUND_PTY_RESIZE,
         protocol::BACKGROUND_PTY_STOP,
+        protocol::BACKGROUND_PTY_BLOCK_INPUT,
+        protocol::BACKGROUND_PTY_FORGET,
+        protocol::BACKGROUND_PTY_SUBSCRIBE,
+        protocol::BACKGROUND_PTY_UNSUBSCRIBE,
     ] {
         assert!(
             json_features_contain(&capabilities, expected),
@@ -1594,14 +1664,40 @@ fn background_pty_is_opt_in_and_only_the_local_admin_token_can_call_it() {
         .as_str()
         .expect("mobile pairing token")
         .to_owned();
-    let mobile = http_raw(
+    for method in [
+        protocol::BACKGROUND_PTY_LIST,
+        protocol::BACKGROUND_PTY_BLOCK_INPUT,
+        protocol::BACKGROUND_PTY_FORGET,
+        protocol::BACKGROUND_PTY_SUBSCRIBE,
+    ] {
+        let body = pty_rpc_body(method);
+        let mobile = http_raw(
+            daemon.port,
+            "POST",
+            "/rpc",
+            Some(&mobile_token),
+            Some(&body),
+        );
+        assert_eq!(mobile.status, 403, "{}", mobile.body);
+    }
+    let subscribe_body = json!({
+        "jsonrpc": "2.0",
+        "id": "pty-subscribe-http",
+        "method": protocol::BACKGROUND_PTY_SUBSCRIBE,
+        "params": {"sessionId": "pty-test", "afterOffset": 0},
+    })
+    .to_string();
+    let subscribe_http = http_raw(
         daemon.port,
         "POST",
         "/rpc",
-        Some(&mobile_token),
-        Some(&body),
+        Some(&daemon.token),
+        Some(&subscribe_body),
     );
-    assert_eq!(mobile.status, 403, "{}", mobile.body);
+    assert_eq!(subscribe_http.status, 200, "{}", subscribe_http.body);
+    let subscribe_http: Value =
+        serde_json::from_str(&subscribe_http.body).expect("subscribe HTTP response JSON");
+    assert_eq!(subscribe_http["error"]["code"], "INVALID_REQUEST");
     daemon.stop();
 }
 
@@ -1642,6 +1738,7 @@ fn background_pty_owns_tree_replay_input_stop_confirmation_and_restart_liveness(
         .as_str()
         .expect("background sessionId")
         .to_owned();
+    assert!(session_id.starts_with("pty-"));
     let listed = client.ok(protocol::BACKGROUND_PTY_LIST, json!({}));
     let listed = listed.as_array().expect("session list");
     let _ = external.kill();
@@ -1818,6 +1915,330 @@ fn background_pty_owns_tree_replay_input_stop_confirmation_and_restart_liveness(
         "NOT_FOUND"
     );
     restarted.stop();
+}
+
+#[test]
+fn background_pty_client_ids_block_input_forget_and_ordered_streaming() {
+    let harness = Harness::new("background-pty-contract");
+    let pid_file = harness.root.join("pty-contract-pids.txt");
+    let pid_file_text = pid_file.to_string_lossy().into_owned();
+    let mut daemon = harness.start_daemon_with_env(&[
+        ("AGENTTERM_BACKGROUND_PTY", "1"),
+        ("AGENTTERM_PTY_FIXTURE_ROOT", "1"),
+        ("AGENTTERM_PTY_FIXTURE_PID_FILE", &pid_file_text),
+    ]);
+    let client = daemon.client();
+    let explicit_id = "client-session-a";
+    let started = client.ok(
+        protocol::BACKGROUND_PTY_START,
+        json!({
+            "sessionId": explicit_id,
+            "program": pty_fixture_program(),
+            "args": pty_fixture_args(),
+            "cwd": harness.project_id(),
+            "rows": 24,
+            "cols": 80,
+        }),
+    );
+    assert_eq!(started["sessionId"], explicit_id);
+
+    let missing_program = harness
+        .root
+        .join("agentterm-missing-background-pty-program")
+        .to_string_lossy()
+        .into_owned();
+    let duplicate = client.error(
+        protocol::BACKGROUND_PTY_START,
+        json!({
+            "sessionId": explicit_id,
+            "program": missing_program.clone(),
+            "args": [],
+            "cwd": harness.project_id(),
+            "rows": 24,
+            "cols": 80,
+        }),
+    );
+    assert_eq!(duplicate["code"], "SESSION_EXISTS");
+    let invalid = client.error(
+        protocol::BACKGROUND_PTY_START,
+        json!({
+            "sessionId": "invalid session id",
+            "program": missing_program.clone(),
+            "args": [],
+            "cwd": harness.project_id(),
+            "rows": 24,
+            "cols": 80,
+        }),
+    );
+    assert_eq!(invalid["code"], "INVALID_PARAMS");
+    assert_eq!(
+        client.ok(
+            protocol::BACKGROUND_PTY_SNAPSHOT,
+            json!({"sessionId": explicit_id}),
+        )["session"]["state"],
+        "running"
+    );
+
+    let mut terminal_queries_answered = [false; 3];
+    wait_until("PTY stream fixture ready", WAIT_TIMEOUT, || {
+        answer_pty_terminal_queries(&client, explicit_id, &mut terminal_queries_answered);
+        let snapshot = client.ok(
+            protocol::BACKGROUND_PTY_SNAPSHOT,
+            json!({"sessionId": explicit_id}),
+        );
+        let text = String::from_utf8_lossy(&decode_base64(&snapshot)).into_owned();
+        text.contains("PTY_READY").then_some(())
+    });
+
+    let mut ws = WsClient::connect(daemon.port, &daemon.token);
+    ws.hello();
+    let base_offset = client.ok(
+        protocol::BACKGROUND_PTY_SNAPSHOT,
+        json!({"sessionId": explicit_id}),
+    )["session"]["offset"]
+        .as_u64()
+        .expect("base output offset");
+    let subscribe = ws.request(
+        "pty-subscribe-a",
+        protocol::BACKGROUND_PTY_SUBSCRIBE,
+        json!({"sessionId": explicit_id, "afterOffset": base_offset}),
+    );
+    assert!(subscribe.get("error").is_none(), "{subscribe}");
+    assert_eq!(subscribe["result"]["kind"], "BackgroundPtySubscription");
+    let subscription = &subscribe["result"]["value"];
+    let subscription_id = subscription["subscriptionId"]
+        .as_str()
+        .expect("subscriptionId")
+        .to_owned();
+    assert_eq!(subscription["resetRequired"], false);
+    assert_eq!(subscription["outputStartOffset"], base_offset);
+    let mut next_offset = subscription["outputEndOffset"]
+        .as_u64()
+        .expect("outputEndOffset");
+    let initial_bytes = decode_base64(subscription);
+    assert_eq!(initial_bytes.len() as u64, next_offset - base_offset);
+    answer_pty_terminal_queries_in_bytes(
+        &client,
+        explicit_id,
+        &initial_bytes,
+        &mut terminal_queries_answered,
+    );
+    let extra_subscription = ws.request(
+        "pty-subscribe-extra",
+        protocol::BACKGROUND_PTY_SUBSCRIBE,
+        json!({"sessionId": explicit_id, "afterOffset": base_offset}),
+    );
+    assert!(
+        extra_subscription.get("error").is_none(),
+        "{extra_subscription}"
+    );
+    let extra_subscription_id = extra_subscription["result"]["value"]["subscriptionId"]
+        .as_str()
+        .expect("extra subscription id")
+        .to_owned();
+    let unsubscribed = ws.request(
+        "pty-unsubscribe-extra",
+        protocol::BACKGROUND_PTY_UNSUBSCRIBE,
+        json!({
+            "sessionId": explicit_id,
+            "subscriptionId": extra_subscription_id,
+        }),
+    );
+    assert!(unsubscribed.get("error").is_none(), "{unsubscribed}");
+    assert_eq!(unsubscribed["result"]["kind"], "Empty");
+    let repeat_unsubscribe = ws.request(
+        "pty-unsubscribe-extra-again",
+        protocol::BACKGROUND_PTY_UNSUBSCRIBE,
+        json!({
+            "sessionId": explicit_id,
+            "subscriptionId": extra_subscription_id,
+        }),
+    );
+    assert_eq!(repeat_unsubscribe["error"]["code"], "NOT_FOUND");
+
+    let mut other_ws = WsClient::connect(daemon.port, &daemon.token);
+    other_ws.hello();
+    let foreign_unsubscribe = other_ws.request(
+        "pty-unsubscribe-foreign",
+        protocol::BACKGROUND_PTY_UNSUBSCRIBE,
+        json!({
+            "sessionId": explicit_id,
+            "subscriptionId": subscription_id,
+        }),
+    );
+    assert_eq!(foreign_unsubscribe["error"]["code"], "NOT_FOUND");
+    other_ws.close();
+    drop(other_ws);
+
+    client.ok(
+        protocol::BACKGROUND_PTY_INPUT,
+        json!({"sessionId": explicit_id, "data": "burst\r"}),
+    );
+    let mut stream_bytes = Vec::new();
+    let mut saw_burst_done = false;
+    while !saw_burst_done {
+        let message = read_ws_message(&mut ws, "PTY burst output event");
+        if message.get("method").and_then(Value::as_str) == Some(protocol::BACKGROUND_PTY_OUTPUT) {
+            let bytes =
+                decode_pty_output_event(&message, explicit_id, &subscription_id, &mut next_offset);
+            answer_pty_terminal_queries_in_bytes(
+                &client,
+                explicit_id,
+                &bytes,
+                &mut terminal_queries_answered,
+            );
+            stream_bytes.extend_from_slice(&bytes);
+            saw_burst_done = stream_bytes
+                .windows(b"BURST_DONE".len())
+                .any(|window| window == b"BURST_DONE");
+        }
+    }
+    assert!(
+        stream_bytes.len() > agenttermd::background_pty::MAX_REPLAY_BYTES,
+        "continuous stream must receive more than the bounded replay window"
+    );
+    assert!(
+        stream_bytes.iter().filter(|byte| **byte == b'A').count() >= 150_000,
+        "continuous stream must preserve the full burst"
+    );
+    let trimmed_snapshot = client.ok(
+        protocol::BACKGROUND_PTY_SNAPSHOT,
+        json!({"sessionId": explicit_id}),
+    );
+    assert!(
+        trimmed_snapshot["session"]["replayStartOffset"]
+            .as_u64()
+            .unwrap()
+            > 0
+    );
+    assert_eq!(
+        trimmed_snapshot["session"]["replayBytes"].as_u64(),
+        Some(agenttermd::background_pty::MAX_REPLAY_BYTES as u64)
+    );
+
+    client.ok(
+        protocol::BACKGROUND_PTY_INPUT,
+        json!({"sessionId": explicit_id, "data": "quit\r"}),
+    );
+    let exit_offset = loop {
+        let message = read_ws_message(&mut ws, "PTY exit notification");
+        match message.get("method").and_then(Value::as_str) {
+            Some(protocol::BACKGROUND_PTY_OUTPUT) => {
+                let bytes = decode_pty_output_event(
+                    &message,
+                    explicit_id,
+                    &subscription_id,
+                    &mut next_offset,
+                );
+                answer_pty_terminal_queries_in_bytes(
+                    &client,
+                    explicit_id,
+                    &bytes,
+                    &mut terminal_queries_answered,
+                );
+                stream_bytes.extend_from_slice(&bytes);
+            }
+            Some(protocol::BACKGROUND_PTY_EXIT) => {
+                assert_eq!(message["params"]["sessionId"], explicit_id);
+                assert_eq!(message["params"]["subscriptionId"], subscription_id);
+                assert_eq!(message["params"]["session"]["state"], "exited");
+                let exit_offset = message["params"]["session"]["offset"]
+                    .as_u64()
+                    .expect("exit notification offset");
+                assert_eq!(
+                    exit_offset, next_offset,
+                    "exit notification must follow every output event"
+                );
+                break exit_offset;
+            }
+            _ => {}
+        }
+    };
+    assert!(exit_offset >= next_offset);
+
+    let duplicate_exited = client.error(
+        protocol::BACKGROUND_PTY_START,
+        json!({
+            "sessionId": explicit_id,
+            "program": missing_program,
+            "args": [],
+            "cwd": harness.project_id(),
+            "rows": 24,
+            "cols": 80,
+        }),
+    );
+    assert_eq!(duplicate_exited["code"], "SESSION_EXISTS");
+    let forgot = client.rpc(
+        protocol::BACKGROUND_PTY_FORGET,
+        json!({"sessionId": explicit_id}),
+    );
+    assert!(forgot.get("error").is_none(), "{forgot}");
+    assert_eq!(forgot["result"]["kind"], "Empty");
+    assert_eq!(
+        client.error(
+            protocol::BACKGROUND_PTY_SNAPSHOT,
+            json!({"sessionId": explicit_id}),
+        )["code"],
+        "NOT_FOUND"
+    );
+
+    let blocked_id = "client-block-b";
+    let blocked_started = client.ok(
+        protocol::BACKGROUND_PTY_START,
+        json!({
+            "sessionId": blocked_id,
+            "program": pty_fixture_program(),
+            "args": pty_fixture_args(),
+            "cwd": harness.project_id(),
+            "rows": 24,
+            "cols": 80,
+        }),
+    );
+    assert_eq!(blocked_started["sessionId"], blocked_id);
+    let blocked = ws.request(
+        "pty-block-b",
+        protocol::BACKGROUND_PTY_BLOCK_INPUT,
+        json!({"sessionId": blocked_id}),
+    );
+    assert!(blocked.get("error").is_none(), "{blocked}");
+    assert_eq!(blocked["result"]["value"]["inputBlocked"], true);
+    ws.close();
+    drop(ws);
+
+    let other_client = daemon.client();
+    assert_eq!(
+        other_client.error(
+            protocol::BACKGROUND_PTY_INPUT,
+            json!({"sessionId": blocked_id, "data": "late"}),
+        )["code"],
+        "INPUT_BLOCKED"
+    );
+    assert_eq!(
+        other_client.error(
+            protocol::BACKGROUND_PTY_FORGET,
+            json!({"sessionId": blocked_id}),
+        )["code"],
+        "SESSION_RUNNING"
+    );
+    let stopped = other_client.ok(
+        protocol::BACKGROUND_PTY_STOP,
+        json!({"sessionId": blocked_id}),
+    );
+    assert_eq!(stopped["state"], "exited");
+    let forgot_blocked = other_client.rpc(
+        protocol::BACKGROUND_PTY_FORGET,
+        json!({"sessionId": blocked_id}),
+    );
+    assert!(forgot_blocked.get("error").is_none(), "{forgot_blocked}");
+    assert_eq!(forgot_blocked["result"]["kind"], "Empty");
+    assert_eq!(
+        other_client.error(
+            protocol::BACKGROUND_PTY_SNAPSHOT,
+            json!({"sessionId": blocked_id}),
+        )["code"],
+        "NOT_FOUND"
+    );
+    daemon.stop();
 }
 
 #[test]

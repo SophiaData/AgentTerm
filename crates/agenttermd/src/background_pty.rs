@@ -14,8 +14,9 @@ use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use agentterm_core::protocol::{
-    BackgroundPtyAttachment, BackgroundPtyInputResult, BackgroundPtySession, BackgroundPtySnapshot,
-    BackgroundPtyState,
+    BACKGROUND_PTY_EXIT, BACKGROUND_PTY_OUTPUT, BackgroundPtyAttachment, BackgroundPtyInputResult,
+    BackgroundPtySession, BackgroundPtySnapshot, BackgroundPtyState, BackgroundPtySubscription,
+    RpcEvent,
 };
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
@@ -31,6 +32,9 @@ pub const MAX_SESSIONS: usize = 16;
 pub const MAX_REPLAY_BYTES: usize = 128 * 1024;
 pub const MAX_INPUT_REQUEST_BYTES: usize = 16 * 1024;
 pub const WRITE_CHUNK_BYTES: usize = 4 * 1024;
+pub const MAX_SUBSCRIBERS_PER_SESSION: usize = 8;
+pub const MAX_SUBSCRIBER_BUFFER_BYTES: usize = 256 * 1024;
+pub const MAX_STREAM_CHUNK_BYTES: usize = 8 * 1024;
 const WRITE_BACKLOG_LIMIT: usize = 1024 * 1024;
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 const STOP_CONFIRM_TIMEOUT: Duration = Duration::from_secs(10);
@@ -88,11 +92,49 @@ impl BackgroundPtyError {
 }
 
 pub struct StartRequest {
+    pub session_id: Option<String>,
     pub program: String,
     pub args: Vec<String>,
     pub cwd: String,
     pub rows: u16,
     pub cols: u16,
+}
+
+pub struct BackgroundPtyStream {
+    pub response: BackgroundPtySubscription,
+    pub(crate) subscriber: Arc<Mutex<OutputSubscriber>>,
+    pub(crate) overflowed: Arc<AtomicBool>,
+}
+
+#[derive(Default)]
+pub(crate) struct OutputWake {
+    generation: Mutex<u64>,
+    changed: Condvar,
+}
+
+impl OutputWake {
+    pub(crate) fn generation(&self) -> u64 {
+        match self.generation.lock() {
+            Ok(value) => *value,
+            Err(_) => 0,
+        }
+    }
+
+    pub(crate) fn notify(&self) {
+        if let Ok(mut generation) = self.generation.lock() {
+            *generation = generation.wrapping_add(1);
+            self.changed.notify_all();
+        }
+    }
+
+    pub(crate) fn wait_for_change(&self, observed: u64, timeout: Duration) {
+        let Ok(generation) = self.generation.lock() else {
+            return;
+        };
+        if *generation == observed {
+            let _ = self.changed.wait_timeout(generation, timeout);
+        }
+    }
 }
 
 pub struct BackgroundPtyService {
@@ -143,15 +185,29 @@ impl BackgroundPtyService {
         let program = validate_program(&request.program)?;
         let args = validate_arguments(&request.args)?;
         let cwd = validate_cwd(&request.cwd)?;
+        if let Some(session_id) = request.session_id.as_deref() {
+            validate_session_id(session_id)?;
+        }
 
         {
             let sessions = self
                 .sessions
                 .lock()
                 .map_err(|_| BackgroundPtyError::internal("后台 PTY 会话表暂时不可用"))?;
+            if let Some(session_id) = request.session_id.as_deref()
+                && sessions.contains_key(session_id)
+            {
+                return Err(BackgroundPtyError::conflict(
+                    "SESSION_EXISTS",
+                    "后台 PTY 会话标识已存在",
+                ));
+            }
             ensure_capacity_available(&sessions)?;
         }
-        let session_id = self.next_session_id()?;
+        let session_id = match request.session_id {
+            Some(session_id) => session_id,
+            None => self.next_session_id()?,
+        };
 
         let pty_system = native_pty_system();
         let pair = pty_system
@@ -222,7 +278,12 @@ impl BackgroundPtyService {
         };
         let output = Arc::new(Mutex::new(OutputBuffer::default()));
         let reader_done = Arc::new((Mutex::new(false), Condvar::new()));
-        if let Err(error) = spawn_reader(reader, Arc::clone(&output), Arc::clone(&reader_done)) {
+        if let Err(error) = spawn_reader(
+            reader,
+            Arc::clone(&output),
+            Arc::clone(&reader_done),
+            session_id.clone(),
+        ) {
             writer.block();
             let _ = terminate_process_tree(&mut process);
             return Err(error);
@@ -241,42 +302,56 @@ impl BackgroundPtyService {
                 exit_reason: None,
                 stop_error: None,
                 stop_in_progress: false,
+                exit_event_sent: false,
             }),
             writer,
             output,
             reader_done,
             input_in_flight: Arc::new(AtomicBool::new(false)),
         });
-
-        let insertion_error = {
-            let mut sessions = self
-                .sessions
-                .lock()
-                .map_err(|_| BackgroundPtyError::internal("后台 PTY 会话表暂时不可用"))?;
-            match evict_oldest_exited_if_full(&mut sessions) {
-                Err(error) => Some(error),
-                Ok(()) => match sessions.entry(session_id) {
-                    Entry::Vacant(entry) => {
-                        entry.insert(Arc::clone(&session));
-                        None
-                    }
-                    Entry::Occupied(_) => Some(BackgroundPtyError::conflict(
-                        "LIMIT_EXCEEDED",
-                        "后台 PTY 会话标识冲突，请重试",
-                    )),
-                },
-            }
-        };
-        if let Some(error) = insertion_error {
+        if let Err(error) = spawn_watcher(&session) {
             session.force_shutdown();
             return Err(error);
         }
-        if let Err(error) = spawn_watcher(&session) {
-            if let Ok(mut sessions) = self.sessions.lock() {
-                sessions.remove(&session.id);
+
+        let insertion = {
+            let mut sessions = match self.sessions.lock() {
+                Ok(sessions) => sessions,
+                Err(_) => {
+                    session.force_shutdown();
+                    return Err(BackgroundPtyError::internal("后台 PTY 会话表暂时不可用"));
+                }
+            };
+            if sessions.contains_key(&session_id) {
+                Err(BackgroundPtyError::conflict(
+                    "SESSION_EXISTS",
+                    "后台 PTY 会话标识已存在",
+                ))
+            } else {
+                match evict_oldest_exited_if_full(&mut sessions) {
+                    Err(error) => Err(error),
+                    Ok(evicted) => match sessions.entry(session_id) {
+                        Entry::Vacant(entry) => {
+                            entry.insert(Arc::clone(&session));
+                            Ok(evicted)
+                        }
+                        Entry::Occupied(_) => Err(BackgroundPtyError::conflict(
+                            "SESSION_EXISTS",
+                            "后台 PTY 会话标识已存在",
+                        )),
+                    },
+                }
             }
-            session.force_shutdown();
-            return Err(error);
+        };
+        let evicted = match insertion {
+            Ok(evicted) => evicted,
+            Err(error) => {
+                session.force_shutdown();
+                return Err(error);
+            }
+        };
+        if let Some(evicted) = evicted {
+            evicted.clear_subscribers();
         }
         self.session_view(&session)
     }
@@ -320,6 +395,93 @@ impl BackgroundPtyService {
             requested_offset,
             reset_required,
         })
+    }
+
+    pub fn subscribe(
+        &self,
+        session_id: &str,
+        after_offset: Option<u64>,
+    ) -> Result<BackgroundPtyStream, BackgroundPtyError> {
+        self.subscribe_with_wake(session_id, after_offset, Arc::new(OutputWake::default()))
+    }
+
+    pub(crate) fn subscribe_with_wake(
+        &self,
+        session_id: &str,
+        after_offset: Option<u64>,
+        wake: Arc<OutputWake>,
+    ) -> Result<BackgroundPtyStream, BackgroundPtyError> {
+        let session = self.session(session_id)?;
+        let state = session
+            .state
+            .lock()
+            .map_err(|_| BackgroundPtyError::internal("后台 PTY 状态暂时不可用"))?;
+        ensure_running_state(&state)?;
+        let mut output = session
+            .output
+            .lock()
+            .map_err(|_| BackgroundPtyError::internal("后台 PTY 输出缓存暂时不可用"))?;
+        if output.subscribers.len() >= MAX_SUBSCRIBERS_PER_SESSION {
+            return Err(BackgroundPtyError::conflict(
+                "LIMIT_EXCEEDED",
+                format!("同一后台 PTY 会话最多 {MAX_SUBSCRIBERS_PER_SESSION} 个流订阅"),
+            ));
+        }
+        let (bytes, reset_required) = select_replay(&output, after_offset)?;
+        let output_end_offset = output.end_offset;
+        let output_start_offset = output_end_offset.saturating_sub(bytes.len() as u64);
+        let subscription_id = next_subscription_id(&output)?;
+        let overflowed = Arc::new(AtomicBool::new(false));
+        let view = background_pty_view(&session, &state, &output);
+        let subscriber = Arc::new(Mutex::new(OutputSubscriber {
+            pending: Vec::new(),
+            pending_offset: output_end_offset,
+            next_offset: output_end_offset,
+            exit: None,
+            overflowed: Arc::clone(&overflowed),
+            wake,
+        }));
+        output
+            .subscribers
+            .insert(subscription_id.clone(), Arc::clone(&subscriber));
+        Ok(BackgroundPtyStream {
+            response: BackgroundPtySubscription {
+                subscription_id,
+                session: view,
+                output_base64: BASE64.encode(bytes),
+                requested_offset: after_offset,
+                output_start_offset,
+                output_end_offset,
+                reset_required,
+            },
+            subscriber,
+            overflowed,
+        })
+    }
+
+    pub fn unsubscribe(
+        &self,
+        session_id: &str,
+        subscription_id: &str,
+    ) -> Result<(), BackgroundPtyError> {
+        validate_session_id(session_id)?;
+        validate_session_id(subscription_id)?;
+        let session = self
+            .sessions
+            .lock()
+            .map_err(|_| BackgroundPtyError::internal("后台 PTY 会话表暂时不可用"))?
+            .get(session_id)
+            .cloned();
+        let Some(session) = session else {
+            return Ok(());
+        };
+        session
+            .output
+            .lock()
+            .map_err(|_| BackgroundPtyError::internal("后台 PTY 输出缓存暂时不可用"))?
+            .subscribers
+            .remove(subscription_id);
+        Ok(())
     }
 
     pub fn input(
@@ -375,9 +537,60 @@ impl BackgroundPtyService {
         self.session_view(&session)
     }
 
+    pub fn block_input(
+        &self,
+        session_id: &str,
+    ) -> Result<BackgroundPtySession, BackgroundPtyError> {
+        let session = self.session(session_id)?;
+        session.writer.block();
+        self.session_view(&session)
+    }
+
     pub fn stop(&self, session_id: &str) -> Result<BackgroundPtySession, BackgroundPtyError> {
         let session = self.session(session_id)?;
         self.stop_with(&session, terminate_process_tree)
+    }
+
+    pub fn forget(&self, session_id: &str) -> Result<(), BackgroundPtyError> {
+        validate_session_id(session_id)?;
+        let removed = {
+            let mut sessions = self
+                .sessions
+                .lock()
+                .map_err(|_| BackgroundPtyError::internal("后台 PTY 会话表暂时不可用"))?;
+            let session = sessions
+                .get(session_id)
+                .cloned()
+                .ok_or_else(|| BackgroundPtyError::conflict("NOT_FOUND", "后台 PTY 会话不存在"))?;
+            let state = session
+                .state
+                .lock()
+                .map_err(|_| BackgroundPtyError::internal("后台 PTY 状态暂时不可用"))?;
+            match state.status {
+                BackgroundPtyState::Exited => {
+                    drop(state);
+                    sessions.remove(session_id);
+                    Some(session)
+                }
+                BackgroundPtyState::Running => {
+                    return Err(BackgroundPtyError::conflict(
+                        "SESSION_RUNNING",
+                        "后台 PTY 会话仍在运行，不能移除",
+                    ));
+                }
+                BackgroundPtyState::StopFailed => {
+                    let detail = state
+                        .stop_error
+                        .clone()
+                        .unwrap_or_else(|| "之前的停止结果未确认".to_string());
+                    return Err(BackgroundPtyError::stop_unconfirmed(detail));
+                }
+            }
+        };
+        if let Some(session) = removed {
+            session.clear_subscribers();
+        }
+        Ok(())
     }
 
     fn stop_with(
@@ -435,8 +648,9 @@ impl BackgroundPtyService {
                     state.exit_code = exit_code.or(state.exit_code);
                     state.exit_reason = Some("stopped".into());
                     state.stop_error = None;
+                    drop(process);
+                    notify_exit_locked(session, &mut state);
                 }
-                drop(process);
                 self.session_view(session)
             }
             Err(detail) => {
@@ -538,9 +752,9 @@ fn oldest_exited_session_id(sessions: &HashMap<String, Arc<ManagedPtySession>>) 
 
 fn evict_oldest_exited_if_full(
     sessions: &mut HashMap<String, Arc<ManagedPtySession>>,
-) -> Result<(), BackgroundPtyError> {
+) -> Result<Option<Arc<ManagedPtySession>>, BackgroundPtyError> {
     if sessions.len() < MAX_SESSIONS {
-        return Ok(());
+        return Ok(None);
     }
     let Some(session_id) = oldest_exited_session_id(sessions) else {
         return Err(BackgroundPtyError::conflict(
@@ -548,8 +762,7 @@ fn evict_oldest_exited_if_full(
             format!("后台 PTY 会话最多 {MAX_SESSIONS} 个"),
         ));
     };
-    sessions.remove(&session_id);
-    Ok(())
+    Ok(sessions.remove(&session_id))
 }
 
 impl Drop for BackgroundPtyService {
@@ -585,6 +798,7 @@ struct SessionState {
     exit_reason: Option<String>,
     stop_error: Option<String>,
     stop_in_progress: bool,
+    exit_event_sent: bool,
 }
 
 struct SessionProcess {
@@ -597,6 +811,12 @@ struct SessionProcess {
 }
 
 impl ManagedPtySession {
+    fn clear_subscribers(&self) {
+        if let Ok(mut output) = self.output.lock() {
+            output.subscribers.clear();
+        }
+    }
+
     fn force_shutdown(&self) {
         self.writer.block();
         let mut process = {
@@ -613,12 +833,20 @@ impl ManagedPtySession {
             let _ = terminate_process_tree(process);
         }
         drop(process);
-        if let Ok(mut state) = self.state.lock() {
-            state.stop_in_progress = false;
-            if state.status == BackgroundPtyState::Running {
-                state.status = BackgroundPtyState::Exited;
-                state.exit_reason = Some("daemon shutdown".into());
-            }
+        let _ = wait_for_reader(&self.reader_done, DRAIN_TIMEOUT);
+        let Ok(mut state) = self.state.lock() else {
+            return;
+        };
+        state.stop_in_progress = false;
+        let should_notify = if state.status == BackgroundPtyState::Running {
+            state.status = BackgroundPtyState::Exited;
+            state.exit_reason = Some("daemon shutdown".into());
+            true
+        } else {
+            state.status == BackgroundPtyState::Exited && !state.exit_event_sent
+        };
+        if should_notify {
+            notify_exit_locked(self, &mut state);
         }
     }
 }
@@ -688,20 +916,156 @@ fn capture_snapshot(
 struct OutputBuffer {
     data: Vec<u8>,
     end_offset: u64,
+    subscribers: HashMap<String, Arc<Mutex<OutputSubscriber>>>,
+}
+
+pub(crate) struct OutputSubscriber {
+    pending: Vec<u8>,
+    pending_offset: u64,
+    next_offset: u64,
+    exit: Option<BackgroundPtySession>,
+    overflowed: Arc<AtomicBool>,
+    wake: Arc<OutputWake>,
+}
+
+impl OutputSubscriber {
+    pub(crate) fn drain_events(
+        &mut self,
+        session_id: &str,
+        subscription_id: &str,
+    ) -> (Vec<RpcEvent>, bool) {
+        let mut events = Vec::new();
+        if !self.pending.is_empty() {
+            let mut offset = self.pending_offset;
+            for chunk in self.pending.chunks(MAX_STREAM_CHUNK_BYTES) {
+                let end_offset = offset.saturating_add(chunk.len() as u64);
+                events.push(RpcEvent {
+                    jsonrpc: "2.0".to_string(),
+                    method: BACKGROUND_PTY_OUTPUT.to_string(),
+                    params: serde_json::json!({
+                        "sessionId": session_id,
+                        "subscriptionId": subscription_id,
+                        "startOffset": offset,
+                        "endOffset": end_offset,
+                        "outputBase64": BASE64.encode(chunk),
+                    }),
+                });
+                offset = end_offset;
+            }
+            self.pending.clear();
+            self.pending_offset = offset;
+        }
+        if let Some(session) = self.exit.take() {
+            events.push(RpcEvent {
+                jsonrpc: "2.0".to_string(),
+                method: BACKGROUND_PTY_EXIT.to_string(),
+                params: serde_json::json!({
+                    "sessionId": session_id,
+                    "subscriptionId": subscription_id,
+                    "session": session,
+                }),
+            });
+            return (events, true);
+        }
+        (events, false)
+    }
 }
 
 impl OutputBuffer {
-    fn append(&mut self, chunk: &[u8]) {
-        self.end_offset = self.end_offset.saturating_add(chunk.len() as u64);
+    fn append(&mut self, _session_id: &str, chunk: &[u8]) {
+        if chunk.is_empty() {
+            return;
+        }
+        let start_offset = self.end_offset;
+        let end_offset = start_offset.saturating_add(chunk.len() as u64);
+        self.end_offset = end_offset;
         self.data.extend_from_slice(chunk);
         if self.data.len() > MAX_REPLAY_BYTES {
             let excess = self.data.len() - MAX_REPLAY_BYTES;
             self.data.drain(..excess);
         }
+        if self.subscribers.is_empty() {
+            return;
+        }
+        let mut failed = Vec::new();
+        for (subscription_id, subscriber) in &self.subscribers {
+            let mut subscriber = match subscriber.lock() {
+                Ok(subscriber) => subscriber,
+                Err(_) => {
+                    failed.push(subscription_id.clone());
+                    continue;
+                }
+            };
+            if subscriber.next_offset != start_offset {
+                subscriber.overflowed.store(true, Ordering::SeqCst);
+                subscriber.wake.notify();
+                failed.push(subscription_id.clone());
+                continue;
+            }
+            if subscriber.pending.len().saturating_add(chunk.len()) > MAX_SUBSCRIBER_BUFFER_BYTES {
+                subscriber.overflowed.store(true, Ordering::SeqCst);
+                subscriber.wake.notify();
+                failed.push(subscription_id.clone());
+                continue;
+            }
+            if subscriber.pending.capacity() == 0 {
+                subscriber
+                    .pending
+                    .reserve_exact(MAX_SUBSCRIBER_BUFFER_BYTES);
+            }
+            subscriber.pending.extend_from_slice(chunk);
+            subscriber.next_offset = end_offset;
+            subscriber.wake.notify();
+        }
+        for subscription_id in failed {
+            self.subscribers.remove(&subscription_id);
+        }
     }
 
     fn replay_start_offset(&self) -> u64 {
         self.end_offset.saturating_sub(self.data.len() as u64)
+    }
+}
+
+fn next_subscription_id(output: &OutputBuffer) -> Result<String, BackgroundPtyError> {
+    for _ in 0..8 {
+        let token = crate::storage::random_token()
+            .map_err(|error| BackgroundPtyError::internal(format!("无法生成订阅标识：{error}")))?;
+        let subscription_id = format!("pty-sub-{}", &token[..24]);
+        if !output.subscribers.contains_key(&subscription_id) {
+            return Ok(subscription_id);
+        }
+    }
+    Err(BackgroundPtyError::internal(
+        "无法生成唯一的后台 PTY 订阅标识",
+    ))
+}
+
+fn notify_exit_locked(session: &ManagedPtySession, state: &mut SessionState) {
+    if state.status != BackgroundPtyState::Exited || state.exit_event_sent {
+        return;
+    }
+    state.exit_event_sent = true;
+    let Ok(mut output) = session.output.lock() else {
+        return;
+    };
+    if output.subscribers.is_empty() {
+        return;
+    }
+    let view = background_pty_view(session, state, &output);
+    let mut failed = Vec::new();
+    for (subscription_id, subscriber) in &output.subscribers {
+        let Ok(mut subscriber) = subscriber.lock() else {
+            failed.push(subscription_id.clone());
+            continue;
+        };
+        if subscriber.exit.is_none() {
+            subscriber.exit = Some(view.clone());
+            subscriber.wake.notify();
+        }
+    }
+    for subscription_id in failed {
+        output.subscribers.remove(&subscription_id);
     }
 }
 
@@ -730,11 +1094,12 @@ fn spawn_reader(
     mut reader: Box<dyn Read + Send>,
     output: Arc<Mutex<OutputBuffer>>,
     done: Arc<(Mutex<bool>, Condvar)>,
+    session_id: String,
 ) -> Result<(), BackgroundPtyError> {
     std::thread::Builder::new()
         .name("agenttermd-pty-reader".into())
         .spawn(move || {
-            let mut buffer = [0_u8; 8192];
+            let mut buffer = [0_u8; MAX_STREAM_CHUNK_BYTES];
             loop {
                 match reader.read(&mut buffer) {
                     Ok(0) => break,
@@ -742,7 +1107,7 @@ fn spawn_reader(
                         let Ok(mut output) = output.lock() else {
                             break;
                         };
-                        output.append(&buffer[..count]);
+                        output.append(&session_id, &buffer[..count]);
                     }
                     Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
                     Err(_) => break,
@@ -782,14 +1147,15 @@ fn spawn_watcher(session: &Arc<ManagedPtySession>) -> Result<(), BackgroundPtyEr
                     Ok(Some(exit_code)) => {
                         session.writer.block();
                         let _ = wait_for_reader(&session.reader_done, DRAIN_TIMEOUT);
-                        if let Ok(mut state) = session.state.lock()
-                            && state.status == BackgroundPtyState::Running
-                            && !state.stop_in_progress
-                        {
+                        let Ok(mut state) = session.state.lock() else {
+                            break;
+                        };
+                        if state.status == BackgroundPtyState::Running && !state.stop_in_progress {
                             state.status = BackgroundPtyState::Exited;
                             state.exit_code = Some(exit_code);
                             state.exit_reason = Some("exited".into());
                             state.process = None;
+                            notify_exit_locked(&session, &mut state);
                         }
                         break;
                     }
@@ -1329,10 +1695,20 @@ mod tests {
     use super::*;
     use std::sync::mpsc;
 
+    fn drain_stream_events(stream: &BackgroundPtyStream) -> (Vec<RpcEvent>, bool) {
+        let session_id = stream.response.session.session_id.clone();
+        let subscription_id = stream.response.subscription_id.clone();
+        stream
+            .subscriber
+            .lock()
+            .unwrap()
+            .drain_events(&session_id, &subscription_id)
+    }
+
     #[test]
     fn output_buffer_trims_but_keeps_monotonic_offsets_and_replay_ranges() {
         let mut output = OutputBuffer::default();
-        output.append(&vec![b'a'; MAX_REPLAY_BYTES + 10]);
+        output.append("pty-test", &vec![b'a'; MAX_REPLAY_BYTES + 10]);
         assert_eq!(output.end_offset, (MAX_REPLAY_BYTES + 10) as u64);
         assert_eq!(output.data.len(), MAX_REPLAY_BYTES);
         assert_eq!(output.replay_start_offset(), 10);
@@ -1466,6 +1842,7 @@ mod tests {
                 exit_reason,
                 stop_error,
                 stop_in_progress: false,
+                exit_event_sent: false,
             }),
             writer,
             output: Arc::new(Mutex::new(OutputBuffer::default())),
@@ -1515,6 +1892,7 @@ mod tests {
             .into_owned();
         let started = service
             .start(StartRequest {
+                session_id: None,
                 program,
                 args: vec!["--help".into()],
                 cwd,
@@ -1522,6 +1900,7 @@ mod tests {
                 cols: 80,
             })
             .expect("a full table with an exited session must allow the seventeenth start");
+        assert!(started.session_id.starts_with("pty-"));
 
         assert_eq!(
             service.snapshot("pty-exited-a").unwrap_err().code,
@@ -1563,6 +1942,7 @@ mod tests {
             .into_owned();
         let error = service
             .start(StartRequest {
+                session_id: None,
                 program: "agentterm-missing-capacity-test-program".into(),
                 args: Vec::new(),
                 cwd,
@@ -1604,6 +1984,7 @@ mod tests {
             .into_owned();
         let error = service
             .start(StartRequest {
+                session_id: None,
                 program,
                 args: Vec::new(),
                 cwd,
@@ -1615,6 +1996,367 @@ mod tests {
         assert!(error.message.contains("无法启动受管 PTY 进程"));
         assert!(service.snapshot("pty-retained-exited").is_ok());
         assert_eq!(service.list().unwrap().len(), MAX_SESSIONS);
+    }
+
+    #[test]
+    fn client_session_id_validation_and_duplicate_precede_eviction_and_spawn() {
+        let service = BackgroundPtyService::new();
+        {
+            let mut sessions = service.sessions.lock().unwrap();
+            sessions.insert(
+                "pty-oldest-exited".into(),
+                synthetic_session("pty-oldest-exited", 1, BackgroundPtyState::Exited),
+            );
+            sessions.insert(
+                "client-existing".into(),
+                synthetic_session("client-existing", 2, BackgroundPtyState::Running),
+            );
+            for index in 0..(MAX_SESSIONS - 2) {
+                let id = format!("pty-running-{index:02}");
+                sessions.insert(
+                    id.clone(),
+                    synthetic_session(&id, 10 + index as u64, BackgroundPtyState::Running),
+                );
+            }
+        }
+
+        let cwd_path = std::env::current_dir().unwrap();
+        let cwd = cwd_path.to_string_lossy().into_owned();
+        let missing_program = cwd_path
+            .join("agentterm-missing-session-id-test-program")
+            .to_string_lossy()
+            .into_owned();
+        let duplicate = service
+            .start(StartRequest {
+                session_id: Some("client-existing".into()),
+                program: missing_program.clone(),
+                args: Vec::new(),
+                cwd: cwd.clone(),
+                rows: 24,
+                cols: 80,
+            })
+            .unwrap_err();
+        assert_eq!(duplicate.code, "SESSION_EXISTS");
+        assert!(service.snapshot("pty-oldest-exited").is_ok());
+        assert_eq!(service.sessions.lock().unwrap().len(), MAX_SESSIONS);
+
+        let invalid = service
+            .start(StartRequest {
+                session_id: Some("invalid session id".into()),
+                program: missing_program,
+                args: Vec::new(),
+                cwd,
+                rows: 24,
+                cols: 80,
+            })
+            .unwrap_err();
+        assert_eq!(invalid.code, "INVALID_PARAMS");
+        assert!(service.snapshot("pty-oldest-exited").is_ok());
+    }
+
+    #[test]
+    fn block_input_persists_and_rejects_later_input() {
+        let service = BackgroundPtyService::new();
+        service.sessions.lock().unwrap().insert(
+            "pty-blocked".into(),
+            synthetic_session("pty-blocked", 1, BackgroundPtyState::Running),
+        );
+
+        let blocked = service.block_input("pty-blocked").unwrap();
+        assert!(blocked.input_blocked);
+        assert!(service.list().unwrap()[0].input_blocked);
+        assert_eq!(
+            service
+                .input("pty-blocked", "after-block")
+                .unwrap_err()
+                .code,
+            "INPUT_BLOCKED"
+        );
+        assert!(
+            service
+                .snapshot("pty-blocked")
+                .unwrap()
+                .session
+                .input_blocked
+        );
+        assert!(service.block_input("pty-blocked").unwrap().input_blocked);
+    }
+
+    #[test]
+    fn forget_only_removes_exited_sessions_and_frees_capacity() {
+        let service = BackgroundPtyService::new();
+        {
+            let mut sessions = service.sessions.lock().unwrap();
+            sessions.insert(
+                "pty-running".into(),
+                synthetic_session("pty-running", 1, BackgroundPtyState::Running),
+            );
+            sessions.insert(
+                "pty-stop-failed".into(),
+                synthetic_session("pty-stop-failed", 2, BackgroundPtyState::StopFailed),
+            );
+            sessions.insert(
+                "pty-exited".into(),
+                synthetic_session("pty-exited", 3, BackgroundPtyState::Exited),
+            );
+            for index in 0..(MAX_SESSIONS - 3) {
+                let id = format!("pty-running-{index:02}");
+                sessions.insert(
+                    id.clone(),
+                    synthetic_session(&id, 10 + index as u64, BackgroundPtyState::Running),
+                );
+            }
+        }
+
+        assert_eq!(
+            service.forget("pty-running").unwrap_err().code,
+            "SESSION_RUNNING"
+        );
+        assert_eq!(
+            service.forget("pty-stop-failed").unwrap_err().code,
+            "STOP_UNCONFIRMED"
+        );
+        assert_eq!(service.sessions.lock().unwrap().len(), MAX_SESSIONS);
+
+        service.forget("pty-exited").unwrap();
+        assert_eq!(
+            service.snapshot("pty-exited").unwrap_err().code,
+            "NOT_FOUND"
+        );
+        assert_eq!(service.sessions.lock().unwrap().len(), MAX_SESSIONS - 1);
+        assert_eq!(service.forget("pty-exited").unwrap_err().code, "NOT_FOUND");
+
+        let program = std::env::current_exe()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let cwd = std::env::current_dir()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let started = service
+            .start(StartRequest {
+                session_id: None,
+                program,
+                args: vec!["--help".into()],
+                cwd,
+                rows: 24,
+                cols: 80,
+            })
+            .unwrap();
+        assert!(started.session_id.starts_with("pty-"));
+        assert!(service.snapshot("pty-running").is_ok());
+        assert!(service.snapshot("pty-stop-failed").is_ok());
+        assert_eq!(service.sessions.lock().unwrap().len(), MAX_SESSIONS);
+    }
+
+    #[test]
+    fn subscriptions_enforce_limit_unsubscribe_and_running_state() {
+        let service = BackgroundPtyService::new();
+        let session = synthetic_session("pty-sub-limit", 1, BackgroundPtyState::Running);
+        service
+            .sessions
+            .lock()
+            .unwrap()
+            .insert("pty-sub-limit".into(), Arc::clone(&session));
+
+        let mut streams = Vec::new();
+        for _ in 0..MAX_SUBSCRIBERS_PER_SESSION {
+            streams.push(service.subscribe("pty-sub-limit", Some(0)).unwrap());
+        }
+        let ids: Vec<_> = streams
+            .iter()
+            .map(|stream| stream.response.subscription_id.clone())
+            .collect();
+        for (index, subscription_id) in ids.iter().enumerate() {
+            assert!(
+                ids[..index]
+                    .iter()
+                    .all(|existing| existing != subscription_id)
+            );
+        }
+
+        let limited = service
+            .subscribe("pty-sub-limit", Some(0))
+            .err()
+            .expect("the ninth subscriber must be rejected");
+        assert_eq!(limited.code, "LIMIT_EXCEEDED");
+
+        service.unsubscribe("pty-sub-limit", &ids[0]).unwrap();
+        let replacement = service.subscribe("pty-sub-limit", Some(0)).unwrap();
+        assert!(!ids.contains(&replacement.response.subscription_id));
+        assert!(service.unsubscribe("pty-missing", &ids[0]).is_ok());
+
+        session.state.lock().unwrap().status = BackgroundPtyState::Exited;
+        let exited = service
+            .subscribe("pty-sub-limit", Some(0))
+            .err()
+            .expect("an exited session must not accept new subscribers");
+        assert_eq!(exited.code, "SESSION_EXITED");
+    }
+
+    #[test]
+    fn stream_delivers_ordered_bounded_output_across_replay_trim_and_utf8_splits() {
+        let service = BackgroundPtyService::new();
+        let session = synthetic_session("pty-stream", 1, BackgroundPtyState::Running);
+        service
+            .sessions
+            .lock()
+            .unwrap()
+            .insert("pty-stream".into(), Arc::clone(&session));
+        let stream = service.subscribe("pty-stream", Some(0)).unwrap();
+        assert!(!stream.response.reset_required);
+        assert_eq!(stream.response.output_start_offset, 0);
+        assert_eq!(stream.response.output_end_offset, 0);
+
+        let emoji = "😀".as_bytes();
+        let mut payload = Vec::new();
+        for index in 0..((MAX_REPLAY_BYTES / emoji.len()) + 1_500) {
+            payload.extend_from_slice(emoji);
+            if index % 17 == 0 {
+                payload.extend_from_slice(b"ascii-");
+            }
+        }
+        assert!(payload.len() > MAX_REPLAY_BYTES);
+
+        let chunk_sizes = [1usize, 2, 3, 5, 7, 13, 8 * 1024, 4 * 1024];
+        let mut position = 0usize;
+        let mut chunk_index = 0usize;
+        let mut assembled = Vec::new();
+        let mut next_offset = 0u64;
+        let mut largest_event_bytes = 0usize;
+        while position < payload.len() {
+            let take = chunk_sizes[chunk_index % chunk_sizes.len()].min(payload.len() - position);
+            session
+                .output
+                .lock()
+                .unwrap()
+                .append("pty-stream", &payload[position..position + take]);
+            for event in drain_stream_events(&stream).0 {
+                assert_eq!(event.method, BACKGROUND_PTY_OUTPUT);
+                let start_offset = event.params["startOffset"].as_u64().unwrap();
+                let end_offset = event.params["endOffset"].as_u64().unwrap();
+                assert_eq!(start_offset, next_offset);
+                let bytes =
+                    base64::Engine::decode(&BASE64, event.params["outputBase64"].as_str().unwrap())
+                        .unwrap();
+                assert_eq!(bytes.len() as u64, end_offset - start_offset);
+                assert!(bytes.len() <= MAX_STREAM_CHUNK_BYTES);
+                largest_event_bytes = largest_event_bytes.max(bytes.len());
+                assembled.extend_from_slice(&bytes);
+                next_offset = end_offset;
+            }
+            position += take;
+            chunk_index += 1;
+        }
+
+        assert_eq!(assembled, payload);
+        assert_eq!(next_offset, payload.len() as u64);
+        assert!(largest_event_bytes <= MAX_STREAM_CHUNK_BYTES);
+        assert!(!stream.overflowed.load(Ordering::SeqCst));
+        assert!(session.output.lock().unwrap().replay_start_offset() > 0);
+        let (remaining, done) = drain_stream_events(&stream);
+        assert!(remaining.is_empty());
+        assert!(!done);
+    }
+
+    #[test]
+    fn stream_coalesces_small_chunks_within_byte_budget_and_overflow_is_explicit() {
+        let service = BackgroundPtyService::new();
+        let session = synthetic_session("pty-overflow", 1, BackgroundPtyState::Running);
+        service
+            .sessions
+            .lock()
+            .unwrap()
+            .insert("pty-overflow".into(), Arc::clone(&session));
+        let stream = service.subscribe("pty-overflow", Some(0)).unwrap();
+        let chunk = vec![b'x'; 256];
+        let chunks = MAX_SUBSCRIBER_BUFFER_BYTES / chunk.len();
+        for _ in 0..chunks {
+            session
+                .output
+                .lock()
+                .unwrap()
+                .append("pty-overflow", &chunk);
+        }
+
+        assert!(!stream.overflowed.load(Ordering::SeqCst));
+        let (events, done) = drain_stream_events(&stream);
+        assert!(!done);
+        assert_eq!(
+            events.len(),
+            MAX_SUBSCRIBER_BUFFER_BYTES / MAX_STREAM_CHUNK_BYTES
+        );
+        let mut assembled = Vec::new();
+        let mut next_offset = 0u64;
+        for event in events {
+            let start_offset = event.params["startOffset"].as_u64().unwrap();
+            let end_offset = event.params["endOffset"].as_u64().unwrap();
+            assert_eq!(start_offset, next_offset);
+            let bytes =
+                base64::Engine::decode(&BASE64, event.params["outputBase64"].as_str().unwrap())
+                    .unwrap();
+            assert!(bytes.len() <= MAX_STREAM_CHUNK_BYTES);
+            assembled.extend_from_slice(&bytes);
+            next_offset = end_offset;
+        }
+        assert_eq!(assembled.len(), MAX_SUBSCRIBER_BUFFER_BYTES);
+        assert_eq!(next_offset, MAX_SUBSCRIBER_BUFFER_BYTES as u64);
+
+        for _ in 0..chunks {
+            session
+                .output
+                .lock()
+                .unwrap()
+                .append("pty-overflow", &chunk);
+        }
+        session.output.lock().unwrap().append("pty-overflow", b"y");
+        assert!(stream.overflowed.load(Ordering::SeqCst));
+        assert!(session.output.lock().unwrap().subscribers.is_empty());
+
+        let offset = session.output.lock().unwrap().end_offset;
+        let replacement = service.subscribe("pty-overflow", Some(offset)).unwrap();
+        assert!(!replacement.response.reset_required);
+        assert_eq!(replacement.response.output_end_offset, offset);
+        assert_eq!(offset, (2 * MAX_SUBSCRIBER_BUFFER_BYTES + 1) as u64);
+    }
+
+    #[test]
+    fn stream_emits_one_exit_event_after_all_output() {
+        let service = BackgroundPtyService::new();
+        let session = synthetic_session("pty-exit", 1, BackgroundPtyState::Running);
+        service
+            .sessions
+            .lock()
+            .unwrap()
+            .insert("pty-exit".into(), Arc::clone(&session));
+        let stream = service.subscribe("pty-exit", Some(0)).unwrap();
+        session
+            .output
+            .lock()
+            .unwrap()
+            .append("pty-exit", b"final-output");
+        {
+            let mut state = session.state.lock().unwrap();
+            state.status = BackgroundPtyState::Exited;
+            state.exit_reason = Some("exited".into());
+            notify_exit_locked(&session, &mut state);
+            notify_exit_locked(&session, &mut state);
+        }
+
+        let (events, done) = drain_stream_events(&stream);
+        assert!(done);
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0].method, BACKGROUND_PTY_OUTPUT);
+        assert_eq!(events[1].method, BACKGROUND_PTY_EXIT);
+        assert_eq!(events[1].params["session"]["state"], "exited");
+        assert_eq!(
+            events[1].params["session"]["offset"],
+            b"final-output".len() as u64
+        );
+        let (remaining, done) = drain_stream_events(&stream);
+        assert!(remaining.is_empty());
+        assert!(!done);
     }
 
     #[test]
@@ -1633,6 +2375,7 @@ mod tests {
                 exit_reason: None,
                 stop_error: None,
                 stop_in_progress: false,
+                exit_event_sent: false,
             }),
             writer,
             output: Arc::new(Mutex::new(OutputBuffer::default())),

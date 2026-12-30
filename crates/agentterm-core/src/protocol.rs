@@ -68,6 +68,12 @@ pub const BACKGROUND_PTY_ATTACH: &str = "pty/attach";
 pub const BACKGROUND_PTY_INPUT: &str = "pty/input";
 pub const BACKGROUND_PTY_RESIZE: &str = "pty/resize";
 pub const BACKGROUND_PTY_STOP: &str = "pty/stop";
+pub const BACKGROUND_PTY_BLOCK_INPUT: &str = "pty/blockInput";
+pub const BACKGROUND_PTY_FORGET: &str = "pty/forget";
+pub const BACKGROUND_PTY_SUBSCRIBE: &str = "pty/subscribe";
+pub const BACKGROUND_PTY_UNSUBSCRIBE: &str = "pty/unsubscribe";
+pub const BACKGROUND_PTY_OUTPUT: &str = "pty/output";
+pub const BACKGROUND_PTY_EXIT: &str = "pty/exit";
 
 /// Feature names that are not RPC method names. A client checks these in the
 /// `capabilities` features list (or the `/healthz` features) before relying
@@ -173,6 +179,7 @@ pub enum RpcResult {
     BackgroundPtySession(BackgroundPtySession),
     BackgroundPtySnapshot(BackgroundPtySnapshot),
     BackgroundPtyAttachment(BackgroundPtyAttachment),
+    BackgroundPtySubscription(BackgroundPtySubscription),
     BackgroundPtyInput(BackgroundPtyInputResult),
     Empty,
 }
@@ -227,6 +234,19 @@ pub struct BackgroundPtyAttachment {
     pub output_base64: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub requested_offset: Option<u64>,
+    pub reset_required: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct BackgroundPtySubscription {
+    pub subscription_id: String,
+    pub session: BackgroundPtySession,
+    pub output_base64: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requested_offset: Option<u64>,
+    pub output_start_offset: u64,
+    pub output_end_offset: u64,
     pub reset_required: bool,
 }
 
