@@ -1488,7 +1488,12 @@ fn pty_fixture_program() -> String {
 }
 
 fn pty_fixture_args() -> Vec<String> {
-    ["--exact", "background_pty_fixture_root", "--nocapture", "--quiet"]
+    [
+        "--exact",
+        "background_pty_fixture_root",
+        "--nocapture",
+        "--quiet",
+    ]
         .into_iter()
         .map(str::to_owned)
         .collect()
