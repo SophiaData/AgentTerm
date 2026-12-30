@@ -231,10 +231,40 @@ export type TaskHistoryArtifact = {
   artifactId: string;
   state: "verified" | "unverified";
 };
+export type TaskHistoryManualDecisionState =
+  | "notRecorded"
+  | "manualCompletionVerified"
+  | "manualEndOnly"
+  | "artifactsInvalidated"
+  | "evidenceInvalidated";
+export type TaskHistoryManualDecisionKind = "manualCompletion" | "manualEnd";
+export type TaskHistoryManualDecisionArtifact = {
+  artifactId: string;
+  relativePath: string;
+  sha256: string;
+  bytes: number;
+  version: number;
+  label: string;
+};
+export type TaskHistoryManualDecision = {
+  decisionId: string;
+  kind: TaskHistoryManualDecisionKind;
+  taskId: string;
+  generation: number;
+  projectId: string;
+  documentRevision: number;
+  ledgerRevision: number;
+  decidedAtMs: number;
+  evidence?: EvidenceGate | null;
+  artifacts: TaskHistoryManualDecisionArtifact[];
+  state: TaskHistoryManualDecisionState;
+};
 export type TaskHistoryDetail = {
   document: TaskDocument;
   evidenceState: TaskHistoryEvidenceState;
   artifacts: TaskHistoryArtifact[];
+  manualDecisionState: TaskHistoryManualDecisionState;
+  manualDecisions: TaskHistoryManualDecision[];
 };
 export type CurrentHistoryIdentity = {
   taskId: string;
@@ -395,6 +425,17 @@ export const historyEvidenceLabels: Record<TaskHistoryEvidenceState, string> = {
   recorded: "已记录证据 · 详情可核验",
   unverified: "证据核验未通过",
   verified: "证据已核验",
+};
+
+export const historyManualDecisionLabels: Record<
+  TaskHistoryManualDecisionState,
+  string
+> = {
+  notRecorded: "无人工记录",
+  manualCompletionVerified: "人工已确认本地验收",
+  manualEndOnly: "仅人工结束 · 不代表通过",
+  artifactsInvalidated: "当前产物已失效",
+  evidenceInvalidated: "当前独立证据已失效",
 };
 
 export function historyItemKey(

@@ -15,6 +15,7 @@ import type {
   Preview,
   TaskHistoryDetail,
   TaskHistoryItem,
+  TaskHistoryManualDecision,
   TaskHistoryPage,
 } from "./workbenchState";
 
@@ -101,6 +102,27 @@ function detail(labels: string[]): TaskHistoryDetail {
       artifactId: `artifact-${index + 1}`,
       state: index === 0 ? "verified" : "unverified",
     })),
+    manualDecisionState: "notRecorded",
+    manualDecisions: [],
+  };
+}
+
+function manualDecision(
+  overrides: Partial<TaskHistoryManualDecision>,
+): TaskHistoryManualDecision {
+  return {
+    decisionId: "decision-1",
+    kind: "manualCompletion",
+    taskId: "task-a",
+    generation: 2,
+    projectId: "/project",
+    documentRevision: 5,
+    ledgerRevision: 4,
+    decidedAtMs: 1_700_000_002_000,
+    evidence: null,
+    artifacts: [],
+    state: "manualCompletionVerified",
+    ...overrides,
   };
 }
 
@@ -550,6 +572,86 @@ describe("task history", () => {
     await waitFor(() => expect(screen.getByText("证据已核验")).toBeTruthy());
     expect(screen.queryByText("只读资料")).toBeNull();
     expect(screen.queryByText("来源任务")).toBeNull();
+    expect(screen.getByText("无人工记录")).toBeTruthy();
+    expect(
+      screen.getByText(/不根据证据、事件或产物推断完成或取消/),
+    ).toBeTruthy();
     expect(screen.getByText("核对历史计划、事件与产物")).toBeTruthy();
+  });
+
+  it("renders a verified manual completion with its bound evidence and artifacts", async () => {
+    invoke.mockResolvedValueOnce({
+      items: [item("task-a", 2, { goal: "人工确认任务" })],
+      total: 1,
+    });
+    render(<TaskHistory />);
+    fireEvent.click(screen.getByRole("button", { name: "查看历史" }));
+    await waitFor(() => expect(screen.getByText("人工确认任务")).toBeTruthy());
+    const completed = detail(["交付报告"]);
+    completed.manualDecisionState = "manualCompletionVerified";
+    completed.manualDecisions = [
+      manualDecision({
+        evidence: completed.document.evidence,
+        artifacts: completed.document.artifacts.map((artifact) => ({
+          artifactId: artifact.id,
+          relativePath: artifact.relativePath,
+          sha256: artifact.sha256,
+          bytes: artifact.bytes,
+          version: artifact.version,
+          label: artifact.label,
+        })),
+      }),
+    ];
+    invoke.mockResolvedValueOnce(completed);
+    fireEvent.click(
+      screen.getByRole("button", { name: "查看任务 task-a 第 2 代历史" }),
+    );
+    await waitFor(() => expect(screen.getByText("人工确认完成")).toBeTruthy());
+    expect(screen.getAllByText("人工已确认本地验收").length).toBeGreaterThan(0);
+    expect(screen.getByText("绑定检查器")).toBeTruthy();
+    expect(screen.getAllByText("evidence-gate-v1").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("交付报告").length).toBeGreaterThan(0);
+    expect(screen.getByText(/仅展示本地人工决定及其当时绑定/)).toBeTruthy();
+    expect(screen.queryByText("已交付")).toBeNull();
+    expect(screen.queryByText(/Teambition 已同步/)).toBeNull();
+  });
+
+  it("keeps manual end and invalidated current bindings distinct from acceptance", async () => {
+    invoke.mockResolvedValueOnce({
+      items: [item("task-a", 2, { goal: "失效绑定任务" })],
+      total: 1,
+    });
+    render(<TaskHistory />);
+    fireEvent.click(screen.getByRole("button", { name: "查看历史" }));
+    await waitFor(() => expect(screen.getByText("失效绑定任务")).toBeTruthy());
+    const invalidated = detail(["失效报告"]);
+    invalidated.manualDecisionState = "manualEndOnly";
+    invalidated.manualDecisions = [
+      manualDecision({
+        decisionId: "decision-artifacts",
+        state: "artifactsInvalidated",
+      }),
+      manualDecision({
+        decisionId: "decision-evidence",
+        state: "evidenceInvalidated",
+      }),
+      manualDecision({
+        decisionId: "decision-end",
+        kind: "manualEnd",
+        state: "manualEndOnly",
+      }),
+    ];
+    invoke.mockResolvedValueOnce(invalidated);
+    fireEvent.click(
+      screen.getByRole("button", { name: "查看任务 task-a 第 2 代历史" }),
+    );
+    await waitFor(() => expect(screen.getByText("人工结束")).toBeTruthy());
+    expect(screen.getByText("当前产物已失效")).toBeTruthy();
+    expect(screen.getByText("当前独立证据已失效")).toBeTruthy();
+    expect(
+      screen.getAllByText("仅人工结束 · 不代表通过").length,
+    ).toBeGreaterThan(0);
+    expect(screen.getByText(/仅记录本地人工结束，不代表验收通过/)).toBeTruthy();
+    expect(screen.queryByText("人工已确认本地验收")).toBeNull();
   });
 });

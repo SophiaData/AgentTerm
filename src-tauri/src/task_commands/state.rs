@@ -3,13 +3,15 @@ use super::{
     ExternalReceiptReconciliationInput, ExternalReceiptReconciliationView, PlanInput,
     QueueItemView, RecoveryAttemptView, RecoveryView, TaskHistoryArtifactState,
     TaskHistoryArtifactView, TaskHistoryCursor, TaskHistoryDetailView, TaskHistoryEvidenceState,
-    TaskHistoryItemView, TaskHistoryPageView, TaskLedgerView, WorkbenchView,
+    TaskHistoryItemView, TaskHistoryManualDecisionState, TaskHistoryManualDecisionView,
+    TaskHistoryPageView, TaskLedgerView, WorkbenchView,
 };
 use crate::projects::ProjectStore;
 use crate::task_dispatch::DispatchRuntime;
 use crate::task_document::{
-    ArtifactPreview, DiagnosticReportInput, DiagnosticReportView, DocumentStore, ExternalReceipt,
-    Step, TaskPlan, TaskSourceIdentity, validate_manual_reconciliation_input,
+    ArtifactPreview, DiagnosticReportInput, DiagnosticReportView, Document, DocumentStore,
+    ExternalReceipt, ManualDecisionKind, ManualReleaseDecision, Step, TaskPlan, TaskSourceIdentity,
+    validate_manual_reconciliation_input,
 };
 use crate::task_ledger::{
     ActiveTask, Ledger, LedgerError, Phase, QueueSnapshot, Snapshot, owner_has_exited,
@@ -27,6 +29,8 @@ pub struct TaskLedgerState {
     pub(crate) runtime: DispatchRuntime,
     workbench_change_sender: SyncSender<()>,
     workbench_change_receiver: Mutex<Option<Receiver<()>>>,
+    #[cfg(test)]
+    test_fail_next_release_append: std::sync::atomic::AtomicBool,
 }
 
 #[derive(Clone, Copy)]
@@ -56,6 +60,8 @@ impl Default for TaskLedgerState {
             runtime: DispatchRuntime::with_change_notifier(workbench_change_sender.clone()),
             workbench_change_sender,
             workbench_change_receiver: Mutex::new(Some(workbench_change_receiver)),
+            #[cfg(test)]
+            test_fail_next_release_append: std::sync::atomic::AtomicBool::new(false),
         }
     }
 }
@@ -77,6 +83,12 @@ impl TaskLedgerState {
         if changed {
             let _ = self.workbench_change_sender.try_send(());
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fail_next_release_append_for_test(&self) {
+        self.test_fail_next_release_append
+            .store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// Backend-only; the frontend cannot choose another ledger or owner ID.
@@ -353,32 +365,74 @@ impl TaskLedgerState {
         generation: u64,
     ) -> Result<TaskHistoryDetailView, String> {
         let (store, document) = self.history_document(task_id, generation)?;
-        let evidence_state = match &document.evidence {
-            None => TaskHistoryEvidenceState::NotRecorded,
-            Some(_) => {
-                if store.evidence_valid_for_document(&document) {
-                    TaskHistoryEvidenceState::Verified
-                } else {
-                    TaskHistoryEvidenceState::Unverified
-                }
-            }
-        };
+        let mut latest_artifact_state = std::collections::HashMap::new();
         let artifacts = document
             .artifacts
             .iter()
-            .map(|artifact| TaskHistoryArtifactView {
-                artifact_id: artifact.id.clone(),
-                state: if store.history_artifact_verified(&document, artifact) {
-                    TaskHistoryArtifactState::Verified
-                } else {
-                    TaskHistoryArtifactState::Unverified
-                },
+            .map(|artifact| {
+                let verified = store.history_artifact_verified(&document, artifact);
+                latest_artifact_state.insert(artifact.relative_path.as_str(), verified);
+                TaskHistoryArtifactView {
+                    artifact_id: artifact.id.clone(),
+                    state: if verified {
+                        TaskHistoryArtifactState::Verified
+                    } else {
+                        TaskHistoryArtifactState::Unverified
+                    },
+                }
             })
-            .collect();
+            .collect::<Vec<_>>();
+        let artifacts_verified = latest_artifact_state.values().all(|verified| *verified);
+        let evidence_verified =
+            store.evidence_valid_for_document_with_artifacts(&document, artifacts_verified);
+        let evidence_state = match (&document.evidence, evidence_verified) {
+            (None, _) => TaskHistoryEvidenceState::NotRecorded,
+            (Some(_), true) => TaskHistoryEvidenceState::Verified,
+            (Some(_), false) => TaskHistoryEvidenceState::Unverified,
+        };
+        let manual_decisions = document
+            .manual_decisions
+            .iter()
+            .map(|decision| {
+                let state = match decision.kind {
+                    ManualDecisionKind::ManualEnd => TaskHistoryManualDecisionState::ManualEndOnly,
+                    ManualDecisionKind::ManualCompletion => manual_completion_decision_state(
+                        &document,
+                        decision,
+                        artifacts_verified,
+                        evidence_verified,
+                    ),
+                };
+                let artifacts = decision
+                    .artifact_binding
+                    .as_ref()
+                    .and_then(|binding| binding.restore_artifacts(&document))
+                    .unwrap_or_default();
+                TaskHistoryManualDecisionView {
+                    decision_id: decision.decision_id.clone(),
+                    kind: decision.kind,
+                    task_id: decision.task_id.clone(),
+                    generation: decision.generation,
+                    project_id: decision.project_id.clone(),
+                    document_revision: decision.document_revision,
+                    ledger_revision: decision.ledger_revision,
+                    decided_at_ms: decision.decided_at_ms,
+                    evidence: decision.evidence.clone(),
+                    artifacts,
+                    state,
+                }
+            })
+            .collect::<Vec<_>>();
+        let manual_decision_state = manual_decisions
+            .last()
+            .map(|decision| decision.state)
+            .unwrap_or(TaskHistoryManualDecisionState::NotRecorded);
         Ok(TaskHistoryDetailView {
             document,
             evidence_state,
             artifacts,
+            manual_decision_state,
+            manual_decisions,
         })
     }
 
@@ -680,31 +734,75 @@ impl TaskLedgerState {
         if runtime.is_some() {
             return Err("受控执行仍在运行，不能释放任务占用".into());
         }
-        let mut failure = None;
-        let released = self
-            .ledger_without_notification()?
-            .release_completed_or_recovered_checked(
+        let kind = if manual {
+            ManualDecisionKind::ManualEnd
+        } else {
+            ManualDecisionKind::ManualCompletion
+        };
+        let mut recorder = ReleaseDecisionRecorder {
+            store: &store,
+            task_id,
+            generation,
+            manual,
+            expected_document_revision,
+            kind,
+            revision,
+            failure: None,
+            decision_recorded: false,
+            decision_changed: false,
+            decision_document_revision: 0,
+            document_guard: None,
+        };
+        let ledger = self.ledger_without_notification()?;
+        #[cfg(test)]
+        let released = if self
+            .test_fail_next_release_append
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            ledger.release_completed_or_recovered_checked_with_append_failure(
                 &self.owner_id,
                 task_id,
                 generation,
                 revision,
-                |active| match verify_release_document(
-                    &store,
-                    active,
-                    task_id,
-                    generation,
-                    expected_document_revision,
-                    manual,
-                ) {
-                    Ok(()) => Ok(()),
-                    Err(message) => {
-                        failure = Some(message);
-                        Err(LedgerError::DocumentGate)
-                    }
-                },
-            );
+                |active| recorder.verify(active),
+            )
+        } else {
+            ledger.release_completed_or_recovered_checked(
+                &self.owner_id,
+                task_id,
+                generation,
+                revision,
+                |active| recorder.verify(active),
+            )
+        };
+        #[cfg(not(test))]
+        let released = ledger.release_completed_or_recovered_checked(
+            &self.owner_id,
+            task_id,
+            generation,
+            revision,
+            |active| recorder.verify(active),
+        );
+        drop(recorder.document_guard);
         if let Err(error) = released {
-            return Err(failure.unwrap_or_else(|| error.to_string()));
+            drop(runtime);
+            self.notify_workbench_change_if(recorder.decision_changed);
+            if let Some(message) = recorder.failure {
+                return Err(message);
+            }
+            if recorder.decision_recorded {
+                let decision_document_revision = recorder.decision_document_revision;
+                return Err(if recorder.decision_changed {
+                    format!(
+                        "人工决定已写入任务文档 r{decision_document_revision}，但账本占用释放未确认成功；请刷新核对占用状态。若仍保持占用，重试会复用该决定，不会重复追加；若仍失败请核对账本或存储状态。"
+                    )
+                } else {
+                    format!(
+                        "人工决定已在任务文档 r{decision_document_revision}，但账本占用释放仍未确认成功；请刷新核对占用状态。若仍保持占用，重试不会重复追加决定；若仍失败请核对账本或存储状态。"
+                    )
+                });
+            }
+            return Err(error.to_string());
         }
         drop(runtime);
         self.notify_workbench_change_if(true);
@@ -1688,28 +1786,101 @@ fn recovery_observation_name(observation: crate::task_relay::RecoveryObservation
     }
 }
 
+fn manual_completion_decision_state(
+    document: &Document,
+    decision: &ManualReleaseDecision,
+    artifacts_verified: bool,
+    evidence_verified: bool,
+) -> TaskHistoryManualDecisionState {
+    if !decision.artifact_binding_matches(document) || !artifacts_verified {
+        return TaskHistoryManualDecisionState::ArtifactsInvalidated;
+    }
+    if decision.evidence.as_ref() != document.evidence.as_ref() || !evidence_verified {
+        return TaskHistoryManualDecisionState::EvidenceInvalidated;
+    }
+    TaskHistoryManualDecisionState::ManualCompletionVerified
+}
+
+struct ReleaseDecisionRecorder<'a> {
+    store: &'a DocumentStore,
+    task_id: &'a str,
+    generation: u64,
+    manual: bool,
+    expected_document_revision: u64,
+    kind: ManualDecisionKind,
+    revision: u64,
+    failure: Option<String>,
+    decision_recorded: bool,
+    decision_changed: bool,
+    decision_document_revision: u64,
+    document_guard: Option<crate::journal::JournalLock>,
+}
+
+impl ReleaseDecisionRecorder<'_> {
+    fn verify(&mut self, active: &ActiveTask) -> Result<(), LedgerError> {
+        let guard = match self.store.lock_for_release() {
+            Ok(guard) => guard,
+            Err(message) => {
+                self.failure = Some(format!("任务文档无法锁定，占用继续保留：{message}"));
+                return Err(LedgerError::DocumentGate);
+            }
+        };
+        let document = match self.store.snapshot_for_release(&guard) {
+            Ok(document) => document,
+            Err(error) => {
+                self.failure = Some(format!("任务文档无法核实，占用继续保留：{error}"));
+                return Err(LedgerError::DocumentGate);
+            }
+        };
+        if let Err(message) = verify_release_document(
+            self.store,
+            &document,
+            active,
+            self.task_id,
+            self.generation,
+            self.manual,
+        ) {
+            self.failure = Some(message);
+            return Err(LedgerError::DocumentGate);
+        }
+        match self.store.record_manual_release_decision_locked(
+            &guard,
+            self.expected_document_revision,
+            self.kind,
+            self.revision,
+            now_millis(),
+        ) {
+            Ok((document, changed)) => {
+                self.decision_recorded = true;
+                self.decision_changed = changed;
+                self.decision_document_revision = document.revision;
+                self.document_guard = Some(guard);
+                Ok(())
+            }
+            Err(message) => {
+                self.failure = Some(format!("{message}；任务占用继续保留"));
+                Err(LedgerError::DocumentGate)
+            }
+        }
+    }
+}
+
 fn verify_release_document(
     store: &DocumentStore,
+    document: &Document,
     active: &ActiveTask,
     task_id: &str,
     generation: u64,
-    expected_document_revision: u64,
     manual: bool,
 ) -> Result<(), String> {
-    let document = store
-        .snapshot()
-        .map_err(|error| format!("任务文档无法核实，占用继续保留：{error}"))?;
     if document.plan.task_id != task_id
         || document.plan.generation != generation
         || document.plan.project_id != active.project_id
     {
         return Err("任务计划与当前账本不匹配，占用继续保留".into());
     }
-    if document.revision != expected_document_revision {
-        return Err("任务文档版本已变化，请重新核对后再确认".into());
-    }
-    ensure_no_unresolved_receipt(&document, "任务继续保持占用；请先核对并登记结果")?;
-    let assessment = crate::task_relay::assess_recovery(&document);
+    ensure_no_unresolved_receipt(document, "任务继续保持占用；请先核对并登记结果")?;
+    let assessment = crate::task_relay::assess_recovery(document);
     let all_exited = !assessment.is_empty()
         && assessment
             .iter()
@@ -1729,7 +1900,7 @@ fn verify_release_document(
     if active.phase != Phase::WaitingInput {
         return Err("只有等待输入状态可以确认完成；待核实或已接回任务请人工结束".into());
     }
-    if !store.evidence_valid_for_document(&document) {
+    if !store.evidence_valid_for_document(document) {
         return Err("任务没有通过核验的完整独立证据，不能确认完成；占用继续保留".into());
     }
     if !all_exited {

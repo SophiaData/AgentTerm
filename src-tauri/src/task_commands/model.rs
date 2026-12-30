@@ -1,4 +1,6 @@
-use crate::task_document::{AttemptState, Document};
+use crate::task_document::{
+    AttemptState, Document, EvidenceGate, ManualDecisionArtifact, ManualDecisionKind,
+};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Serialize)]
@@ -75,12 +77,40 @@ pub struct TaskHistoryArtifactView {
     pub state: TaskHistoryArtifactState,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum TaskHistoryManualDecisionState {
+    NotRecorded,
+    ManualCompletionVerified,
+    ManualEndOnly,
+    ArtifactsInvalidated,
+    EvidenceInvalidated,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskHistoryManualDecisionView {
+    pub decision_id: String,
+    pub kind: ManualDecisionKind,
+    pub task_id: String,
+    pub generation: u64,
+    pub project_id: String,
+    pub document_revision: u64,
+    pub ledger_revision: u64,
+    pub decided_at_ms: u64,
+    pub evidence: Option<EvidenceGate>,
+    pub artifacts: Vec<ManualDecisionArtifact>,
+    pub state: TaskHistoryManualDecisionState,
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TaskHistoryDetailView {
     pub document: Document,
     pub evidence_state: TaskHistoryEvidenceState,
     pub artifacts: Vec<TaskHistoryArtifactView>,
+    pub manual_decision_state: TaskHistoryManualDecisionState,
+    pub manual_decisions: Vec<TaskHistoryManualDecisionView>,
 }
 
 #[derive(Debug, Serialize)]
