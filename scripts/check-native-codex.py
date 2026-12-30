@@ -1547,6 +1547,240 @@ def check_modeling_artifacts(project, validated_ddl):
         raise RuntimeError("Modeling design references or schedule are incomplete")
 
 
+TEAMBITION_FIXTURE_ORG = "tbOrg01"
+TEAMBITION_FIXTURE_PROJECT = "tbProject01"
+TEAMBITION_FIXTURE_TASK = "tbTask01"
+TEAMBITION_FIXTURE_TITLE = "AT-TEAMBITION-SOURCE-TITLE"
+TEAMBITION_FIXTURE_NOTE = "AT-TEAMBITION-SOURCE-NOTE"
+SOURCE_PLAN_SCOPE = "Constant expression through isolated local gateway"
+MANUAL_PLAN_GOAL = "Verify manual read-only task plan"
+MANUAL_PLAN_SCOPE = "Constant expression through isolated local gateway"
+SOURCE_PLAN_GOAL = "Verify Teambition read-only query evidence"
+
+
+def build_teambition_fixture(root):
+    fixture_dir = root / "teambition-bin"
+    fixture_dir.mkdir()
+    calls_log = root / "teambition-calls.log"
+    compiler = Path(r"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe")
+    if not compiler.is_file():
+        discovered = shutil.which("csc.exe")
+        if not discovered:
+            raise RuntimeError("Windows C# compiler is unavailable for the Teambition fixture")
+        compiler = Path(discovered)
+    source = fixture_dir / "TeambitionFixture.cs"
+    executable = fixture_dir / "teambition-cli.exe"
+    template = """using System;
+using System.IO;
+using System.Text;
+
+internal static class Program
+{
+    private static readonly string LogPath = __LOG__;
+
+    private static int Main(string[] args)
+    {
+        bool project = args.Length == 4
+            && args[0] == "project"
+            && args[1] == "query"
+            && args[2] == "--project-id=tbProject01"
+            && args[3] == "--json";
+        bool tasks = args.Length == 6
+            && args[0] == "project"
+            && args[1] == "task-query"
+            && args[2] == "--project-id=tbProject01"
+            && args[3] == "--unfinished"
+            && args[4] == "--page-size=5"
+            && args[5] == "--json";
+        File.AppendAllText(
+            LogPath,
+            (project || tasks ? "ok\\t" : "reject\\t") + string.Join("\\t", args) + "\\n",
+            new UTF8Encoding(false));
+        if (project)
+        {
+            Console.WriteLine("{\\"code\\":200,\\"result\\":[{\\"id\\":\\"tbProject01\\",\\"name\\":\\"AgentTerm Teambition Fixture\\",\\"organizationId\\":\\"tbOrg01\\"}]}");
+            return 0;
+        }
+        if (tasks)
+        {
+            Console.WriteLine("{\\"code\\":200,\\"result\\":[{\\"id\\":\\"tbTask01\\",\\"projectId\\":\\"tbProject01\\",\\"content\\":\\"AT-TEAMBITION-SOURCE-TITLE\\",\\"note\\":\\"AT-TEAMBITION-SOURCE-NOTE\\",\\"isArchived\\":false}],\\"nextPageToken\\":null}");
+            return 0;
+        }
+        Console.Error.WriteLine("Rejected unexpected teambition-cli invocation");
+        return 2;
+    }
+}
+"""
+    source.write_text(template.replace("__LOG__", json.dumps(str(calls_log))), encoding="utf-8")
+    subprocess.run(
+        [str(compiler), "/nologo", "/target:exe", f"/out:{executable}", str(source)],
+        check=True,
+        timeout=60,
+    )
+    if not executable.is_file():
+        raise RuntimeError("Teambition fixture did not compile")
+    return fixture_dir, calls_log
+
+
+def check_teambition_fixture_calls(calls_log):
+    lines = calls_log.read_text(encoding="utf-8").splitlines() if calls_log.is_file() else []
+    calls = [line.split("\t") for line in lines]
+    expected = [
+        ["ok", "project", "query", f"--project-id={TEAMBITION_FIXTURE_PROJECT}", "--json"],
+        [
+            "ok",
+            "project",
+            "task-query",
+            f"--project-id={TEAMBITION_FIXTURE_PROJECT}",
+            "--unfinished",
+            "--page-size=5",
+            "--json",
+        ],
+    ]
+    if calls != expected:
+        raise RuntimeError(f"Teambition fixture read calls differed: {calls!r}")
+
+
+def decode_ledger_field(value):
+    raw = bytes.fromhex(value)
+    return raw.decode("utf-8")
+
+
+def check_task_documents(root, project):
+    ledger_path = root / "agentterm-main-task-ledger.log"
+    ledger_lines = [
+        line
+        for line in ledger_path.read_text(encoding="utf-8").splitlines()
+        if line and not line.startswith("AGENTTERM_TASK_LEDGER\t")
+    ]
+    ledger_phases = []
+    ledger_tasks = []
+    for line in ledger_lines:
+        fields = line.split("\t")
+        if len(fields) != 8:
+            raise RuntimeError("Task ledger record shape was unexpected")
+        ledger_phases.append(fields[2])
+        ledger_tasks.append(decode_ledger_field(fields[3]) if fields[2] != "idle" else None)
+    if ledger_phases != ["reserved", "idle", "reserved"]:
+        raise RuntimeError(f"Task ledger did not record manual, cancelled, and source reservations: {ledger_phases!r}")
+    if not ledger_tasks[0] or ledger_tasks[0].startswith("teambition-plan:"):
+        raise RuntimeError("Existing manual plan entry was not reserved through the ordinary path")
+    if not ledger_tasks[2] or not ledger_tasks[2].startswith("teambition-plan:"):
+        raise RuntimeError("Source plan was not reserved with the dedicated task identity")
+
+    documents = []
+    for path in root.glob("agentterm-task-*.log"):
+        lines = path.read_text(encoding="utf-8").splitlines()
+        if not lines or lines[0] != "AGENTTERM_TASK_DOCUMENT\t1":
+            raise RuntimeError(f"Invalid task document header: {path.name}")
+        current = None
+        for line in lines[1:]:
+            if not line:
+                continue
+            record = json.loads(line)
+            current = record["document"]
+        if current is not None:
+            documents.append((path, current))
+    manual_documents = [
+        document for _, document in documents
+        if document.get("source") is None
+        and document["plan"]["goal"] == MANUAL_PLAN_GOAL
+        and document["plan"]["scope"] == MANUAL_PLAN_SCOPE
+    ]
+    if len(manual_documents) != 1 or manual_documents[0]["artifacts"]:
+        raise RuntimeError("Manual plan entry document was not retained without data artifacts")
+    if manual_documents[0]["plan"]["taskId"] != ledger_tasks[0]:
+        raise RuntimeError("Manual plan entry document did not match the ordinary task ledger identity")
+    source_documents = [(path, document) for path, document in documents if document.get("source")]
+    if len(source_documents) != 1:
+        raise RuntimeError(f"Expected one source-bound task document, found {len(source_documents)}")
+    document_path, document = source_documents[0]
+    source = document["source"]
+    registered = json.loads((root / "agentterm-projects.json").read_text(encoding="utf-8"))
+    project_id = registered["projects"][0]["id"]
+    if (
+        source["sourceSystem"],
+        source["sourceOrganizationId"],
+        source["sourceProjectId"],
+        source["sourceTaskId"],
+        source["title"],
+        source["description"],
+    ) != (
+        "teambition",
+        TEAMBITION_FIXTURE_ORG,
+        TEAMBITION_FIXTURE_PROJECT,
+        TEAMBITION_FIXTURE_TASK,
+        TEAMBITION_FIXTURE_TITLE,
+        TEAMBITION_FIXTURE_NOTE,
+    ):
+        raise RuntimeError("Task document did not preserve the exact Teambition source identity and note")
+    plan = document["plan"]
+    if plan["projectId"] != project_id or plan["outputDir"] != project_id or plan["owner"] != "主 Agent":
+        raise RuntimeError("Source plan did not use the registered local project and explicit defaults")
+    if plan["goal"] != SOURCE_PLAN_GOAL or plan["scope"] != SOURCE_PLAN_SCOPE:
+        raise RuntimeError("Source plan did not preserve the manually confirmed local goal and scope")
+    if TEAMBITION_FIXTURE_NOTE in plan["goal"] or TEAMBITION_FIXTURE_NOTE in plan["scope"]:
+        raise RuntimeError("Source task note leaked into the local plan goal or scope")
+    if not source["boardTaskId"]:
+        raise RuntimeError("Source plan did not retain the board task identity")
+    expected_task_id = "teambition-plan:" + sha256(
+        f"teambition-plan\0{source['boardTaskId']}".encode("utf-8")
+    ).hexdigest()
+    if ledger_tasks[2] != expected_task_id or plan["taskId"] != expected_task_id:
+        raise RuntimeError("Source reservation task identity did not bind the imported board task")
+    if not document_path.name.startswith("agentterm-task-") or not document_path.name.endswith(".log"):
+        raise RuntimeError("Source plan document name was invalid")
+
+    artifacts = document["artifacts"]
+    query_json = [artifact for artifact in artifacts if artifact["label"] == "只读数据查询证据 JSON"]
+    query_markdown = [artifact for artifact in artifacts if artifact["label"] == "只读数据查询证据"]
+    if len(query_json) != 2 or len(query_markdown) != 2:
+        raise RuntimeError("Source task document did not retain both query evidence versions")
+    markdown_by_path = {artifact["relativePath"]: artifact for artifact in query_markdown}
+    statuses = set()
+    for artifact in query_json:
+        content = (project / artifact["relativePath"]).read_bytes()
+        digest = sha256(content).hexdigest()
+        if (
+            digest != artifact["sha256"]
+            or len(content) != artifact["bytes"]
+            or artifact["relativePath"] != f"agentterm-readonly-query-{digest}.json"
+        ):
+            raise RuntimeError("Query evidence artifact digest did not match its task document entry")
+        markdown_artifact = markdown_by_path.get(artifact["relativePath"].removesuffix(".json") + ".md")
+        if markdown_artifact is None:
+            raise RuntimeError("Query evidence JSON lacked its matching Markdown version")
+        markdown_content = (project / markdown_artifact["relativePath"]).read_bytes()
+        if (
+            sha256(markdown_content).hexdigest() != markdown_artifact["sha256"]
+            or len(markdown_content) != markdown_artifact["bytes"]
+        ):
+            raise RuntimeError("Query evidence Markdown digest did not match its task document entry")
+        evidence = json.loads(content.decode("utf-8"))
+        statuses.add(evidence["status"])
+        if (
+            evidence["jobCode"] != "unified-desktop-fixture"
+            or evidence["scope"] != "Constant expression"
+            or evidence["engine"] != "maxcompute"
+        ):
+            raise RuntimeError("Query evidence did not bind the single refreshed job and explicit scope")
+    if statuses != {"RUNNING", "SUCCESS"}:
+        raise RuntimeError(f"Source task document query evidence statuses were {statuses!r}")
+    designs = [artifact for artifact in artifacts if artifact["label"] == "建模设计草稿"]
+    if len(designs) != 1 or not designs[0]["relativePath"].endswith("-design.md"):
+        raise RuntimeError("Source task document did not retain exactly one modeling design")
+    prefix = designs[0]["relativePath"].removesuffix("-design.md")
+    parts = ("design.md", "fields.csv", "schedule.md", "ddl.sql", "dml.sql", "roots.json")
+    expected_paths = {f"{prefix}-{part}" for part in parts}
+    modeling = [artifact for artifact in artifacts if artifact["relativePath"] in expected_paths]
+    if len(modeling) != len(parts) or {artifact["relativePath"] for artifact in modeling} != expected_paths:
+        raise RuntimeError("Source task document did not retain all six modeling artifacts")
+    for artifact in modeling:
+        content = (project / artifact["relativePath"]).read_bytes()
+        if sha256(content).hexdigest() != artifact["sha256"] or len(content) != artifact["bytes"]:
+            raise RuntimeError("Modeling artifact digest did not match its task document entry")
+
+
 def check_desktop_data():
     if os.name != "nt" or os.getenv("RUNNER_ENVIRONMENT") != "github-hosted":
         raise RuntimeError("Native data probe requires an isolated GitHub-hosted Windows runner")
@@ -1555,8 +1789,11 @@ def check_desktop_data():
         project = root / "project"
         project.mkdir()
         register_desktop_fixture_project(root, project)
+        fixture_dir, fixture_calls = build_teambition_fixture(root)
         env = dict(os.environ, AGENTTERM_DAEMON_DATA_DIR=str(root), AGENTTERM_NATIVE_ACCEPTANCE_EXIT="1",
                    WEBVIEW2_USER_DATA_FOLDER=str(root / "webview"))
+        path_key = next((key for key in env if key.upper() == "PATH"), "PATH")
+        env[path_key] = os.pathsep.join([str(fixture_dir), env.get(path_key, "")])
         with ThreadingHTTPServer(("127.0.0.1", 8001), DesktopDataGatewayFixture) as gateway:
             gateway.submissions, gateway.polls, gateway.rejected = 0, 0, 0
             gateway.model_ddl = []
@@ -1564,6 +1801,7 @@ def check_desktop_data():
             gateway_thread.start()
             try:
                 subprocess.run([*desktop_probe_script(root), "-DataOnly"], env=env, check=True, timeout=300)
+                check_teambition_fixture_calls(fixture_calls)
                 if (gateway.submissions, gateway.polls, gateway.rejected) != (1, 13, 0):
                     raise RuntimeError("Data workbench did not submit once and refresh the same gateway job")
                 receipts = [json.loads(path.read_text(encoding="utf-8"))
@@ -1578,6 +1816,8 @@ def check_desktop_data():
                 print("Windows data workbench stored pending and complete evidence for one job", flush=True)
                 check_modeling_artifacts(project, gateway.model_ddl)
                 print("Windows data workbench generated six matching modeling artifacts", flush=True)
+                check_task_documents(root, project)
+                print("Windows Teambition source plan retained both evidence versions and six modeling artifacts in one task document", flush=True)
             finally:
                 gateway.shutdown()
                 gateway_thread.join()
