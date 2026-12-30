@@ -1556,6 +1556,11 @@ SOURCE_PLAN_SCOPE = "Constant expression through isolated local gateway"
 MANUAL_PLAN_GOAL = "Verify manual read-only task plan"
 MANUAL_PLAN_SCOPE = "Constant expression through isolated local gateway"
 SOURCE_PLAN_GOAL = "Verify Teambition read-only query evidence"
+REPORT_CONCLUSION = "Synthetic manual conclusion based on the retained evidence"
+REPORT_LIMIT_ONE = "Synthetic limit one"
+REPORT_LIMIT_TWO = "Synthetic limit two"
+REPORT_PENDING_ONE = "Synthetic pending item one"
+REPORT_PENDING_TWO = "Synthetic pending item two"
 
 
 def build_teambition_fixture(root):
@@ -1750,14 +1755,15 @@ def check_task_documents(root, project):
         raise RuntimeError("Source plan document filename did not bind its task and generation")
 
     artifacts = document["artifacts"]
-    if len(artifacts) != 10:
-        raise RuntimeError(f"Source task document did not retain exactly ten expected artifacts: {len(artifacts)}")
+    if len(artifacts) != 11:
+        raise RuntimeError(f"Source task document did not retain exactly eleven expected artifacts: {len(artifacts)}")
     query_json = [artifact for artifact in artifacts if artifact["label"] == "只读数据查询证据 JSON"]
     query_markdown = [artifact for artifact in artifacts if artifact["label"] == "只读数据查询证据"]
     if len(query_json) != 2 or len(query_markdown) != 2:
         raise RuntimeError("Source task document did not retain both query evidence versions")
     markdown_by_path = {artifact["relativePath"]: artifact for artifact in query_markdown}
     statuses = set()
+    query_artifacts_by_status = {}
     for artifact in query_json:
         content = (project / artifact["relativePath"]).read_bytes()
         digest = sha256(content).hexdigest()
@@ -1778,6 +1784,7 @@ def check_task_documents(root, project):
             raise RuntimeError("Query evidence Markdown digest did not match its task document entry")
         evidence = json.loads(content.decode("utf-8"))
         statuses.add(evidence["status"])
+        query_artifacts_by_status[evidence["status"]] = artifact
         if (
             evidence["jobCode"] != "unified-desktop-fixture"
             or evidence["scope"] != "Constant expression"
@@ -1786,6 +1793,31 @@ def check_task_documents(root, project):
             raise RuntimeError("Query evidence did not bind the single refreshed job and explicit scope")
     if statuses != {"RUNNING", "SUCCESS"}:
         raise RuntimeError(f"Source task document query evidence statuses were {statuses!r}")
+
+    registrations = document.get("readonlyQueryEvidence", [])
+    if len(registrations) != 2:
+        raise RuntimeError(f"Source task document retained {len(registrations)} native query registrations")
+    query_registrations = [item for item in registrations if item.get("origin") == "query"]
+    refresh_registrations = [item for item in registrations if item.get("origin") == "refresh"]
+    if len(query_registrations) != 1 or len(refresh_registrations) != 1:
+        raise RuntimeError("Native query and refresh provenance were not retained separately")
+    query_registration = query_registrations[0]
+    refresh_registration = refresh_registrations[0]
+    running_artifact = query_artifacts_by_status["RUNNING"]
+    completed_artifact = query_artifacts_by_status["SUCCESS"]
+    if (
+        query_registration["artifactId"] != running_artifact["id"]
+        or query_registration.get("parentArtifactId") is not None
+        or query_registration.get("jobCode") != "unified-desktop-fixture"
+    ):
+        raise RuntimeError("Native query root registration did not bind the RUNNING evidence")
+    if (
+        refresh_registration["artifactId"] != completed_artifact["id"]
+        or refresh_registration.get("parentArtifactId") != running_artifact["id"]
+        or refresh_registration.get("jobCode") != "unified-desktop-fixture"
+    ):
+        raise RuntimeError("Native refresh registration did not bind the SUCCESS evidence to its parent")
+
     designs = [artifact for artifact in artifacts if artifact["label"] == "建模设计草稿"]
     if len(designs) != 1 or not designs[0]["relativePath"].endswith("-design.md"):
         raise RuntimeError("Source task document did not retain exactly one modeling design")
@@ -1799,6 +1831,66 @@ def check_task_documents(root, project):
         content = (project / artifact["relativePath"]).read_bytes()
         if sha256(content).hexdigest() != artifact["sha256"] or len(content) != artifact["bytes"]:
             raise RuntimeError("Modeling artifact digest did not match its task document entry")
+
+    diagnostic_reports = document.get("diagnosticReports", [])
+    if len(diagnostic_reports) != 1:
+        raise RuntimeError(f"Expected one diagnostic report record, found {len(diagnostic_reports)}")
+    report_record = diagnostic_reports[0]
+    report_artifacts = [artifact for artifact in artifacts if artifact["label"] == "统一排障报告"]
+    if len(report_artifacts) != 1:
+        raise RuntimeError("Diagnostic report artifact was missing or duplicated")
+    report_artifact = report_artifacts[0]
+    if (
+        report_record.get("artifactId") != report_artifact["id"]
+        or report_record.get("pendingReview") is not True
+        or report_record.get("conclusion") != REPORT_CONCLUSION
+        or report_record.get("limitations") != [REPORT_LIMIT_ONE, REPORT_LIMIT_TWO]
+        or report_record.get("pendingItems") != [REPORT_PENDING_ONE, REPORT_PENDING_TWO]
+        or len(report_record.get("evidenceArtifactIds", [])) != 2
+        or set(report_record.get("evidenceArtifactIds", [])) != {
+            running_artifact["id"],
+            completed_artifact["id"],
+        }
+    ):
+        raise RuntimeError("Diagnostic report record did not preserve manual inputs, fixed pending review, or both evidence sources")
+    report_bytes = (project / report_artifact["relativePath"]).read_bytes()
+    report_sha256 = sha256(report_bytes).hexdigest()
+    if (
+        report_sha256 != report_artifact["sha256"]
+        or len(report_bytes) != report_artifact["bytes"]
+        or report_artifact["relativePath"] != f"agentterm-diagnostic-report-{report_sha256}.md"
+    ):
+        raise RuntimeError("Diagnostic report file digest did not match its task document entry")
+    report_files = list(project.glob("agentterm-diagnostic-report-*.md"))
+    if len(report_files) != 1 or report_files[0].name != report_artifact["relativePath"]:
+        raise RuntimeError("Diagnostic report generated duplicate or unregistered report files")
+    report_text = report_bytes.decode("utf-8")
+    if (
+        report_text.count("### 查询组 ") != 1
+        or "- 合并状态：SUCCESS" not in report_text
+        or "原生查询创建" not in report_text
+        or "原生查询续查" not in report_text
+        or "- 报告固定标记：待复核（人工判断与查询事实分开）" not in report_text
+        or "- 待复核：是（后端固定派生，不能通过表单设为已复核）" not in report_text
+        or REPORT_CONCLUSION not in report_text
+        or REPORT_LIMIT_ONE not in report_text
+        or REPORT_LIMIT_TWO not in report_text
+        or REPORT_PENDING_ONE not in report_text
+        or REPORT_PENDING_TWO not in report_text
+        or source_identity not in report_text
+        or TEAMBITION_FIXTURE_TITLE not in report_text
+        or TEAMBITION_FIXTURE_NOTE in report_text
+        or "- 来源原文：未复制到本报告" not in report_text
+    ):
+        raise RuntimeError("Diagnostic report content did not match unified evidence, source isolation, manual fields, and pending-review rules")
+    for evidence_artifact in query_json:
+        if (
+            evidence_artifact["relativePath"] not in report_text
+            or evidence_artifact["sha256"] not in report_text
+        ):
+            raise RuntimeError("Diagnostic report did not retain both evidence paths and real SHA-256 values")
+    if ledger_phases[-1] != "reserved" or ledger_tasks[-1] != expected_task_id:
+        raise RuntimeError("Generating the diagnostic report auto-released or replaced the active task")
 
 
 def check_desktop_data():
@@ -1838,6 +1930,7 @@ def check_desktop_data():
                 print("Windows data workbench generated six matching modeling artifacts", flush=True)
                 check_task_documents(root, project)
                 print("Windows Teambition source plan retained both evidence versions and six modeling artifacts in one task document", flush=True)
+                print("Windows Teambition diagnostic report retained unified evidence, native lineage, real hashes, and fixed pending review", flush=True)
             finally:
                 gateway.shutdown()
                 gateway_thread.join()
