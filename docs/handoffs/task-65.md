@@ -1,16 +1,16 @@
 # 手动新建会话的本次模型选择（任务 65）
 
-- 状态：实现、回归与文档完成，等待主代理审核与 GitHub Actions 验证；尚未创建 PR，本任务不自行合并。
+- 状态：PR #248 已创建，等待主代理审核与合并决策；最终 head `a936f14848e742858a98b82c4d39cca3162d068e` 的 Project quality 已通过，本任务不自行合并。
 - 负责人：DeepSeek Flash 为执行者；主会话负责规划、代码审核与合并决策。
 - 分支与基线：`feat/task65-session-model-20261230`，基线 `origin/main` `18035f2`，独立工作树 `E:/AgentTerm-task65-session-model-20261230-codex`。
-- 修改范围：`src/WorkspaceStartView.tsx`、`src/WorkspaceStartView.test.tsx`、`src/terminal/sessionModel.ts`、`src/terminal/sessionModel.test.ts`、`src/terminal/useLauncher.ts`、`src/terminal/useLauncher.test.ts`、`src/App.tsx`、`src/styles.css`、`src-tauri/src/sessions/mod.rs`，以及 README、CHANGELOG、PRD、架构、测试、任务台账、任务日志和本交接。
+- 修改范围：`src/WorkspaceStartView.tsx`、`src/WorkspaceStartView.test.tsx`、`src/terminal/sessionModel.ts`、`src/terminal/sessionModel.test.ts`、`src/terminal/useLauncher.ts`、`src/terminal/useLauncher.test.ts`、`src/App.tsx`、`src/styles.css`、`src-tauri/src/sessions/mod.rs`、`src-tauri/src/sessions/native_claude_tests.rs`，以及 README、CHANGELOG、PRD、架构、测试、任务台账、任务日志和本交接。
 - 修改前备份：`backups/task65-session-model-20261230/`，不提交。
 - 共享资源：不操作其他工作树、全局配置、真实账号、Cookie、Token、生产数据或 macOS；不请求网络模型列表。
 - 验证方式：本机不运行测试、构建、lint、格式、检查、安装或打包（包括 `git diff --check`）；完整验证只走 GitHub Actions，macOS 保持暂停。
 
 ## 已实现行为
 
-1. `WorkspaceStartView` 在存在已安装的 Claude Code 或 Codex 时显示紧凑的「本次会话模型（可选）」输入和「使用 CLI 默认」按钮；留空或空白输入与原来一键启动完全一致，点击任一支持工具仍可直接启动。单次模型只保存在启动页组件内，切换项目或重新进入新建页即清空，不写入本地存储、全局 CLI 配置、会话历史或 `SessionInfo`。
+1. `WorkspaceStartView` 在存在已安装的 Claude Code 或 Codex 时显示紧凑的「本次会话模型（可选）」输入和「使用 CLI 默认」按钮，提示精简为「可填模型 ID 或别名，仅本次生效」，不重复展示模型值；留空或空白输入与原来一键启动完全一致，点击任一支持工具仍可直接启动。单次模型只保存在启动页组件内，切换项目或重新进入新建页即清空，不写入本地存储、全局 CLI 配置、会话历史或 `SessionInfo`。
 2. 允许输入该 CLI 支持的别名、完整模型 ID 和自有代理模型 ID；前端即时校验并显示说明或错误，非法输入禁用对应的 Claude Code / Codex 启动按钮，Agy/DSH 仍按原路径启动且不接收模型。后端仍独立验证，不信任前端结果。
 3. `start_session` 新增可选 `modelOverride`，仅由启动页本次新建会话传入；`useLauncher.start` 只在非空时把它放入该次 `invoke` 参数，默认启动、历史接续、更新自动恢复和 Handoff 均不携带。历史接续、更新恢复、Agy/DSH 及其他工具保持原有参数与路径。
 4. 后端在 `with_registered_project` 项目登记校验通过后、`reserve_start` 和 `schedule_mcp.issue_session` 之前调用 `normalize_model_override`：仅允许 `claude`/`codex` 新建会话，历史接续、Agy/DSH 及其他工具直接拒绝非空覆盖；最多 128 字符，拒绝以 `-`/`/` 开头的选项样式、空白/控制字符和 Windows cmd 元字符（含引号、重定向、管道、转义、变量展开、分隔符与通配符等）。空字符串按未指定处理；空白字符串会被拒绝。
@@ -26,5 +26,5 @@
 
 ## 待验证
 
-- 等待主代理审核实现与差异后创建独立 PR，并以 PR 的 GitHub Actions `Project quality` 验证前端测试/格式/类型检查/lint 与 Rust fmt/clippy/test；macOS 保持暂停。
+- PR #248 的 [Project quality 52745064342](https://github.com/SophiaData/AgentTerm/actions/runs/52745064342) 在最终 head `a936f14848e742858a98b82c4d39cca3162d068e` 上通过：`changes`、`frontend` 与 `rust-windows` 成功，`quality (macos-latest)` 按暂停策略跳过；最终前端格式门、TypeScript、lint、测试、构建与 Rust fmt/clippy/test 均由该 GitHub Actions 作业验证。
 - 合并需主代理精确批准，本任务不自行合并、推送或发布。

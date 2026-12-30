@@ -1,11 +1,11 @@
 # Testing policy
 
-## 2026-12-30 · 手动新建会话的本次模型选择（任务 65，待 GitHub Actions）
+## 2026-12-30 · 手动新建会话的本次模型选择（任务 65，PR #248 已通过 Project quality）
 
 - `sessionModel` 与 `WorkspaceStartView` 回归覆盖留空/空白使用 CLI 默认、模型别名/完整 ID/自有代理 ID 接受、选项样式与空白/控制字符/Windows cmd 元字符/长度边界拒绝、仅 Claude Code 与 Codex 可指定模型、非法输入禁用对应启动并显示明确错误、点击「使用 CLI 默认」清空、切换项目自动清理，以及不支持工具与历史接续不接收模型。
 - `useLauncher` 回归确认 `modelOverride` 只随单次新建 `start_session` 调用传递，默认启动、历史接续与空值路径不携带该字段，也不写入会话状态；App 仅把启动页新建会话的第三参数转发给 launcher。
 - Rust 回归覆盖 `normalize_model_override` 与 `build_tool_launch_args`：Claude Code / Codex 新建会话的 `--model` 作为独立 argv 放在既有权限参数之后、MCP bridge 参数之前；默认参数与旧路径不变；历史接续（含合法 CLI 会话 ID）、Agy/DSH 及空白、超长、选项样式、控制字符与 Windows cmd 元字符的拒绝；项目登记校验保留，模型校验先于会话预占和 MCP 权限颁发。
-- 本机未运行测试、构建、lint、格式、检查、安装或打包；完整验证交由独立 PR 的 GitHub Actions，macOS 保持暂停。全部测试使用合成项目、模型 ID 与参数，不访问真实 CLI 登录、网络模型列表或业务数据。
+- PR #248（head `a936f14848e742858a98b82c4d39cca3162d068e`）的 [Project quality 52745064342](https://github.com/SophiaData/AgentTerm/actions/runs/52745064342) 已通过：`changes`、`frontend` 与 `rust-windows` 成功，`quality (macos-latest)` 按暂停策略跳过。本机未运行测试、构建、lint、格式、检查、安装或打包；macOS 保持暂停。全部测试使用合成项目、模型 ID 与参数，不访问真实 CLI 登录、网络模型列表或业务数据。
 
 ## 2026-12-30 · 移动审批真实浏览器交互验收（任务 64，待 GitHub Actions）
 
