@@ -16,6 +16,7 @@ export type StartOptions = {
   recoverySourceId?: string | null;
   title?: string | null;
   worktreeId?: string | null;
+  modelOverride?: string | null;
 };
 
 export type RenameResult =
@@ -181,6 +182,9 @@ export function createSessionStore(invoke: Invoke) {
           ? { recoverySourceId: options.recoverySourceId }
           : {}),
         ...(options?.title?.trim() ? { title: options.title.trim() } : {}),
+        ...(options?.modelOverride
+          ? { modelOverride: options.modelOverride }
+          : {}),
       });
       const navigatedDuringResume =
         isResume && navigationEpoch !== navigationEpochAtStart;

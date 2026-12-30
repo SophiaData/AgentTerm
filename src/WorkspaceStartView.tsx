@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import CodexSessions from "./CodexSessions";
 import { displayPath } from "./projects/displayPath";
 import type { Project } from "./projects/types";
@@ -6,6 +7,10 @@ import {
   historySubtitleText,
   installedToolForRecord,
 } from "./terminal/sessionHistory";
+import {
+  normalizeSessionModel,
+  supportsSessionModel,
+} from "./terminal/sessionModel";
 import { agentBadgeLabel, type SessionHistoryRecord } from "./terminal/types";
 import { badgeLabel, detailText, type ToolStatus } from "./tools/types";
 
@@ -26,7 +31,11 @@ type WorkspaceStartViewProps = {
   filesOpen: boolean;
   onToggleFiles: () => void;
   onSelectTool: (toolId: string) => void;
-  onStartSession: (project: Project, tool: ToolStatus) => void;
+  onStartSession: (
+    project: Project,
+    tool: ToolStatus,
+    modelOverride?: string,
+  ) => void;
   onAddProject: () => void;
   onToggleHistory: () => void;
   onReloadHistory: () => void;
@@ -63,6 +72,16 @@ export default function WorkspaceStartView({
 }: WorkspaceStartViewProps) {
   const hasUnconfirmedHistory = recentHistory.some(
     (record) => record.endedAtMs === null,
+  );
+  const [modelOverride, setModelOverride] = useState("");
+  useEffect(() => {
+    setModelOverride("");
+  }, [selectedProject?.path]);
+  const modelCheck = normalizeSessionModel(modelOverride);
+  const modelError = modelCheck.ok ? null : modelCheck.error;
+  const modelValue = modelCheck.ok ? modelCheck.model : null;
+  const canSetSessionModel = tools.some(
+    (tool) => supportsSessionModel(tool.id) && tool.state.kind === "installed",
   );
   return (
     <div className="workspace-start">
@@ -104,6 +123,59 @@ export default function WorkspaceStartView({
         </p>
         {selectedProject ? (
           <>
+            {canSetSessionModel ? (
+              <div className="workspace-model-field">
+                <div className="workspace-model-label-row">
+                  <label htmlFor="workspace-session-model">
+                    本次会话模型（可选）
+                  </label>
+                  <span>仅新建 Claude Code / Codex</span>
+                </div>
+                <div className="workspace-model-controls">
+                  <input
+                    id="workspace-session-model"
+                    className="workspace-model-input"
+                    type="text"
+                    value={modelOverride}
+                    placeholder="留空使用 CLI 默认"
+                    autoComplete="off"
+                    spellCheck={false}
+                    disabled={projectBusy || launcherBusy || toolsLoading}
+                    aria-invalid={modelError ? "true" : undefined}
+                    aria-describedby="workspace-session-model-hint"
+                    onChange={(event) => setModelOverride(event.target.value)}
+                  />
+                  <button
+                    type="button"
+                    className="ghost-button workspace-model-default"
+                    disabled={
+                      !modelOverride ||
+                      projectBusy ||
+                      launcherBusy ||
+                      toolsLoading
+                    }
+                    onClick={() => setModelOverride("")}
+                  >
+                    使用 CLI 默认
+                  </button>
+                </div>
+                <p
+                  id="workspace-session-model-hint"
+                  className={
+                    modelError
+                      ? "workspace-model-error"
+                      : "workspace-model-hint"
+                  }
+                  role={modelError ? "alert" : undefined}
+                >
+                  {modelError
+                    ? modelError
+                    : modelValue
+                      ? `本次新建的 Claude Code / Codex 会话将使用模型「${modelValue}」，不写入全局配置；其他工具和历史接续仍用默认。`
+                      : "留空使用 CLI 默认；可输入模型 ID 或别名，仅作用于本次新建的 Claude Code / Codex 会话。"}
+                </p>
+              </div>
+            ) : null}
             <div
               className="workspace-agent-options"
               role="group"
@@ -119,12 +191,22 @@ export default function WorkspaceStartView({
                     projectBusy ||
                     launcherBusy ||
                     toolsLoading ||
-                    tool.state.kind !== "installed"
+                    tool.state.kind !== "installed" ||
+                    (supportsSessionModel(tool.id) && !modelCheck.ok)
                   }
                   title={detailText(tool.state)}
                   onClick={() => {
                     onSelectTool(tool.id);
-                    onStartSession(selectedProject, tool);
+                    if (!supportsSessionModel(tool.id)) {
+                      onStartSession(selectedProject, tool);
+                      return;
+                    }
+                    if (!modelCheck.ok) return;
+                    if (modelValue) {
+                      onStartSession(selectedProject, tool, modelValue);
+                    } else {
+                      onStartSession(selectedProject, tool);
+                    }
                   }}
                 >
                   <strong>{tool.name}</strong>

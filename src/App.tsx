@@ -790,8 +790,12 @@ function DesktopApp() {
               filesOpen={filesOpen}
               onToggleFiles={toggleProjectFiles}
               onSelectTool={setToolId}
-              onStartSession={(project, tool) =>
-                void launcher.start(project, tool)
+              onStartSession={(project, tool, modelOverride) =>
+                void launcher.start(
+                  project,
+                  tool,
+                  modelOverride ? { modelOverride } : undefined,
+                )
               }
               onAddProject={() => void projects.add()}
               onToggleHistory={() => setHistoryExpanded((open) => !open)}

@@ -565,17 +565,58 @@ pub(crate) fn new_uuid_v4() -> Result<String, String> {
     ))
 }
 
+const SESSION_MODEL_MAX_CHARS: usize = 128;
+const SESSION_MODEL_FORBIDDEN_CHARS: &str = r#"&|<>^%!"();,=`$'\*?"#;
+
+fn is_forbidden_model_char(ch: char) -> bool {
+    SESSION_MODEL_FORBIDDEN_CHARS.contains(ch)
+}
+
+fn normalize_model_override(
+    tool_id: &str,
+    model_override: Option<&str>,
+    resume: bool,
+) -> Result<Option<String>, String> {
+    let Some(raw) = model_override else {
+        return Ok(None);
+    };
+    if raw.is_empty() {
+        return Ok(None);
+    }
+    if !matches!(tool_id, "claude" | "codex") {
+        return Err("所选工具不支持指定本次会话模型，请使用 CLI 默认".to_string());
+    }
+    if resume {
+        return Err("接续历史会话不能指定模型覆盖，请使用原会话模型或新开终端".to_string());
+    }
+    if raw.starts_with('-') || raw.starts_with('/') {
+        return Err("模型 ID 不能以 - 或 / 开头，避免被解释为命令行开关".to_string());
+    }
+    if raw.chars().any(|ch| ch.is_control() || ch.is_whitespace()) {
+        return Err("模型 ID 不能包含空白或控制字符".to_string());
+    }
+    if raw.chars().any(is_forbidden_model_char) {
+        return Err("模型 ID 不能包含命令行特殊字符".to_string());
+    }
+    if raw.chars().count() > SESSION_MODEL_MAX_CHARS {
+        return Err(format!("模型 ID 最多 {SESSION_MODEL_MAX_CHARS} 个字符"));
+    }
+    Ok(Some(raw.to_string()))
+}
+
 fn build_tool_launch_args(
     tool_id: &str,
     bridge_args: Vec<String>,
     cli_session_id: Option<&str>,
     resume: bool,
+    model_override: Option<&str>,
 ) -> Result<(Option<String>, Vec<String>), String> {
     if let Some(id) = cli_session_id
         && !is_valid_cli_session_id(tool_id, id)
     {
         return Err("无效的 CLI 会话恢复标识".to_string());
     }
+    let model_override = normalize_model_override(tool_id, model_override, resume)?;
     // Do not inherit unattended permission modes from the user's CLI defaults.
     let mut options = match tool_id {
         "claude" => vec!["--permission-mode".to_string(), "manual".to_string()],
@@ -588,6 +629,9 @@ fn build_tool_launch_args(
         "agy" | "dsh" => Vec::new(),
         _ => return Err(format!("不支持的工具：{tool_id}")),
     };
+    if let Some(model) = model_override {
+        options.extend(["--model".to_string(), model]);
+    }
     options.extend(bridge_args);
     if resume {
         let id = cli_session_id.ok_or("接续对话需要明确的原会话标识")?;
@@ -1836,8 +1880,11 @@ pub fn start_session(
     cli_session_id: Option<String>,
     recovery_source_id: Option<String>,
     title: Option<String>,
+    model_override: Option<String>,
 ) -> Result<SessionInfo, String> {
     projects.with_registered_project(&project_path, |project_dir, project_path| {
+        let resume = resume.unwrap_or(false);
+        let model_override = normalize_model_override(&tool_id, model_override.as_deref(), resume)?;
         let launch_dir = worktree_id
             .as_deref()
             .map(|id| worktrees.launch_path(id, &project_path))
@@ -1845,7 +1892,6 @@ pub fn start_session(
             .unwrap_or(project_dir);
         // Reserve only after project authorization; unregistered paths must not
         // receive an MCP token or mutate the shared Agy configuration.
-        let resume = resume.unwrap_or(false);
         let resume_cli_session_id = resume.then_some(cli_session_id.as_deref()).flatten();
         let reservation = state.reserve_start(
             &session_id,
@@ -1859,7 +1905,13 @@ pub fn start_session(
         let bridge = schedule_mcp.issue_session(&session_id, &project_path, &tool_id, None)?;
         let tool_env = bridge.environment();
         let (resolved_cli_id, tool_args) = match bridge.command_args(&tool_id).and_then(|args| {
-            build_tool_launch_args(&tool_id, args, cli_session_id.as_deref(), resume)
+            build_tool_launch_args(
+                &tool_id,
+                args,
+                cli_session_id.as_deref(),
+                resume,
+                model_override.as_deref(),
+            )
         }) {
             Ok(result) => result,
             Err(error) => {
@@ -2603,7 +2655,7 @@ mod tests {
             let super::ResolveResult::Found(binary) = super::resolve_binary(&[tool], &dirs) else {
                 panic!("{tool}: missing CLI");
             };
-            let (_, args) = super::build_tool_launch_args(tool, vec![], None, false).unwrap();
+            let (_, args) = super::build_tool_launch_args(tool, vec![], None, false, None).unwrap();
             let mut pty = super::spawn_pty(&binary, &project, 30, 100, &args, &env).unwrap();
             let pgid = pty
                 .master
@@ -3805,6 +3857,7 @@ mod tests {
             vec!["--mcp-config".into(), "{}".into()],
             None,
             false,
+            None,
         )
         .unwrap();
         let uuid = fresh_id.expect("fresh claude session gets a UUID");
@@ -3826,6 +3879,7 @@ mod tests {
             vec!["--mcp-config".into(), "{}".into()],
             Some(&uuid),
             true,
+            None,
         )
         .unwrap();
         assert_eq!(resumed_id.as_deref(), Some(uuid.as_str()));
@@ -3842,11 +3896,12 @@ mod tests {
         );
 
         for tool in ["claude", "codex", "agy", "dsh"] {
-            assert!(super::build_tool_launch_args(tool, vec![], None, true).is_err());
+            assert!(super::build_tool_launch_args(tool, vec![], None, true, None).is_err());
         }
-        assert!(super::build_tool_launch_args("claude", vec![], Some(&uuid), false).is_err());
+        assert!(super::build_tool_launch_args("claude", vec![], Some(&uuid), false, None).is_err());
 
-        let (_, fresh_codex) = super::build_tool_launch_args("codex", vec![], None, false).unwrap();
+        let (_, fresh_codex) =
+            super::build_tool_launch_args("codex", vec![], None, false, None).unwrap();
         assert_eq!(
             fresh_codex,
             vec![
@@ -3861,6 +3916,7 @@ mod tests {
             vec!["-c".into(), "foo=bar".into()],
             Some("01a21ba5-7c2b-76c3-97c2-df4cdde2362f"),
             true,
+            None,
         )
         .unwrap();
         assert_eq!(
@@ -3886,6 +3942,7 @@ mod tests {
             vec![],
             Some("a83b21f1-fe05-4b49-a65a-db1e6d29da59"),
             true,
+            None,
         )
         .unwrap();
         assert_eq!(
@@ -3897,7 +3954,144 @@ mod tests {
             vec!["--resume", "a83b21f1-fe05-4b49-a65a-db1e6d29da59"]
         );
 
-        assert!(super::build_tool_launch_args("claude", vec![], Some("bad-id"), true).is_err());
+        assert!(
+            super::build_tool_launch_args("claude", vec![], Some("bad-id"), true, None).is_err()
+        );
+    }
+
+    #[test]
+    fn build_tool_launch_args_applies_validated_models_only_to_fresh_sessions() {
+        let model = "openrouter/anthropic/claude-sonnet-4";
+        let (claude_id, claude) = super::build_tool_launch_args(
+            "claude",
+            vec!["--mcp-config".into(), "{}".into()],
+            None,
+            false,
+            Some(model),
+        )
+        .unwrap();
+        let uuid = claude_id.expect("fresh claude session gets a UUID");
+        assert!(crate::session_history::is_valid_uuid(&uuid));
+        assert_eq!(
+            claude,
+            vec![
+                "--session-id",
+                &uuid,
+                "--permission-mode",
+                "manual",
+                "--model",
+                model,
+                "--mcp-config",
+                "{}"
+            ]
+        );
+
+        let (_, codex) = super::build_tool_launch_args(
+            "codex",
+            vec!["-c".into(), "mcp_servers.agentterm.url=x".into()],
+            None,
+            false,
+            Some("gpt-5-codex"),
+        )
+        .unwrap();
+        assert_eq!(
+            codex,
+            vec![
+                "--sandbox",
+                "workspace-write",
+                "--ask-for-approval",
+                "on-request",
+                "--model",
+                "gpt-5-codex",
+                "-c",
+                "mcp_servers.agentterm.url=x"
+            ]
+        );
+
+        let (_, default_codex) =
+            super::build_tool_launch_args("codex", vec![], None, false, Some("")).unwrap();
+        assert_eq!(
+            default_codex,
+            vec![
+                "--sandbox",
+                "workspace-write",
+                "--ask-for-approval",
+                "on-request"
+            ]
+        );
+
+        let claude_resume = super::build_tool_launch_args(
+            "claude",
+            vec![],
+            Some("01234567-89ab-4cde-8123-456789abcdef"),
+            true,
+            Some("sonnet"),
+        );
+        assert!(claude_resume.is_err());
+        let codex_resume = super::build_tool_launch_args(
+            "codex",
+            vec![],
+            Some("01a21ba5-7c2b-76c3-97c2-df4cdde2362f"),
+            true,
+            Some("gpt-5-codex"),
+        );
+        assert!(codex_resume.is_err());
+
+        for tool in ["agy", "dsh"] {
+            let fresh = super::build_tool_launch_args(tool, vec![], None, false, Some("sonnet"));
+            assert!(fresh.is_err());
+        }
+
+        for accepted in [
+            "sonnet",
+            "claude-sonnet-4-5-20250929",
+            "openrouter/anthropic/claude-sonnet-4",
+            "us.anthropic.claude-sonnet-4-20250514-v1:0",
+            "custom@proxy",
+            "claude-sonnet-4[1m]",
+        ] {
+            let validated = super::normalize_model_override("claude", Some(accepted), false);
+            assert_eq!(validated.unwrap().as_deref(), Some(accepted));
+        }
+
+        for rejected in [
+            "-model",
+            "/model",
+            "two words",
+            "tab\tmodel",
+            "line\nmodel",
+            "bad\u{7f}model",
+            "bad&whoami",
+            "bad|calc",
+            "bad<file",
+            "bad>file",
+            "bad^escape",
+            "bad%PATH%",
+            "bad!value",
+            "bad\"quote",
+            "bad(paren)",
+            "bad;semi",
+            "bad,comma",
+            "bad=equals",
+            "bad`tick",
+            "bad$env",
+            "bad'single",
+            "bad\\path",
+            "bad*glob",
+            "bad?glob",
+        ] {
+            let validated = super::normalize_model_override("claude", Some(rejected), false);
+            assert!(validated.is_err(), "expected rejection for {rejected}");
+        }
+
+        let max_model = "a".repeat(super::SESSION_MODEL_MAX_CHARS);
+        let max_ok = super::normalize_model_override("claude", Some(&max_model), false);
+        assert!(max_ok.is_ok());
+        let too_long = "a".repeat(super::SESSION_MODEL_MAX_CHARS + 1);
+        assert!(super::normalize_model_override("claude", Some(&too_long), false).is_err());
+        let empty = super::normalize_model_override("claude", Some(""), false);
+        assert_eq!(empty.unwrap(), None);
+        assert!(super::normalize_model_override("claude", Some(" "), false).is_err());
     }
 
     #[test]
