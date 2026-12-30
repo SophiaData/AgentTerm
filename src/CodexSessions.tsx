@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useRef, useState } from "react";
 import {
-  VERIFICATION_RECORDS_LIMIT,
+  acknowledgeRestoredVerification,
   cancelVerificationCandidate,
   getProjectVerificationState,
   markVerificationSubmitted,
@@ -46,6 +46,17 @@ type TurnVerification = {
   status: keyof typeof turnLabels;
 };
 
+function isVerifiableTurnStatus(
+  status: TurnVerification["status"],
+): status is Exclude<TurnVerification["status"], "unverified"> {
+  return (
+    status === "running" ||
+    status === "completed" ||
+    status === "failed" ||
+    status === "interrupted"
+  );
+}
+
 function withoutKey<T>(values: Record<string, T>, key: string) {
   if (!(key in values)) return values;
   const next: Record<string, T> = {};
@@ -74,6 +85,12 @@ export default function CodexSessions({
   const [verificationErrors, setVerificationErrors] = useState<
     Record<string, string>
   >({});
+  const [pendingVerificationKeys, setPendingVerificationKeys] = useState<
+    string[]
+  >([]);
+  const [persistedVerificationKeys, setPersistedVerificationKeys] = useState<
+    string[]
+  >([]);
   const [checkingKey, setCheckingKey] = useState<string | null>(null);
   const [storageWarning, setStorageWarning] = useState("");
   const requestRef = useRef(0);
@@ -83,6 +100,8 @@ export default function CodexSessions({
     const sync = () => {
       const state = getProjectVerificationState(projectPath);
       setVerificationRecords(state.records);
+      setPendingVerificationKeys(state.pending.map(verificationKey));
+      setPersistedVerificationKeys(state.persisted.map(verificationKey));
       setStorageWarning(state.warning);
     };
     sync();
@@ -137,6 +156,12 @@ export default function CodexSessions({
       setMessage("该目标正在提交，请稍候再试。");
       return;
     }
+    if (started.kind === "capacity") {
+      setMessage(
+        "发送结果待核实的在途目标已达 20 条，请先只读核对或移除记录后再试。",
+      );
+      return;
+    }
     const request = ++requestRef.current;
     setBusy(true);
     setMessage("");
@@ -189,6 +214,12 @@ export default function CodexSessions({
     }
     if (started.kind === "pending") {
       setMessage("该目标正在提交，请稍候再试。");
+      return;
+    }
+    if (started.kind === "capacity") {
+      setMessage(
+        "发送结果待核实的在途目标已达 20 条，请先只读核对或移除记录后再试。",
+      );
       return;
     }
     const request = ++requestRef.current;
@@ -270,7 +301,15 @@ export default function CodexSessions({
         }));
         return;
       }
-      setVerificationResults((current) => ({ ...current, [turnKey]: result }));
+      const verified = isVerifiableTurnStatus(result.status);
+      if (verified) acknowledgeRestoredVerification(projectPath, record);
+      setVerificationResults((current) => ({
+        ...current,
+        [turnKey]: {
+          ...result,
+          status: verified ? result.status : "unverified",
+        },
+      }));
     } catch (error) {
       if (requestRef.current !== request) return;
       if (
@@ -394,7 +433,7 @@ export default function CodexSessions({
             <span>恢复后仅显示待核实，需手动只读核对。</span>
           </div>
           <ul className="workspace-history-list">
-            {verificationRecords.map((record, index) => {
+            {verificationRecords.map((record) => {
               const recordKey = verificationKey(record);
               const turnKey = verificationTurnKey(
                 record.threadId,
@@ -403,6 +442,8 @@ export default function CodexSessions({
               const result = verificationResults[turnKey];
               const error = verificationErrors[recordKey];
               const isChecking = checkingKey === recordKey;
+              const pending = pendingVerificationKeys.includes(recordKey);
+              const persisted = persistedVerificationKeys.includes(recordKey);
               return (
                 <li className="workspace-history-item" key={recordKey}>
                   <div className="workspace-history-meta">
@@ -410,7 +451,8 @@ export default function CodexSessions({
                     <span>原项目：{projectPath}</span>
                     <span>会话：{record.threadId}</span>
                     <span>轮次：{record.turnId}</span>
-                    {index >= VERIFICATION_RECORDS_LIMIT ? (
+                    {pending ? <span>发送结果待核实</span> : null}
+                    {!persisted ? (
                       <span>仅当前窗口核对（未持久化）</span>
                     ) : null}
                     {result ? <span>原轮次状态</span> : null}
@@ -448,6 +490,9 @@ export default function CodexSessions({
           </ul>
           <p className="workspace-history-note">
             只读查询不会重发指令或启动新会话；原轮次完成不代表指令已执行或任务已交付。
+          </p>
+          <p className="workspace-history-note">
+            恢复后标记「发送结果待核实」的记录，需手动只读核对得到明确状态或移除后才能再次提交。
           </p>
           <p className="workspace-history-note">
             移除记录只更新本地核对列表，不会中断或改变 Codex 原轮次。

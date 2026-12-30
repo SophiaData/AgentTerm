@@ -1,5 +1,11 @@
 # Testing policy
 
+## 2026-12-30 · 外部 Codex 在途提交容量修复（待 GitHub Actions 验证）
+
+- `codexVerifications` 回归覆盖：记录与在途锁共享 20 条持久化预算；新在途锁优先进入持久化集合，正在提交的锁在重新恢复时显示「发送结果待核实」；人工只读核对只有在 ID 匹配且后端明确返回 `running`、`completed`、`failed` 或 `interrupted` 时才解除锁，`unverified`、未知或缺失状态显示待核实并保留持久化锁，明确移除不会调用 CLI。
+- 容量与恢复回归覆盖：已有 20 条在途锁时，第 21 条在调用 CLI 前返回容量状态；模拟恢复后仍保持容量阻断且不产生 CLI 调用；旧格式 `records` 与 `pending` 合计超过 20 条时只把 20 条视为逻辑持久化项，并优先保留全部在途锁，其余当前窗口项明确标为未持久化；非法在途元数据不会回显或覆盖原存储，存储损坏或不可用仍降级为内存模式并保留原值。
+- 本机未运行测试、构建、lint、格式、检查、安装或打包，完整验证交由本 PR 的 GitHub Actions；macOS 保持暂停。
+
 ## 2026-12-30 · Hologres 只读查询硬门（阻塞，未启用）
 
 - 只读核对本地 `data-mcp` `master`（`d4ce98f3c01f20fd194f3bf9365cfbdae260599b`）：`HoloQueryService._execute_sync` 使用 `psycopg.connect(..., autocommit=True)` 并直接 `cursor.stream(sql)`；连接参数没有数据库级只读事务设置，也没有可验证的只读账号边界。共享 SQL 策略注明它是保守词法检查，不能替代数据库授权，引擎仍需严格只读凭据。
