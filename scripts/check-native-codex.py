@@ -1681,16 +1681,25 @@ def check_task_documents(root, project):
             current = record["document"]
         if current is not None:
             documents.append((path, current))
+    if len(documents) != 2:
+        raise RuntimeError(f"Expected one manual and one source task document, found {len(documents)}")
     manual_documents = [
-        document for _, document in documents
+        (path, document) for path, document in documents
         if document.get("source") is None
         and document["plan"]["goal"] == MANUAL_PLAN_GOAL
         and document["plan"]["scope"] == MANUAL_PLAN_SCOPE
     ]
-    if len(manual_documents) != 1 or manual_documents[0]["artifacts"]:
+    if len(manual_documents) != 1 or manual_documents[0][1]["artifacts"]:
         raise RuntimeError("Manual plan entry document was not retained without data artifacts")
-    if manual_documents[0]["plan"]["taskId"] != ledger_tasks[0]:
+    manual_path, manual_document = manual_documents[0]
+    if manual_document["plan"]["taskId"] != ledger_tasks[0]:
         raise RuntimeError("Manual plan entry document did not match the ordinary task ledger identity")
+    expected_manual_name = (
+        f"agentterm-task-{sha256(ledger_tasks[0].encode('utf-8')).hexdigest()}-"
+        f"{manual_document['plan']['generation']}.log"
+    )
+    if manual_path.name != expected_manual_name:
+        raise RuntimeError("Manual plan document filename did not bind its task and generation")
     source_documents = [(path, document) for path, document in documents if document.get("source")]
     if len(source_documents) != 1:
         raise RuntimeError(f"Expected one source-bound task document, found {len(source_documents)}")
@@ -1719,8 +1728,13 @@ def check_task_documents(root, project):
         raise RuntimeError("Source plan did not use the registered local project and explicit defaults")
     if plan["goal"] != SOURCE_PLAN_GOAL or plan["scope"] != SOURCE_PLAN_SCOPE:
         raise RuntimeError("Source plan did not preserve the manually confirmed local goal and scope")
-    if TEAMBITION_FIXTURE_NOTE in plan["goal"] or TEAMBITION_FIXTURE_NOTE in plan["scope"]:
-        raise RuntimeError("Source task note leaked into the local plan goal or scope")
+    local_plan_text = f"{plan['goal']}\n{plan['scope']}"
+    source_identity = f"{TEAMBITION_FIXTURE_ORG}/{TEAMBITION_FIXTURE_PROJECT}/{TEAMBITION_FIXTURE_TASK}"
+    if any(
+        value in local_plan_text
+        for value in (TEAMBITION_FIXTURE_TITLE, TEAMBITION_FIXTURE_NOTE, source_identity)
+    ):
+        raise RuntimeError("Source identity or note leaked into the local plan goal or scope")
     if not source["boardTaskId"]:
         raise RuntimeError("Source plan did not retain the board task identity")
     expected_task_id = "teambition-plan:" + sha256(
@@ -1728,10 +1742,16 @@ def check_task_documents(root, project):
     ).hexdigest()
     if ledger_tasks[2] != expected_task_id or plan["taskId"] != expected_task_id:
         raise RuntimeError("Source reservation task identity did not bind the imported board task")
-    if not document_path.name.startswith("agentterm-task-") or not document_path.name.endswith(".log"):
-        raise RuntimeError("Source plan document name was invalid")
+    expected_source_name = (
+        f"agentterm-task-{sha256(expected_task_id.encode('utf-8')).hexdigest()}-"
+        f"{plan['generation']}.log"
+    )
+    if document_path.name != expected_source_name:
+        raise RuntimeError("Source plan document filename did not bind its task and generation")
 
     artifacts = document["artifacts"]
+    if len(artifacts) != 10:
+        raise RuntimeError(f"Source task document did not retain exactly ten expected artifacts: {len(artifacts)}")
     query_json = [artifact for artifact in artifacts if artifact["label"] == "只读数据查询证据 JSON"]
     query_markdown = [artifact for artifact in artifacts if artifact["label"] == "只读数据查询证据"]
     if len(query_json) != 2 or len(query_markdown) != 2:

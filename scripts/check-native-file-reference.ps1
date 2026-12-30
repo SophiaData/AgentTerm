@@ -256,17 +256,17 @@ function Find-ComboBox($window, [string] $nameContains, [int] $seconds = 20) {
 }
 
 function Get-ComboBoxSelection($combo) {
-  $value = $null
+  $values = @()
   $valuePattern = $null
   if ($combo.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$valuePattern)) {
     $value = $valuePattern.Current.Value
-    if ($value -and $value.Trim()) { return $value }
+    if ($value -and $value.Trim()) { $values += $value }
   }
   $selection = $null
   if ($combo.TryGetCurrentPattern([System.Windows.Automation.SelectionPattern]::Pattern, [ref]$selection)) {
     $selected = @($selection.Current.GetSelection())
     if ($selected.Count -gt 0) {
-      return (($selected | ForEach-Object { $_.Current.Name }) -join ',')
+      $values += ($selected | ForEach-Object { $_.Current.Name })
     }
   }
   $itemType = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::ListItem)
@@ -274,9 +274,9 @@ function Get-ComboBoxSelection($combo) {
   foreach ($item in $items) {
     $itemSelection = $null
     if ($item.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$itemSelection) -and
-        $itemSelection.Current.IsSelected) { return $item.Current.Name }
+        $itemSelection.Current.IsSelected) { $values += $item.Current.Name }
   }
-  return ''
+  return (($values | Where-Object { $_ }) -join ',')
 }
 
 function Select-ComboBoxOption($window, [string] $nameContains, [string] $expectedContains, [int] $optionIndex = 1) {
@@ -309,6 +309,7 @@ function Select-ComboBoxOption($window, [string] $nameContains, [string] $expect
     }
   }
   Start-Sleep -Milliseconds 300
+  $combo = Find-ComboBox $window $nameContains
   if (-not (Get-ComboBoxSelection $combo).Contains($expectedContains)) {
     [void] [ProbeWindow]::SetForegroundWindow($desktop.MainWindowHandle)
     [System.Windows.Forms.SendKeys]::SendWait('{HOME}')
@@ -319,6 +320,7 @@ function Select-ComboBoxOption($window, [string] $nameContains, [string] $expect
   }
   $deadline = (Get-Date).AddSeconds(10)
   do {
+    $combo = Find-ComboBox $window $nameContains
     if ((Get-ComboBoxSelection $combo).Contains($expectedContains)) { return }
     Start-Sleep -Milliseconds 200
   } while ((Get-Date) -lt $deadline)
@@ -427,14 +429,14 @@ function Test-DataWorkbench($window) {
   Invoke-DataButton $window '查询未完成任务'
   Wait-TextContaining $window 'AgentTerm Teambition Fixture' 30
   Select-ComboBoxOption $window '来源任务' 'AT-TEAMBITION-SOURCE-TITLE' 1
-  Wait-Text $window 'AT-TEAMBITION-SOURCE-NOTE' 20
+  Wait-TextContaining $window 'AT-TEAMBITION-SOURCE-NOTE' 20
   Invoke-DataButton $window '导入所选任务'
   Wait-Text $window '外部任务已导入，可在工作流中确认派发。' 30
   Invoke-DataButton $window '进入工作台排障计划'
   Wait-Text $window '确认本地排障计划' 30
-  Wait-Text $window 'tbOrg01/tbProject01/tbTask01' 20
-  Wait-Text $window 'AT-TEAMBITION-SOURCE-TITLE' 20
-  Wait-Text $window 'AT-TEAMBITION-SOURCE-NOTE' 20
+  Wait-TextContaining $window 'tbOrg01/tbProject01/tbTask01' 20
+  Wait-TextContaining $window 'AT-TEAMBITION-SOURCE-TITLE' 20
+  Wait-TextContaining $window 'AT-TEAMBITION-SOURCE-NOTE' 20
   Assert-ComboBoxSelection $window '所属项目' 'project' $false
   if ((Get-FormText $window '本地任务目标（可修改）') -ne 'AT-TEAMBITION-SOURCE-TITLE') {
     throw 'Source plan did not prefill the local goal from the source title'
