@@ -336,10 +336,7 @@ fn quote_block(value: &str) -> String {
 }
 
 fn inline_text(value: &str) -> String {
-    value
-        .replace(['\r', '\n', '\t'], " ")
-        .trim()
-        .to_string()
+    value.replace(['\r', '\n', '\t'], " ").trim().to_string()
 }
 
 fn push_quoted_list(output: &mut String, items: &[String], empty_text: &str) {

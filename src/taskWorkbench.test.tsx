@@ -290,7 +290,7 @@ describe("task workbench", () => {
     );
     fireEvent.click(screen.getByText("生成排障报告"));
     expect(screen.getByText(/原生查询来源/)).toBeTruthy();
-    fireEvent.click(screen.getByRole("checkbox"));
+    fireEvent.click(screen.getByLabelText(/只读数据查询证据 JSON/));
     fireEvent.change(screen.getByLabelText("人工排查结论"), {
       target: { value: "仅依据当前查询事实判断" },
     });
@@ -308,8 +308,7 @@ describe("task workbench", () => {
       pendingItems: ["补查结算口径"],
     });
 
-    const busyView = view();
-    busyView.dispatchActive = true;
+    const busyView = { ...current, dispatchActive: true };
     rerender(
       <TaskCard
         {...callbacks}
@@ -349,12 +348,14 @@ describe("task workbench", () => {
     );
     fireEvent.click(screen.getByText("生成排障报告"));
     expect(screen.getByText(/来源未核实/)).toBeTruthy();
-    fireEvent.click(screen.getByRole("checkbox"));
+    fireEvent.click(screen.getByLabelText(/旧证据 JSON/));
     fireEvent.change(screen.getByLabelText("人工排查结论"), {
       target: { value: "旧结论" },
     });
-    const changed = view();
-    changed.document!.revision = 5;
+    const changed = {
+      ...current,
+      document: { ...current.document!, revision: 5 },
+    };
     rerender(
       <TaskCard
         {...callbacks}
@@ -367,9 +368,9 @@ describe("task workbench", () => {
     expect(
       (screen.getByLabelText("人工排查结论") as HTMLTextAreaElement).value,
     ).toBe("");
-    expect((screen.getByRole("checkbox") as HTMLInputElement).checked).toBe(
-      false,
-    );
+    expect(
+      (screen.getByLabelText(/旧证据 JSON/) as HTMLInputElement).checked,
+    ).toBe(false);
   });
 
   it("renders a separate FIFO queue slice without bypass actions", () => {
@@ -2867,7 +2868,7 @@ describe("task workbench", () => {
         expect(screen.getByText("生成排障报告")).toBeTruthy(),
       );
       fireEvent.click(screen.getByText("生成排障报告"));
-      fireEvent.click(screen.getByRole("checkbox"));
+      fireEvent.click(screen.getByLabelText(/只读数据查询证据 JSON/));
       fireEvent.change(screen.getByLabelText("人工排查结论"), {
         target: { value: "基于查询事实的人工判断" },
       });
