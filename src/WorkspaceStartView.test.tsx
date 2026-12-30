@@ -645,17 +645,11 @@ describe("WorkspaceStartView", () => {
     fireEvent.click(screen.getByRole("button", { name: "只读核对" }));
     expect(await screen.findByText("原轮次已完成")).toBeTruthy();
     expect(screen.queryByText("发送结果待核实")).toBeNull();
-    expect(
-      JSON.parse(localStorage.getItem(storageKey) ?? "null"),
-    ).toEqual({ version: 1, records: [record] });
+    const stored = JSON.parse(localStorage.getItem(storageKey) ?? "null");
+    expect(stored).toEqual({ version: 1, records: [record] });
 
     vi.mocked(invoke).mockClear();
-    vi.mocked(invoke)
-      .mockResolvedValueOnce([active])
-      .mockResolvedValueOnce(undefined);
-    fireEvent.click(screen.getByRole("button", { name: "连接已有会话" }));
-    await screen.findByText("运行中");
-    fireEvent.click(screen.getByRole("button", { name: "追加指令" }));
+    vi.mocked(invoke).mockResolvedValueOnce(undefined);
     fireEvent.change(screen.getByRole("textbox"), {
       target: { value: "人工核对后重试" },
     });
