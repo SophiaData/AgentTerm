@@ -1,0 +1,40 @@
+name: Task 64 prettier diff
+
+on: push
+
+permissions:
+  contents: read
+
+jobs:
+  diff:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1
+        with:
+          version: 11.24.0
+          run_install: false
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22.22.2
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: Print focused Prettier diff
+        shell: bash
+        run: |
+          for file in \
+            README.md \
+            CHANGELOG.md \
+            docs/testing.md \
+            docs/tasks.md \
+            docs/task-log/2026-12.md \
+            docs/handoffs/task-64.md \
+            scripts/check-mobile-browser.mjs; do
+            echo "### $file"
+            pnpm exec prettier "$file" > "/tmp/prettier-output"
+            diff -u "$file" "/tmp/prettier-output" || true
+          done
