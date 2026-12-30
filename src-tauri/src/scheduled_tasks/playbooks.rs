@@ -144,11 +144,13 @@ pub(crate) fn normalize_playbook_draft(
     draft: &PlaybookDraft,
 ) -> Result<NormalizedPlaybookDraft, String> {
     let name = clean_visible_text(&draft.name, "Playbook 名称", PLAYBOOK_NAME_LIMIT)?;
+    ensure_no_embedded_credentials(&name, "Playbook 名称")?;
     let description = clean_optional_text(
         &draft.description,
         "Playbook 说明",
         PLAYBOOK_DESCRIPTION_LIMIT,
     )?;
+    ensure_no_embedded_credentials(&description, "Playbook 说明")?;
     let template = clean_visible_text(&draft.template, "Playbook 模板", PLAYBOOK_TEMPLATE_LIMIT)?;
     ensure_no_embedded_credentials(&template, "Playbook 模板")?;
     if draft.parameters.len() > PLAYBOOK_PARAMETER_LIMIT {
@@ -508,11 +510,13 @@ fn normalize_parameter(parameter: &PlaybookParameter) -> Result<PlaybookParamete
         &format!("参数 {name} 的显示名"),
         PLAYBOOK_PARAMETER_LABEL_LIMIT,
     )?;
+    ensure_no_embedded_credentials(&label, &format!("参数 {name} 的显示名"))?;
     let description = clean_optional_text(
         &parameter.description,
         &format!("参数 {name} 的说明"),
         PLAYBOOK_PARAMETER_DESCRIPTION_LIMIT,
     )?;
+    ensure_no_embedded_credentials(&description, &format!("参数 {name} 的说明"))?;
     if parameter.kind != PlaybookParameterKind::Text
         || !(1..=PLAYBOOK_PARAMETER_VALUE_LIMIT as u32).contains(&parameter.max_length)
     {
@@ -691,7 +695,7 @@ fn is_hidden_char(ch: char) -> bool {
 fn ensure_no_embedded_credentials(value: &str, label: &str) -> Result<(), String> {
     if contains_embedded_credentials(value) {
         return Err(format!(
-            "{label}疑似包含凭据；Playbook 不存储口令、令牌或 Cookie"
+            "{label}包含明显凭据样式；Playbook 不提供凭据字段，并拒绝 Bearer、password=、常见令牌前缀、Cookie 或私钥头等样式"
         ));
     }
     Ok(())

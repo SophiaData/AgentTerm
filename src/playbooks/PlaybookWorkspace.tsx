@@ -25,6 +25,7 @@ type Props = {
 type ParameterEditor = {
   name: string;
   label: string;
+  description: string;
   maxLength: string;
 };
 
@@ -290,6 +291,7 @@ export default function PlaybookWorkspace({
       parameters: selectedStoredVersion.parameters.map((parameter) => ({
         name: parameter.name,
         label: parameter.label,
+        description: parameter.description,
         maxLength: String(parameter.maxLength),
       })),
     });
@@ -315,7 +317,7 @@ export default function PlaybookWorkspace({
             ...current,
             parameters: [
               ...current.parameters,
-              { name: "", label: "", maxLength: "80" },
+              { name: "", label: "", description: "", maxLength: "80" },
             ],
           },
     );
@@ -351,7 +353,7 @@ export default function PlaybookWorkspace({
       parameterDefinitions.push({
         name: parameter.name.trim(),
         label: parameter.label.trim() || parameter.name.trim(),
-        description: "",
+        description: parameter.description.trim(),
         kind: "text",
         maxLength,
       });
@@ -675,6 +677,18 @@ export default function PlaybookWorkspace({
                   />
                 </label>
                 <label className="autopilot-field">
+                  <span>参数说明（可选）</span>
+                  <input
+                    value={parameter.description}
+                    placeholder="填写该参数的用途或示例"
+                    onChange={(event) =>
+                      updateParameter(index, {
+                        description: event.target.value,
+                      })
+                    }
+                  />
+                </label>
+                <label className="autopilot-field">
                   <span>最大长度（1–200）</span>
                   <input
                     type="number"
@@ -701,8 +715,7 @@ export default function PlaybookWorkspace({
             ))}
           </div>
           <p className="autopilot-safety-note">
-            Playbook 只保存本地模板与文本参数定义，不保存口令、令牌或
-            Cookie，也不会执行脚本或自动授予工具、数据、网络和审批权限。
+            {"Playbook 不提供凭据字段，并拒绝文本中的明显凭据样式（如 Bearer、password= 和常见令牌前缀），这不等于能识别所有凭据。它只保存本地模板与文本参数定义，不会执行脚本或自动授予工具、数据、网络和审批权限。"}
           </p>
           <button
             type="button"

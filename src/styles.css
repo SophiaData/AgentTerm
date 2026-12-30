@@ -8451,7 +8451,7 @@ kbd {
 }
 .playbook-parameter-row {
   display: grid;
-  grid-template-columns: 1fr 1fr 150px auto auto;
+  grid-template-columns: 1fr 1fr 1fr 130px auto auto;
   gap: 8px;
   align-items: end;
   padding: 10px;

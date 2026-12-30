@@ -335,6 +335,24 @@ impl Scheduler {
         Ok((tasks, running))
     }
 
+    /// Playbook UI direct creation. Free-text tasks still come only from the
+    /// Agent MCP path, which keeps its pending-confirmation semantics.
+    pub fn create_scheduled_task_ui(
+        &self,
+        mut draft: ScheduledTaskDraft,
+    ) -> Result<ScheduledTask, String> {
+        if draft.tool_id == AUTOPILOT_TOOL_ID {
+            return Err(AUTOPILOT_GENERIC_REJECTION.into());
+        }
+        if draft.playbook.is_none() {
+            return Err("Playbook 工作台只能创建绑定精确 Playbook 版本的定时任务".into());
+        }
+        draft.enabled = false;
+        draft.approval_pending = false;
+        draft.source_session_id = None;
+        self.save(draft)
+    }
+
     pub fn save(&self, draft: ScheduledTaskDraft) -> Result<ScheduledTask, String> {
         let mut inner = self.lock()?;
         load_if_configured(&mut inner)?;
@@ -996,10 +1014,7 @@ pub fn create_scheduled_task(
     state: tauri::State<'_, Scheduler>,
     draft: ScheduledTaskDraft,
 ) -> Result<ScheduledTask, String> {
-    if draft.tool_id == AUTOPILOT_TOOL_ID {
-        return Err(AUTOPILOT_GENERIC_REJECTION.into());
-    }
-    state.save(draft)
+    state.create_scheduled_task_ui(draft)
 }
 
 #[tauri::command(async)]

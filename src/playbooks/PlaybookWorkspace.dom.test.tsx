@@ -48,7 +48,7 @@ function version(
       {
         name: "project",
         label: "项目",
-        description: "",
+        description: "旧参数说明",
         kind: "text",
         maxLength: 64,
       },
@@ -199,6 +199,9 @@ describe("PlaybookWorkspace", () => {
             name: "每日汇总 定时任务",
             projectPath: project.path,
             prompt: "汇总 数据仓库 的发布状态",
+            enabled: false,
+            approvalPending: false,
+            sourceSessionId: null,
             playbook: {
               playbookId: "pb-test-1",
               version: 1,
@@ -256,6 +259,9 @@ describe("PlaybookWorkspace", () => {
     await user.click(
       screen.getByRole("button", { name: "编辑并保存为新版本" }),
     );
+    expect(
+      (screen.getByLabelText("参数说明（可选）") as HTMLInputElement).value,
+    ).toBe("旧参数说明");
     fireEvent.change(screen.getByLabelText(/模板文本/), {
       target: { value: "第三版模板 {{project}}" },
     });
@@ -273,7 +279,7 @@ describe("PlaybookWorkspace", () => {
             {
               name: "project",
               label: "项目",
-              description: "",
+              description: "旧参数说明",
               kind: "text",
               maxLength: 64,
             },

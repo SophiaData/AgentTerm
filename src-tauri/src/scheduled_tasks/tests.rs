@@ -208,6 +208,40 @@ fn binding_for(expansion: &super::PlaybookExpansion) -> PlaybookTaskBindingDraft
 }
 
 #[test]
+fn playbook_ui_creation_requires_a_binding_and_forces_safe_defaults() {
+    let (scheduler, task_path, playbook_path) = playbook_scheduler("ui-create");
+    let free_text = scheduler
+        .create_scheduled_task_ui(draft("自由文本任务"))
+        .unwrap_err();
+    assert!(free_text.contains("绑定精确 Playbook 版本"));
+    assert!(scheduler.list().unwrap().is_empty());
+
+    let playbook = scheduler
+        .create_playbook(playbook_draft("界面直建", "汇总 {{project}}"))
+        .unwrap();
+    let parameters = BTreeMap::from([("project".to_string(), "AgentTerm".to_string())]);
+    let expansion = scheduler
+        .preview_playbook(&playbook.id, 1, 1, &parameters)
+        .unwrap();
+    let mut request = draft(&expansion.prompt);
+    request.playbook = Some(binding_for(&expansion));
+    request.enabled = true;
+    request.approval_pending = true;
+    request.source_session_id = Some("renderer-supplied-session".into());
+
+    let saved = scheduler.create_scheduled_task_ui(request).unwrap();
+    assert!(!saved.enabled);
+    assert!(!saved.approval_pending);
+    assert_eq!(saved.source_session_id, None);
+    assert_eq!(
+        saved.playbook.as_ref().map(|binding| binding.playbook_id.as_str()),
+        Some(playbook.id.as_str())
+    );
+    let _ = fs::remove_file(task_path);
+    let _ = fs::remove_file(playbook_path);
+}
+
+#[test]
 fn saves_updates_and_reloads_without_losing_runs() {
     let path = std::env::temp_dir().join(format!(
         "agentterm-schedule-{}-{}.json",
@@ -437,6 +471,38 @@ fn playbook_template_validation_rejects_invalid_references_and_definitions() {
     credential.template = "执行 {{apiKey}}".into();
     assert!(
         super::normalize_playbook_draft(&credential)
+            .unwrap_err()
+            .contains("凭据")
+    );
+
+    let mut credential_name = base();
+    credential_name.name = "Bearer test-value".into();
+    assert!(
+        super::normalize_playbook_draft(&credential_name)
+            .unwrap_err()
+            .contains("凭据")
+    );
+
+    let mut credential_description = base();
+    credential_description.description = "password=test-value".into();
+    assert!(
+        super::normalize_playbook_draft(&credential_description)
+            .unwrap_err()
+            .contains("凭据")
+    );
+
+    let mut credential_label = base();
+    credential_label.parameters[0].label = "apikey=test-value".into();
+    assert!(
+        super::normalize_playbook_draft(&credential_label)
+            .unwrap_err()
+            .contains("凭据")
+    );
+
+    let mut credential_parameter_description = base();
+    credential_parameter_description.parameters[0].description = "github_pat_test-value".into();
+    assert!(
+        super::normalize_playbook_draft(&credential_parameter_description)
             .unwrap_err()
             .contains("凭据")
     );
