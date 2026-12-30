@@ -21,7 +21,7 @@ fn verify_claude_resume(interactive: bool) {
     let binary = PathBuf::from(std::env::var_os("AGENTTERM_CLAUDE_PROBE_BINARY").unwrap());
     let history_path = project.parent().unwrap().join("session-history.jsonl");
     let history = SessionHistory::configure(history_path.clone()).unwrap();
-    let (session, args) = build_tool_launch_args("claude", vec![], None, false).unwrap();
+    let (session, args) = build_tool_launch_args("claude", vec![], None, false, None).unwrap();
     let session = session.unwrap();
     let project_path = project.to_string_lossy().into_owned();
     let start = now_ms();
@@ -78,7 +78,8 @@ fn verify_claude_resume(interactive: bool) {
             None,
         )
         .unwrap();
-    let (resumed, args) = build_tool_launch_args("claude", vec![], Some(&session), true).unwrap();
+    let (resumed, args) =
+        build_tool_launch_args("claude", vec![], Some(&session), true, None).unwrap();
     assert_eq!(resumed.as_deref(), Some(session.as_str()));
     let output = if interactive {
         run_interactive_claude(
