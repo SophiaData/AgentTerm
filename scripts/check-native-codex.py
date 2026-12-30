@@ -1494,6 +1494,78 @@ class DesktopDataGatewayFixture(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
 
+class WindowsTeamClaudeFixture(ClaudeMessagesFixture):
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length", "0"))
+        if self.path.split("?", 1)[0] != "/v1/messages" or not 0 < length <= 2_000_000:
+            self.send_error(400)
+            return
+        try:
+            request = json.loads(self.rfile.read(length))
+            prompt = "\n".join(sorted(self.user_prompts(request)))
+            reply = build_team_fixture_report(prompt, self.server)
+        except (KeyError, TypeError, ValueError, RuntimeError) as error:
+            self.server.team_errors.append(str(error))
+            print(f"Windows team Claude fixture rejected a request: {error}", flush=True)
+            self.send_error(400)
+            return
+        self.write_text_response(request, reply if reply is not None else "AT-TEAM-CLAUDE-IDLE")
+
+
+class WindowsTeamCodexFixture(ResponsesFixture):
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length", "0"))
+        if self.path.split("?", 1)[0] != "/v1/responses" or not 0 < length <= 2_000_000:
+            self.send_error(400)
+            return
+        try:
+            request = json.loads(self.rfile.read(length))
+            prompt = "\n".join(sorted(input_text(request)))
+            reply = build_team_fixture_report(prompt, self.server)
+        except (KeyError, TypeError, ValueError, RuntimeError) as error:
+            self.server.team_errors.append(str(error))
+            print(f"Windows team Codex fixture rejected a request: {error}", flush=True)
+            self.send_error(400)
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        self.write_response(reply if reply is not None else "AT-TEAM-CODEX-IDLE")
+
+
+def check_team_fixture_calls(calls):
+    expected_steps = ["planner", "agent-1", "team-reviewer", "team-reviewer"]
+    actual_steps = [call["stepId"] for call in calls]
+    if actual_steps != expected_steps:
+        raise RuntimeError(f"Automatic team CLI calls differed from the expected retry-only review: {actual_steps!r}")
+    planner, agent, first_review, retry_review = calls
+    if (
+        planner["returnedStatus"] != "ready"
+        or agent["returnedStatus"] != "ready"
+    ):
+        raise RuntimeError("Planner or ordered worker did not receive the expected status")
+    if (
+        first_review["returnedStatus"] != "pass"
+        or first_review["canPass"] is not False
+        or first_review["pendingCount"] != 2
+        or first_review["blockerCount"] < 1
+        or first_review["latestReportIndex"] != 0
+        or first_review["qaCount"] != 0
+    ):
+        raise RuntimeError(f"Initial reviewer fixture did not receive the pending report and deliberately return pass: {first_review!r}")
+    if (
+        retry_review["returnedStatus"] != "pass"
+        or retry_review["canPass"] is not True
+        or retry_review["pendingCount"] != 0
+        or retry_review["blockerCount"] != 0
+        or retry_review["latestReportIndex"] != 1
+        or retry_review["qaCount"] != 1
+        or retry_review["replyCount"] != 1
+        or retry_review["dispatchId"] == first_review["dispatchId"]
+    ):
+        raise RuntimeError(f"Retried reviewer fixture did not receive only the new complete report and reply: {retry_review!r}")
+
+
 def register_desktop_fixture_project(root, project):
     canonical = str(project)
     prefix = "\\\\?\\"
@@ -1561,6 +1633,95 @@ REPORT_LIMIT_ONE = "Synthetic limit one"
 REPORT_LIMIT_TWO = "Synthetic limit two"
 REPORT_PENDING_ONE = "Synthetic pending item one"
 REPORT_PENDING_TWO = "Synthetic pending item two"
+SECOND_REPORT_CONCLUSION = "Synthetic completed conclusion after closing pending items"
+SECOND_REPORT_LIMIT_ONE = "Synthetic completed limit one"
+SECOND_REPORT_LIMIT_TWO = "Synthetic completed limit two"
+TEAM_REVIEW_REPLY = "已生成待核实为空的最新排障报告，请仅重试最终审查。"
+TEAM_REVIEW_PASS_SUMMARY = "独立最终审查通过：最新排障报告待核实为空，原生查询与报告证据已核对。"
+TEAM_PROMPT_MARKER = "AgentTerm 受限团队接力"
+
+
+def extract_team_prompt(text):
+    if TEAM_PROMPT_MARKER not in text:
+        return None
+    contract_marker = "response_contract="
+    materials_marker = "materials="
+    contract_start = text.rfind(contract_marker)
+    if contract_start < 0:
+        raise RuntimeError("Team prompt was missing response_contract")
+    materials_start = text.rfind(materials_marker, 0, contract_start)
+    if materials_start < 0:
+        raise RuntimeError("Team prompt was missing materials")
+    contract_text = text[contract_start + len(contract_marker):].splitlines()[0].strip()
+    materials_text = text[materials_start + len(materials_marker):contract_start].strip()
+    return json.loads(contract_text), json.loads(materials_text)
+
+
+def build_team_fixture_report(prompt, server):
+    parsed = extract_team_prompt(prompt)
+    if parsed is None:
+        return None
+    contract, materials = parsed
+    step = contract["step_id"]
+    if contract.get("version") != 2 or step not in (
+        "planner",
+        "agent-1",
+        "team-reviewer",
+    ):
+        raise RuntimeError(f"Unexpected team contract: {contract!r}")
+    report = dict(contract)
+    report.pop("assignments", None)
+    diagnostics = materials.get("diagnosticReview")
+    latest_report = diagnostics.get("latestReport") if diagnostics else None
+    pending_items = latest_report.get("pendingItems", []) if latest_report else []
+    backend_gate = diagnostics.get("backendGate") if diagnostics else None
+    can_pass = backend_gate.get("canPass") if backend_gate else None
+    blockers = backend_gate.get("blockers", []) if backend_gate else []
+    qa_history = materials.get("qaHistory", [])
+    if step == "planner":
+        report["status"] = "ready"
+        report["assignments"] = [{
+            "title": "核对最新排障报告与原生查询证据",
+            "assignee": "报告核对员",
+            "acceptance": "确认最新排障报告、原生查询证据与后端补证门禁一致。",
+        }]
+        report["summary"] = "规划完成：安排一名报告核对员核对排障报告与原生查询证据。"
+    elif step == "agent-1":
+        report["status"] = "ready"
+        report["summary"] = "已完成排障报告与原生查询证据核对，等待独立最终审查。"
+    else:
+        if not diagnostics or not isinstance(can_pass, bool):
+            raise RuntimeError("Final reviewer prompt lacked diagnosticReview backendGate")
+        reply_answers = [
+            item for item in qa_history
+            if item.get("stepId") == "team-reviewer" and item.get("answer") == TEAM_REVIEW_REPLY
+        ]
+        if can_pass is False:
+            if not pending_items or not blockers or reply_answers:
+                raise RuntimeError("Initial reviewer fixture did not receive the pending report gate")
+            # Deliberately misreport pass; the backend must force this to blocked.
+            report["status"] = "pass"
+            report["summary"] = "CLI 误报通过：忽略尚未清理的待核实事项与后端门禁。"
+        else:
+            if pending_items or blockers or len(reply_answers) != 1:
+                raise RuntimeError("Retried reviewer fixture did not receive the complete report and reply")
+            report["status"] = "pass"
+            report["summary"] = TEAM_REVIEW_PASS_SUMMARY
+    server.team_calls.append({
+        "stepId": step,
+        "dispatchId": contract["dispatch_id"],
+        "returnedStatus": report["status"],
+        "canPass": can_pass,
+        "pendingCount": len(pending_items),
+        "blockerCount": len(blockers),
+        "latestReportIndex": latest_report.get("reportIndex") if latest_report else None,
+        "qaCount": len(qa_history),
+        "replyCount": len([
+            item for item in qa_history
+            if item.get("stepId") == "team-reviewer" and item.get("answer") == TEAM_REVIEW_REPLY
+        ]),
+    })
+    return json.dumps(report, ensure_ascii=False, separators=(",", ":"))
 
 
 def build_teambition_fixture(root):
@@ -1651,27 +1812,45 @@ def decode_ledger_field(value):
     return raw.decode("utf-8")
 
 
-def check_task_documents(root, project):
+def check_task_documents(root, project, cli_name):
     ledger_path = root / "agentterm-main-task-ledger.log"
     ledger_lines = [
         line
         for line in ledger_path.read_text(encoding="utf-8").splitlines()
         if line and not line.startswith("AGENTTERM_TASK_LEDGER\t")
     ]
-    ledger_phases = []
-    ledger_tasks = []
+    ledger_records = []
     for line in ledger_lines:
         fields = line.split("\t")
         if len(fields) != 8:
             raise RuntimeError("Task ledger record shape was unexpected")
-        ledger_phases.append(fields[2])
-        ledger_tasks.append(decode_ledger_field(fields[3]) if fields[2] != "idle" else None)
-    if ledger_phases != ["reserved", "idle", "reserved"]:
-        raise RuntimeError(f"Task ledger did not record manual, cancelled, and source reservations: {ledger_phases!r}")
-    if not ledger_tasks[0] or ledger_tasks[0].startswith("teambition-plan:"):
+        ledger_records.append({
+            "revision": int(fields[0]),
+            "phase": fields[2],
+            "task": decode_ledger_field(fields[3]) if fields[2] != "idle" else None,
+        })
+    if [record["phase"] for record in ledger_records[:3]] != ["reserved", "idle", "reserved"]:
+        raise RuntimeError("Task ledger did not record manual, cancelled, and source reservations")
+    if not ledger_records[0]["task"] or ledger_records[0]["task"].startswith("teambition-plan:"):
         raise RuntimeError("Existing manual plan entry was not reserved through the ordinary path")
-    if not ledger_tasks[2] or not ledger_tasks[2].startswith("teambition-plan:"):
+    if not ledger_records[2]["task"] or not ledger_records[2]["task"].startswith("teambition-plan:"):
         raise RuntimeError("Source plan was not reserved with the dedicated task identity")
+    if any(record["phase"] == "idle" for record in ledger_records[3:-1]):
+        raise RuntimeError("Automatic team flow released the source task before manual confirmation")
+    if ledger_records[-1]["phase"] != "idle" or ledger_records[-1]["task"] is not None:
+        raise RuntimeError("Manual completion did not release the source task exactly once")
+    if ledger_records[-2]["phase"] != "waitingInput":
+        raise RuntimeError("Automatic team flow did not stop in waitingInput before manual confirmation")
+    if ledger_records[-1]["revision"] != ledger_records[-2]["revision"] + 1:
+        raise RuntimeError("Manual completion did not release from the final waiting ledger revision")
+    if any(
+        record["task"] != ledger_records[2]["task"]
+        for record in ledger_records[2:-1]
+    ):
+        raise RuntimeError("Automatic team flow changed the active task identity")
+    source_phases = {record["phase"] for record in ledger_records[3:-1]}
+    if not {"running", "verifying", "waitingInput"}.issubset(source_phases):
+        raise RuntimeError(f"Automatic team ledger phases were incomplete: {source_phases!r}")
 
     documents = []
     for path in root.glob("agentterm-task-*.log"):
@@ -1697,10 +1876,12 @@ def check_task_documents(root, project):
     if len(manual_documents) != 1 or manual_documents[0][1]["artifacts"]:
         raise RuntimeError("Manual plan entry document was not retained without data artifacts")
     manual_path, manual_document = manual_documents[0]
-    if manual_document["plan"]["taskId"] != ledger_tasks[0]:
+    if manual_document["plan"]["taskId"] != ledger_records[0]["task"]:
         raise RuntimeError("Manual plan entry document did not match the ordinary task ledger identity")
+    if manual_document.get("manualDecisions"):
+        raise RuntimeError("Cancelled manual reservation unexpectedly recorded a manual release decision")
     expected_manual_name = (
-        f"agentterm-task-{sha256(ledger_tasks[0].encode('utf-8')).hexdigest()}-"
+        f"agentterm-task-{sha256(ledger_records[0]['task'].encode('utf-8')).hexdigest()}-"
         f"{manual_document['plan']['generation']}.log"
     )
     if manual_path.name != expected_manual_name:
@@ -1745,7 +1926,7 @@ def check_task_documents(root, project):
     expected_task_id = "teambition-plan:" + sha256(
         f"teambition-plan\0{source['boardTaskId']}".encode("utf-8")
     ).hexdigest()
-    if ledger_tasks[2] != expected_task_id or plan["taskId"] != expected_task_id:
+    if ledger_records[2]["task"] != expected_task_id or plan["taskId"] != expected_task_id:
         raise RuntimeError("Source reservation task identity did not bind the imported board task")
     expected_source_name = (
         f"agentterm-task-{sha256(expected_task_id.encode('utf-8')).hexdigest()}-"
@@ -1755,8 +1936,8 @@ def check_task_documents(root, project):
         raise RuntimeError("Source plan document filename did not bind its task and generation")
 
     artifacts = document["artifacts"]
-    if len(artifacts) != 11:
-        raise RuntimeError(f"Source task document did not retain exactly eleven expected artifacts: {len(artifacts)}")
+    if len(artifacts) != 12:
+        raise RuntimeError(f"Source task document did not retain exactly twelve expected artifacts: {len(artifacts)}")
     query_json = [artifact for artifact in artifacts if artifact["label"] == "只读数据查询证据 JSON"]
     query_markdown = [artifact for artifact in artifacts if artifact["label"] == "只读数据查询证据"]
     if len(query_json) != 2 or len(query_markdown) != 2:
@@ -1833,104 +2014,323 @@ def check_task_documents(root, project):
             raise RuntimeError("Modeling artifact digest did not match its task document entry")
 
     diagnostic_reports = document.get("diagnosticReports", [])
-    if len(diagnostic_reports) != 1:
-        raise RuntimeError(f"Expected one diagnostic report record, found {len(diagnostic_reports)}")
-    report_record = diagnostic_reports[0]
+    if len(diagnostic_reports) != 2:
+        raise RuntimeError(f"Expected two diagnostic report records, found {len(diagnostic_reports)}")
     report_artifacts = [artifact for artifact in artifacts if artifact["label"] == "统一排障报告"]
-    if len(report_artifacts) != 1:
-        raise RuntimeError("Diagnostic report artifact was missing or duplicated")
-    report_artifact = report_artifacts[0]
+    if len(report_artifacts) != 2 or len({item["id"] for item in report_artifacts}) != 2:
+        raise RuntimeError("Diagnostic report artifacts were missing or duplicated")
+    report_artifacts_by_id = {artifact["id"]: artifact for artifact in report_artifacts}
+    evidence_source_ids = {running_artifact["id"], completed_artifact["id"]}
+    expected_reports = (
+        {
+            "conclusion": REPORT_CONCLUSION,
+            "limitations": [REPORT_LIMIT_ONE, REPORT_LIMIT_TWO],
+            "pendingItems": [REPORT_PENDING_ONE, REPORT_PENDING_TWO],
+        },
+        {
+            "conclusion": SECOND_REPORT_CONCLUSION,
+            "limitations": [SECOND_REPORT_LIMIT_ONE, SECOND_REPORT_LIMIT_TWO],
+            "pendingItems": [],
+        },
+    )
+    for report_record, expected in zip(diagnostic_reports, expected_reports):
+        report_artifact = report_artifacts_by_id.get(report_record.get("artifactId"))
+        if report_artifact is None:
+            raise RuntimeError("Diagnostic report record did not reference a registered report artifact")
+        if (
+            report_record.get("pendingReview") is not True
+            or report_record.get("conclusion") != expected["conclusion"]
+            or report_record.get("limitations") != expected["limitations"]
+            or report_record.get("pendingItems") != expected["pendingItems"]
+            or len(report_record.get("evidenceArtifactIds", [])) != 2
+            or set(report_record.get("evidenceArtifactIds", [])) != evidence_source_ids
+        ):
+            raise RuntimeError("Diagnostic report record did not preserve its manual inputs, evidence sources, and fixed pending review")
+        report_bytes = (project / report_artifact["relativePath"]).read_bytes()
+        report_sha256 = sha256(report_bytes).hexdigest()
+        if (
+            report_sha256 != report_artifact["sha256"]
+            or len(report_bytes) != report_artifact["bytes"]
+            or report_artifact["relativePath"] != f"agentterm-diagnostic-report-{report_sha256}.md"
+        ):
+            raise RuntimeError("Diagnostic report file digest did not match its task document entry")
+        report_text = report_bytes.decode("utf-8")
+        if (
+            report_text.count("### 查询组 ") != 1
+            or "- 合并状态：SUCCESS" not in report_text
+            or "原生查询创建" not in report_text
+            or "原生查询续查" not in report_text
+            or "- 报告固定标记：待复核（人工判断与查询事实分开）" not in report_text
+            or "- 待复核：是（后端固定派生，不能通过表单设为已复核）" not in report_text
+            or expected["conclusion"] not in report_text
+            or any(item not in report_text for item in expected["limitations"])
+            or any(item not in report_text for item in expected["pendingItems"])
+            or source_identity not in report_text
+            or TEAMBITION_FIXTURE_TITLE not in report_text
+            or TEAMBITION_FIXTURE_NOTE in report_text
+            or "- 来源原文：未复制到本报告" not in report_text
+        ):
+            raise RuntimeError("Diagnostic report content did not match unified evidence, source isolation, manual fields, and pending-review rules")
+        for evidence_artifact in query_json:
+            if (
+                evidence_artifact["relativePath"] not in report_text
+                or evidence_artifact["sha256"] not in report_text
+            ):
+                raise RuntimeError("Diagnostic report did not retain both evidence paths and real SHA-256 values")
+    final_report_text = (
+        project / report_artifacts_by_id[diagnostic_reports[1]["artifactId"]]["relativePath"]
+    ).read_text(encoding="utf-8")
     if (
-        report_record.get("artifactId") != report_artifact["id"]
-        or report_record.get("pendingReview") is not True
-        or report_record.get("conclusion") != REPORT_CONCLUSION
-        or report_record.get("limitations") != [REPORT_LIMIT_ONE, REPORT_LIMIT_TWO]
-        or report_record.get("pendingItems") != [REPORT_PENDING_ONE, REPORT_PENDING_TWO]
-        or len(report_record.get("evidenceArtifactIds", [])) != 2
-        or set(report_record.get("evidenceArtifactIds", [])) != {
-            running_artifact["id"],
-            completed_artifact["id"],
+        "未填写人工待核实事项" not in final_report_text
+        or REPORT_PENDING_ONE in final_report_text
+        or REPORT_PENDING_TWO in final_report_text
+    ):
+        raise RuntimeError("Latest diagnostic report did not fully replace the old pending items")
+    report_files = list(project.glob("agentterm-diagnostic-report-*.md"))
+    if (
+        len(report_files) != 2
+        or {path.name for path in report_files} != {
+            artifact["relativePath"] for artifact in report_artifacts
         }
     ):
-        raise RuntimeError("Diagnostic report record did not preserve manual inputs, fixed pending review, or both evidence sources")
-    report_bytes = (project / report_artifact["relativePath"]).read_bytes()
-    report_sha256 = sha256(report_bytes).hexdigest()
+        raise RuntimeError("Diagnostic reports generated duplicate or unregistered report files")
+
+    team_events = [
+        event for event in document.get("events", [])
+        if event.get("team") is not None
+    ]
+    expected_team_events = [
+        ("planner", "running"),
+        ("planner", "reported"),
+        ("agent-1", "running"),
+        ("agent-1", "reported"),
+        ("team-reviewer", "running"),
+        ("team-reviewer", "blocked"),
+        ("team-reviewer", "running"),
+        ("team-reviewer", "reported"),
+    ]
+    actual_team_events = [
+        (event.get("stepId"), event.get("state"))
+        for event in team_events
+    ]
+    if actual_team_events != expected_team_events:
+        raise RuntimeError(f"Automatic team attempt event chain was unexpected: {actual_team_events!r}")
+    if len(team_events[1]["team"].get("assignments", [])) != 1:
+        raise RuntimeError("Planner did not persist its single ordered assignment")
+    blocked_review = team_events[5]
+    if not blocked_review.get("summary", "").startswith("后端诊断材料门禁未通过"):
+        raise RuntimeError("Backend did not force the misreported CLI pass into a blocked review")
+    retry_start = team_events[6]
+    if retry_start["team"].get("reply") != TEAM_REVIEW_REPLY:
+        raise RuntimeError("Retry final reviewer start did not retain the submitted reply")
+    if team_events[7].get("summary") != TEAM_REVIEW_PASS_SUMMARY:
+        raise RuntimeError("Retried final reviewer did not persist its pass opinion")
+    session_hashes = []
+    for event in (team_events[1], team_events[3], blocked_review, team_events[7]):
+        session_hash = event["team"].get("sessionHash", "")
+        if len(session_hash) != 64 or any(ch not in "0123456789abcdef" for ch in session_hash):
+            raise RuntimeError("Team result did not retain a valid hashed session identity")
+        session_hashes.append(session_hash)
+    if len(set(session_hashes)) != 4:
+        raise RuntimeError("Automatic team roles did not use fresh isolated sessions")
+    input_hashes = [
+        team_events[4]["team"].get("inputSha256", ""),
+        retry_start["team"].get("inputSha256", ""),
+    ]
     if (
-        report_sha256 != report_artifact["sha256"]
-        or len(report_bytes) != report_artifact["bytes"]
-        or report_artifact["relativePath"] != f"agentterm-diagnostic-report-{report_sha256}.md"
+        any(len(value) != 64 or any(ch not in "0123456789abcdef" for ch in value) for value in input_hashes)
+        or input_hashes[0] == input_hashes[1]
     ):
-        raise RuntimeError("Diagnostic report file digest did not match its task document entry")
-    report_files = list(project.glob("agentterm-diagnostic-report-*.md"))
-    if len(report_files) != 1 or report_files[0].name != report_artifact["relativePath"]:
-        raise RuntimeError("Diagnostic report generated duplicate or unregistered report files")
-    report_text = report_bytes.decode("utf-8")
+        raise RuntimeError("Final reviewer inputs did not bind the pre- and post-repair diagnostic reports")
+    evidence_gate = document.get("evidence") or {}
     if (
-        report_text.count("### 查询组 ") != 1
-        or "- 合并状态：SUCCESS" not in report_text
-        or "原生查询创建" not in report_text
-        or "原生查询续查" not in report_text
-        or "- 报告固定标记：待复核（人工判断与查询事实分开）" not in report_text
-        or "- 待复核：是（后端固定派生，不能通过表单设为已复核）" not in report_text
-        or REPORT_CONCLUSION not in report_text
-        or REPORT_LIMIT_ONE not in report_text
-        or REPORT_LIMIT_TWO not in report_text
-        or REPORT_PENDING_ONE not in report_text
-        or REPORT_PENDING_TWO not in report_text
-        or source_identity not in report_text
-        or TEAMBITION_FIXTURE_TITLE not in report_text
-        or TEAMBITION_FIXTURE_NOTE in report_text
-        or "- 来源原文：未复制到本报告" not in report_text
+        evidence_gate.get("checkerVersion") != "team-evidence-v1"
+        or evidence_gate.get("workerPassed") is not True
+        or evidence_gate.get("reviewerPassed") is not True
     ):
-        raise RuntimeError("Diagnostic report content did not match unified evidence, source isolation, manual fields, and pending-review rules")
-    for evidence_artifact in query_json:
-        if (
-            evidence_artifact["relativePath"] not in report_text
-            or evidence_artifact["sha256"] not in report_text
-        ):
-            raise RuntimeError("Diagnostic report did not retain both evidence paths and real SHA-256 values")
-    if ledger_phases[-1] != "reserved" or ledger_tasks[-1] != expected_task_id:
-        raise RuntimeError("Generating the diagnostic report auto-released or replaced the active task")
+        raise RuntimeError("Retried automatic team did not produce valid independent evidence")
+
+    manual_decisions = document.get("manualDecisions", [])
+    if len(manual_decisions) != 1:
+        raise RuntimeError(f"Expected one persisted manual release decision, found {len(manual_decisions)}")
+    decision = manual_decisions[0]
+    decision_id = decision.get("decisionId", "")
+    binding = decision.get("artifactBinding")
+    artifact_digest = sha256(
+        json.dumps(artifacts, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+    if (
+        decision.get("kind") != "manualCompletion"
+        or decision.get("taskId") != expected_task_id
+        or decision.get("generation") != plan["generation"]
+        or decision.get("projectId") != project_id
+        or decision.get("documentRevision") != document["revision"] - 1
+        or decision.get("ledgerRevision") != ledger_records[-2]["revision"]
+        or not isinstance(decision.get("decidedAtMs"), int)
+        or decision["decidedAtMs"] <= 0
+        or len(decision_id) != 64
+        or any(ch not in "0123456789abcdef" for ch in decision_id)
+        or decision.get("evidence") != document.get("evidence")
+        or not isinstance(binding, dict)
+        or binding.get("prefixLen") != len(artifacts)
+        or binding.get("artifactIds") != [artifact["id"] for artifact in artifacts]
+        or binding.get("artifactsSha256") != artifact_digest
+    ):
+        raise RuntimeError("Manual completion decision did not bind the released task, evidence, ledger revision, and artifact snapshot")
+
+    print(
+        f"Windows {cli_name} automatic team ran planner/worker, forced CLI pass to blocked, "
+        "retried only the independent reviewer after a complete replacement report, kept occupancy, "
+        "and released through a recorded manual completion decision",
+        flush=True,
+    )
+
+
+def desktop_team_binaries():
+    names = ("AGENTTERM_TEAM_CLAUDE_BIN", "AGENTTERM_TEAM_CODEX_BIN")
+    paths = []
+    for name in names:
+        value = os.getenv(name)
+        if not value:
+            raise RuntimeError(f"{name} is required for the official CLI team acceptance")
+        path = Path(value).resolve(strict=True)
+        if not path.is_file():
+            raise RuntimeError(f"{name} did not point to a file")
+        paths.append(path)
+    return tuple(paths)
+
+
+def prepare_desktop_team_env(root, project, fixture_dir, cli_name, claude_bin, codex_bin, port):
+    env = {
+        key: value for key, value in os.environ.items()
+        if not key.startswith(("ANTHROPIC_", "CLAUDE_CODE_", "OPENAI_", "CODEX_"))
+        and key not in ("CLAUDECODE", "CI", "WEBVIEW2_USER_DATA_FOLDER")
+    }
+    home = root / "home"
+    home.mkdir()
+    path_key = next((key for key in env if key.upper() == "PATH"), "PATH")
+    env[path_key] = os.pathsep.join([
+        str(claude_bin.parent),
+        str(codex_bin.parent),
+        str(fixture_dir),
+        env.get(path_key, ""),
+    ])
+    env.update(
+        HOME=str(home),
+        USERPROFILE=str(home),
+        NO_PROXY="127.0.0.1,localhost",
+        no_proxy="127.0.0.1,localhost",
+        AGENTTERM_DAEMON_DATA_DIR=str(root),
+        AGENTTERM_NATIVE_ACCEPTANCE_EXIT="1",
+        WEBVIEW2_USER_DATA_FOLDER=str(root / "webview"),
+    )
+    if cli_name == "claude":
+        config = root / "claude-config"
+        config.mkdir()
+        fixture_key = "agentterm-loopback-fixture"
+        project_path = project.resolve().as_posix().removeprefix("//?/")
+        onboarding = json.dumps({
+            "hasCompletedOnboarding": True,
+            "theme": "dark",
+            "customApiKeyResponses": {"approved": [fixture_key[-20:]], "rejected": []},
+            "projects": {project_path: {"hasTrustDialogAccepted": True}},
+        })
+        for directory in (home, config):
+            (directory / ".claude.json").write_text(onboarding, encoding="utf-8")
+        env.update(
+            CLAUDE_CONFIG_DIR=str(config),
+            ANTHROPIC_BASE_URL=f"http://127.0.0.1:{port}",
+            ANTHROPIC_MODEL="claude-sonnet-4-6",
+            ANTHROPIC_API_KEY=fixture_key,
+            DISABLE_AUTOUPDATER="1",
+            DISABLE_TELEMETRY="1",
+            DISABLE_ERROR_REPORTING="1",
+            CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1",
+        )
+    elif cli_name == "codex":
+        codex_home = root / "codex-home"
+        codex_home.mkdir()
+        write_desktop_codex_config(codex_home, project, port)
+        env.update(
+            CODEX_HOME=str(codex_home),
+            CODEX_APP_SERVER_DISABLE_MANAGED_CONFIG="1",
+        )
+    else:
+        raise RuntimeError(f"Unsupported Windows team CLI: {cli_name}")
+    return env
+
+
+def check_desktop_data_for_cli(base_root, cli_name, claude_bin, codex_bin, gateway):
+    root = base_root / cli_name
+    project = root / "project"
+    root.mkdir()
+    project.mkdir()
+    register_desktop_fixture_project(root, project)
+    fixture_dir, fixture_calls = build_teambition_fixture(root)
+    fixture_type = WindowsTeamClaudeFixture if cli_name == "claude" else WindowsTeamCodexFixture
+    with ThreadingHTTPServer(("127.0.0.1", 0), fixture_type) as model:
+        model.team_calls, model.team_errors = [], []
+        env = prepare_desktop_team_env(
+            root, project, fixture_dir, cli_name, claude_bin, codex_bin, model.server_port
+        )
+        model_thread = Thread(target=model.serve_forever)
+        model_thread.start()
+        try:
+            try:
+                subprocess.run(
+                    [*desktop_probe_script(root), "-DataOnly", "-CliTool", cli_name],
+                    env=env,
+                    check=True,
+                    timeout=300,
+                )
+            except subprocess.CalledProcessError as error:
+                if model.team_errors:
+                    raise RuntimeError(
+                        f"Windows {cli_name} team model fixture rejected requests: {model.team_errors!r}"
+                    ) from error
+                raise
+            check_teambition_fixture_calls(fixture_calls)
+            if (gateway.submissions, gateway.polls, gateway.rejected) != (1, 13, 0):
+                raise RuntimeError("Data workbench did not submit once and refresh the same gateway job")
+            receipts = [
+                json.loads(path.read_text(encoding="utf-8"))
+                for path in project.glob("agentterm-readonly-query-*.json")
+            ]
+            by_status = {receipt["status"]: receipt for receipt in receipts}
+            if len(receipts) != 2 or set(by_status) != {"RUNNING", "SUCCESS"}:
+                raise RuntimeError("Data workbench did not retain both query evidence versions")
+            initial, completed = by_status["RUNNING"], by_status["SUCCESS"]
+            keys = ("jobCode", "scope", "sqlSha256", "queriedAt")
+            if any(initial[key] != completed[key] for key in keys) or completed["totalRows"] != 1:
+                raise RuntimeError("Refreshed query evidence lost the original job identity")
+            print(f"Windows {cli_name} data workbench stored pending and complete evidence for one job", flush=True)
+            check_modeling_artifacts(project, gateway.model_ddl)
+            print(f"Windows {cli_name} data workbench generated six matching modeling artifacts", flush=True)
+            if model.team_errors:
+                raise RuntimeError(f"Windows {cli_name} team model fixture errors: {model.team_errors!r}")
+            check_team_fixture_calls(model.team_calls)
+            check_task_documents(root, project, cli_name)
+        finally:
+            model.shutdown()
+            model_thread.join()
 
 
 def check_desktop_data():
     if os.name != "nt" or os.getenv("RUNNER_ENVIRONMENT") != "github-hosted":
         raise RuntimeError("Native data probe requires an isolated GitHub-hosted Windows runner")
+    claude_bin, codex_bin = desktop_team_binaries()
     with tempfile.TemporaryDirectory(prefix="at-data-", dir=os.environ["RUNNER_TEMP"]) as temporary:
-        root = Path(temporary).resolve()
-        project = root / "project"
-        project.mkdir()
-        register_desktop_fixture_project(root, project)
-        fixture_dir, fixture_calls = build_teambition_fixture(root)
-        env = dict(os.environ, AGENTTERM_DAEMON_DATA_DIR=str(root), AGENTTERM_NATIVE_ACCEPTANCE_EXIT="1",
-                   WEBVIEW2_USER_DATA_FOLDER=str(root / "webview"))
-        path_key = next((key for key in env if key.upper() == "PATH"), "PATH")
-        env[path_key] = os.pathsep.join([str(fixture_dir), env.get(path_key, "")])
+        base_root = Path(temporary).resolve()
         with ThreadingHTTPServer(("127.0.0.1", 8001), DesktopDataGatewayFixture) as gateway:
-            gateway.submissions, gateway.polls, gateway.rejected = 0, 0, 0
-            gateway.model_ddl = []
             gateway_thread = Thread(target=gateway.serve_forever)
             gateway_thread.start()
             try:
-                subprocess.run([*desktop_probe_script(root), "-DataOnly"], env=env, check=True, timeout=300)
-                check_teambition_fixture_calls(fixture_calls)
-                if (gateway.submissions, gateway.polls, gateway.rejected) != (1, 13, 0):
-                    raise RuntimeError("Data workbench did not submit once and refresh the same gateway job")
-                receipts = [json.loads(path.read_text(encoding="utf-8"))
-                            for path in project.glob("agentterm-readonly-query-*.json")]
-                by_status = {receipt["status"]: receipt for receipt in receipts}
-                if len(receipts) != 2 or set(by_status) != {"RUNNING", "SUCCESS"}:
-                    raise RuntimeError("Data workbench did not retain both query evidence versions")
-                initial, completed = by_status["RUNNING"], by_status["SUCCESS"]
-                keys = ("jobCode", "scope", "sqlSha256", "queriedAt")
-                if any(initial[key] != completed[key] for key in keys) or completed["totalRows"] != 1:
-                    raise RuntimeError("Refreshed query evidence lost the original job identity")
-                print("Windows data workbench stored pending and complete evidence for one job", flush=True)
-                check_modeling_artifacts(project, gateway.model_ddl)
-                print("Windows data workbench generated six matching modeling artifacts", flush=True)
-                check_task_documents(root, project)
-                print("Windows Teambition source plan retained both evidence versions and six modeling artifacts in one task document", flush=True)
-                print("Windows Teambition diagnostic report retained unified evidence, native lineage, real hashes, and fixed pending review", flush=True)
+                for cli_name in ("claude", "codex"):
+                    gateway.submissions, gateway.polls, gateway.rejected = 0, 0, 0
+                    gateway.model_ddl = []
+                    check_desktop_data_for_cli(
+                        base_root, cli_name, claude_bin, codex_bin, gateway
+                    )
             finally:
                 gateway.shutdown()
                 gateway_thread.join()
