@@ -624,7 +624,43 @@ function Test-DataWorkbench($window) {
   Write-Output 'Windows Teambition diagnostic report was generated once, previewed from its artifact, and remained pending review on the same active task'
 
   Invoke-DataButton $window '关闭文件预览'
-  Invoke-DataButton $window '自动拆解并派发'
+  $dispatchButton = Wait-Button $window '自动拆解并派发' 30
+  $scroll = $null
+  if ($dispatchButton.TryGetCurrentPattern([System.Windows.Automation.ScrollItemPattern]::Pattern, [ref]$scroll)) {
+    $scroll.ScrollIntoView()
+  }
+  Invoke-Button $dispatchButton
+  Write-Output 'Windows data workbench invoked: 自动拆解并派发'
+  $dispatchDeadline = (Get-Date).AddSeconds(20)
+  $dispatchAccepted = $false
+  do {
+    $elements = $window.FindAll(
+      [System.Windows.Automation.TreeScope]::Descendants,
+      [System.Windows.Automation.Condition]::TrueCondition
+    )
+    $names = @($elements | ForEach-Object { $_.Current.Name } | Where-Object { $_ })
+    $accepted = $names | Where-Object { $_.Contains('自动拆解请求已提交，仅表示已受理') } | Select-Object -First 1
+    if ($accepted) {
+      Write-Output "Windows data workbench dispatch feedback: $accepted"
+      $dispatchAccepted = $true
+      break
+    }
+    if ($names | Where-Object { $_.Contains('这次操作未能确认成功') }) {
+      $feedback = @($names | Where-Object {
+        $_ -match '这次操作未能确认成功|当前|请先|不能|无法|失败|会话|计划|团队|派发'
+      } | Select-Object -Unique -Last 20)
+      Write-Output ('Windows data workbench dispatch error: ' + ($feedback -join ' | '))
+      throw 'Data workbench rejected automatic team dispatch'
+    }
+    Start-Sleep -Milliseconds 250
+  } while ((Get-Date) -lt $dispatchDeadline)
+  if (-not $dispatchAccepted) {
+    $feedback = @($names | Where-Object {
+      $_ -match '自动拆解|团队|派发|当前任务|请先|不能|无法|失败'
+    } | Select-Object -Unique -Last 20)
+    Write-Output ('Windows data workbench dispatch feedback timeout: ' + ($feedback -join ' | '))
+    throw 'Data workbench did not report automatic team dispatch acceptance or an error'
+  }
   Wait-TextContaining $window '后端诊断材料门禁未通过' 180
   Wait-Text $window '回复当前步骤' 30
   Wait-TextContaining $window '最新尝试等待你的补充' 20

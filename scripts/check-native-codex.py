@@ -1578,15 +1578,27 @@ def print_desktop_team_failure(root, cli_name, model):
         f"{[call['stepId'] for call in model.team_calls]}",
         flush=True,
     )
-    for path in sorted(root.rglob("agentterm-task-*-*.log")):
+    documents = sorted(root.rglob("agentterm-task-*-*.log"))
+    categories = sorted({
+        path.parent.name if path.parent.name == "daemon" else "other"
+        for path in documents
+    })
+    print(
+        f"Windows {cli_name} team documents: count={len(documents)} "
+        f"categories={categories}",
+        flush=True,
+    )
+    for path in documents:
         try:
             lines = path.read_text(encoding="utf-8").splitlines()
             if len(lines) < 2:
                 continue
             document = json.loads(lines[-1]).get("document", {})
             events = [event for event in document.get("events", []) if event.get("stepId")]
-            if not events:
-                continue
+            print(
+                f"Windows {cli_name} document team events: count={len(events)}",
+                flush=True,
+            )
             for last in events[-3:]:
                 print(
                     f"Windows {cli_name} team event: "
@@ -1595,6 +1607,14 @@ def print_desktop_team_failure(root, cli_name, model):
                     flush=True,
                 )
         except (OSError, TypeError, ValueError):
+            continue
+    for ledger in sorted(root.rglob("agentterm-main-task-ledger.log")):
+        try:
+            tail = ledger.read_text(encoding="utf-8").splitlines()[-1]
+            fields = tail.split("\t")
+            if len(fields) > 2:
+                print(f"Windows {cli_name} ledger phase: {fields[2]}", flush=True)
+        except (OSError, IndexError, ValueError):
             continue
 
 
