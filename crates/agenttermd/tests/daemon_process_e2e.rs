@@ -1511,13 +1511,7 @@ fn background_pty_is_opt_in_and_only_the_local_admin_token_can_call_it() {
             "enabled daemon capabilities must advertise {expected}: {capabilities}"
         );
     }
-    let health = http_raw(
-        daemon.port,
-        "GET",
-        "/healthz",
-        Some(&daemon.token),
-        None,
-    );
+    let health = http_raw(daemon.port, "GET", "/healthz", Some(&daemon.token), None);
     assert_eq!(health.status, 200, "{}", health.body);
     let health: Value = serde_json::from_str(&health.body).unwrap();
     assert_eq!(health["features"], capabilities["features"]);
@@ -1627,12 +1621,10 @@ while True:
     let _ = external.wait();
     assert_eq!(listed.len(), 1, "{listed:?}");
     assert_eq!(listed[0]["sessionId"].as_str(), Some(session_id.as_str()));
-    assert!(
-        listed.iter().all(|item| {
-            item["sessionId"].as_str() != Some(external_id)
-                && item["pid"].as_u64() != Some(u64::from(external_pid))
-        })
-    );
+    assert!(listed.iter().all(|item| {
+        item["sessionId"].as_str() != Some(external_id)
+            && item["pid"].as_u64() != Some(u64::from(external_pid))
+    }));
 
     let (root_pid, child_pid) = wait_until("PTY fixture process IDs", WAIT_TIMEOUT, || {
         let text = fs::read_to_string(&pid_file).ok()?;
@@ -1642,8 +1634,10 @@ while True:
         Some((root, child))
     });
     wait_until("PTY output ready marker", WAIT_TIMEOUT, || {
-        let snapshot =
-            client.ok(protocol::BACKGROUND_PTY_SNAPSHOT, json!({"sessionId": session_id}));
+        let snapshot = client.ok(
+            protocol::BACKGROUND_PTY_SNAPSHOT,
+            json!({"sessionId": session_id}),
+        );
         let text = String::from_utf8_lossy(&decode_base64(&snapshot)).into_owned();
         text.contains("PTY_READY").then_some(())
     });
@@ -1654,8 +1648,10 @@ while True:
     );
     assert_eq!(input["bytesWritten"], 6);
     wait_until("PTY input echo", WAIT_TIMEOUT, || {
-        let snapshot =
-            client.ok(protocol::BACKGROUND_PTY_SNAPSHOT, json!({"sessionId": session_id}));
+        let snapshot = client.ok(
+            protocol::BACKGROUND_PTY_SNAPSHOT,
+            json!({"sessionId": session_id}),
+        );
         let text = String::from_utf8_lossy(&decode_base64(&snapshot)).into_owned();
         text.contains("ECHO:hello").then_some(())
     });
@@ -1672,8 +1668,10 @@ while True:
         json!({"sessionId": session_id, "data": "burst\r"}),
     );
     let burst = wait_until("bounded PTY replay after burst", WAIT_TIMEOUT, || {
-        let snapshot =
-            client.ok(protocol::BACKGROUND_PTY_SNAPSHOT, json!({"sessionId": session_id}));
+        let snapshot = client.ok(
+            protocol::BACKGROUND_PTY_SNAPSHOT,
+            json!({"sessionId": session_id}),
+        );
         let offset = snapshot["session"]["offset"].as_u64()?;
         let text = String::from_utf8_lossy(&decode_base64(&snapshot)).into_owned();
         (offset > agenttermd::background_pty::MAX_REPLAY_BYTES as u64
@@ -1683,7 +1681,10 @@ while True:
     let replay_bytes = burst["session"]["replayBytes"].as_u64().unwrap();
     let replay_start = burst["session"]["replayStartOffset"].as_u64().unwrap();
     let offset = burst["session"]["offset"].as_u64().unwrap();
-    assert_eq!(replay_bytes, agenttermd::background_pty::MAX_REPLAY_BYTES as u64);
+    assert_eq!(
+        replay_bytes,
+        agenttermd::background_pty::MAX_REPLAY_BYTES as u64
+    );
     assert_eq!(replay_start + replay_bytes, offset);
     assert_eq!(decode_base64(&burst).len() as u64, replay_bytes);
 
@@ -1692,8 +1693,10 @@ while True:
         json!({"sessionId": session_id, "afterOffset": replay_start.saturating_sub(1)}),
     );
     assert_eq!(gap["resetRequired"], true);
-    let stable =
-        client.ok(protocol::BACKGROUND_PTY_SNAPSHOT, json!({"sessionId": session_id}));
+    let stable = client.ok(
+        protocol::BACKGROUND_PTY_SNAPSHOT,
+        json!({"sessionId": session_id}),
+    );
     let attached = client.ok(
         protocol::BACKGROUND_PTY_ATTACH,
         json!({"sessionId": session_id, "afterOffset": stable["session"]["offset"]}),
@@ -1715,31 +1718,30 @@ while True:
         (!process_exists(child_pid)).then_some(())
     });
     assert_eq!(
-        client
-            .error(
-                protocol::BACKGROUND_PTY_STOP,
-                json!({"sessionId": session_id}),
-            )["code"],
+        client.error(
+            protocol::BACKGROUND_PTY_STOP,
+            json!({"sessionId": session_id}),
+        )["code"],
         "SESSION_EXITED"
     );
     assert_eq!(
-        client
-            .error(
-                protocol::BACKGROUND_PTY_INPUT,
-                json!({"sessionId": session_id, "data": "late"}),
-            )["code"],
+        client.error(
+            protocol::BACKGROUND_PTY_INPUT,
+            json!({"sessionId": session_id, "data": "late"}),
+        )["code"],
         "SESSION_EXITED"
     );
     assert_eq!(
-        client
-            .error(
-                protocol::BACKGROUND_PTY_RESIZE,
-                json!({"sessionId": session_id, "rows": 20, "cols": 80}),
-            )["code"],
+        client.error(
+            protocol::BACKGROUND_PTY_RESIZE,
+            json!({"sessionId": session_id, "rows": 20, "cols": 80}),
+        )["code"],
         "SESSION_EXITED"
     );
-    let exited_snapshot =
-        client.ok(protocol::BACKGROUND_PTY_SNAPSHOT, json!({"sessionId": session_id}));
+    let exited_snapshot = client.ok(
+        protocol::BACKGROUND_PTY_SNAPSHOT,
+        json!({"sessionId": session_id}),
+    );
     assert_eq!(exited_snapshot["session"]["state"], "exited");
     assert!(exited_snapshot["session"]["offset"].as_u64().unwrap() >= offset);
 
@@ -1755,11 +1757,9 @@ while True:
     let restarted_client = restarted.client();
     let legacy_sessions = restarted_client.ok("session/list", json!({}));
     assert!(
-        legacy_sessions
-            .as_array()
-            .is_some_and(|sessions| sessions
-                .iter()
-                .any(|session| session["id"].as_str() == Some(external_id))),
+        legacy_sessions.as_array().is_some_and(|sessions| sessions
+            .iter()
+            .any(|session| session["id"].as_str() == Some(external_id))),
         "legacy persisted Running metadata remains visible on the old metadata surface"
     );
     let restarted_list = restarted_client.ok(protocol::BACKGROUND_PTY_LIST, json!({}));

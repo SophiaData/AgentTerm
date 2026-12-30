@@ -66,12 +66,13 @@ pub(super) fn handle(
     state: &SharedState,
 ) -> Result<RpcResult, RpcError> {
     let service = {
-        let guard = state.lock().map_err(|_| {
-            protocol::error("INTERNAL", "控制面状态不可用", true)
-        })?;
-        guard.background_pty.clone().ok_or_else(|| {
-            protocol::error("METHOD_NOT_FOUND", "控制面不支持该方法", false)
-        })?
+        let guard = state
+            .lock()
+            .map_err(|_| protocol::error("INTERNAL", "控制面状态不可用", true))?;
+        guard
+            .background_pty
+            .clone()
+            .ok_or_else(|| protocol::error("METHOD_NOT_FOUND", "控制面不支持该方法", false))?
     };
     match method {
         protocol::BACKGROUND_PTY_START => {
@@ -157,9 +158,7 @@ fn parse_empty_params(params: &Value) -> Result<(), RpcError> {
     }
 }
 
-fn map_result<T>(
-    result: Result<T, BackgroundPtyError>,
-) -> Result<T, RpcError> {
+fn map_result<T>(result: Result<T, BackgroundPtyError>) -> Result<T, RpcError> {
     result.map_err(|error| RpcError {
         code: error.code.to_string(),
         message: error.message,

@@ -160,8 +160,8 @@ impl Deref for BoardService {
     }
 }
 
-mod board;
 mod background_pty;
+mod board;
 mod control;
 mod dispatch;
 pub(crate) mod remote;

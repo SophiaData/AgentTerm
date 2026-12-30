@@ -64,9 +64,11 @@ fn board_request(board: &BoardService, method: &str, params: serde_json::Value) 
 #[test]
 fn background_pty_rpc_is_hidden_until_the_default_off_service_is_enabled() {
     let state = new_state();
-    assert!(!super::capabilities("daemon-test".into())
-        .features
-        .contains(&protocol::FEATURE_BACKGROUND_PTY.to_string()));
+    assert!(
+        !super::capabilities("daemon-test".into())
+            .features
+            .contains(&protocol::FEATURE_BACKGROUND_PTY.to_string())
+    );
     let disabled = handle_with_board(
         RpcRequest {
             jsonrpc: "2.0".into(),
@@ -80,8 +82,9 @@ fn background_pty_rpc_is_hidden_until_the_default_off_service_is_enabled() {
     );
     assert_eq!(disabled.error.unwrap().code, "METHOD_NOT_FOUND");
 
-    state.lock().unwrap().background_pty =
-        Some(std::sync::Arc::new(crate::background_pty::BackgroundPtyService::new()));
+    state.lock().unwrap().background_pty = Some(std::sync::Arc::new(
+        crate::background_pty::BackgroundPtyService::new(),
+    ));
     let capabilities = handle_with_board(
         RpcRequest {
             jsonrpc: "2.0".into(),

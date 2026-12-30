@@ -13,8 +13,8 @@ use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use agentterm_core::protocol::{
-    BackgroundPtyAttachment, BackgroundPtyInputResult, BackgroundPtySession,
-    BackgroundPtySnapshot, BackgroundPtyState,
+    BackgroundPtyAttachment, BackgroundPtyInputResult, BackgroundPtySession, BackgroundPtySnapshot,
+    BackgroundPtyState,
 };
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
@@ -113,9 +113,7 @@ impl BackgroundPtyService {
                 "" | "0" | "false" => false,
                 "1" | "true" => true,
                 _ => {
-                    return Err(
-                        "AGENTTERM_BACKGROUND_PTY 只能是 0、1、false 或 true".to_string()
-                    );
+                    return Err("AGENTTERM_BACKGROUND_PTY 只能是 0、1、false 或 true".to_string());
                 }
             },
             Err(std::env::VarError::NotPresent) => false,
@@ -192,7 +190,9 @@ impl BackgroundPtyService {
             None => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(BackgroundPtyError::internal("无法确认后台 PTY 的 Unix 进程组"));
+                return Err(BackgroundPtyError::internal(
+                    "无法确认后台 PTY 的 Unix 进程组",
+                ));
             }
         };
 
@@ -287,7 +287,10 @@ impl BackgroundPtyService {
     pub fn snapshot(&self, session_id: &str) -> Result<BackgroundPtySnapshot, BackgroundPtyError> {
         let session = self.session(session_id)?;
         let (view, output, _, _) = capture_snapshot(&session, None)?;
-        Ok(BackgroundPtySnapshot { session: view, output_base64: output })
+        Ok(BackgroundPtySnapshot {
+            session: view,
+            output_base64: output,
+        })
     }
 
     pub fn attach(
@@ -350,7 +353,9 @@ impl BackgroundPtyService {
                     pixel_width: 0,
                     pixel_height: 0,
                 })
-                .map_err(|error| BackgroundPtyError::internal(format!("无法调整 PTY 尺寸：{error}")))?;
+                .map_err(|error| {
+                    BackgroundPtyError::internal(format!("无法调整 PTY 尺寸：{error}"))
+                })?;
             state.rows = rows;
             state.cols = cols;
         }
@@ -448,10 +453,7 @@ impl BackgroundPtyService {
             .ok_or_else(|| BackgroundPtyError::conflict("NOT_FOUND", "后台 PTY 会话不存在"))
     }
 
-    fn ensure_running(
-        &self,
-        session: &ManagedPtySession,
-    ) -> Result<(), BackgroundPtyError> {
+    fn ensure_running(&self, session: &ManagedPtySession) -> Result<(), BackgroundPtyError> {
         let state = session
             .state
             .lock()
@@ -480,14 +482,17 @@ impl BackgroundPtyService {
             .lock()
             .map_err(|_| BackgroundPtyError::internal("后台 PTY 会话表暂时不可用"))?;
         for _ in 0..8 {
-            let token = crate::storage::random_token()
-                .map_err(|error| BackgroundPtyError::internal(format!("无法生成会话标识：{error}")))?;
+            let token = crate::storage::random_token().map_err(|error| {
+                BackgroundPtyError::internal(format!("无法生成会话标识：{error}"))
+            })?;
             let id = format!("pty-{}", &token[..24]);
             if !existing.contains_key(&id) {
                 return Ok(id);
             }
         }
-        Err(BackgroundPtyError::internal("无法生成唯一的后台 PTY 会话标识"))
+        Err(BackgroundPtyError::internal(
+            "无法生成唯一的后台 PTY 会话标识",
+        ))
     }
 }
 
@@ -578,9 +583,9 @@ fn ensure_running_state(state: &SessionState) -> Result<(), BackgroundPtyError> 
             "SESSION_EXITED",
             "后台 PTY 会话已退出",
         )),
-        BackgroundPtyState::StopFailed => Err(BackgroundPtyError::stop_unconfirmed(
-            "之前的停止结果未确认",
-        )),
+        BackgroundPtyState::StopFailed => {
+            Err(BackgroundPtyError::stop_unconfirmed("之前的停止结果未确认"))
+        }
     }
 }
 
@@ -620,12 +625,7 @@ fn capture_snapshot(
         .map_err(|_| BackgroundPtyError::internal("后台 PTY 输出缓存暂时不可用"))?;
     let view = background_pty_view(session, &state, &output);
     let (bytes, reset_required) = select_replay(&output, after_offset)?;
-    Ok((
-        view,
-        BASE64.encode(bytes),
-        reset_required,
-        after_offset,
-    ))
+    Ok((view, BASE64.encode(bytes), reset_required, after_offset))
 }
 
 #[derive(Default)]
@@ -705,40 +705,44 @@ fn spawn_watcher(session: &Arc<ManagedPtySession>) -> Result<(), BackgroundPtyEr
     let weak: Weak<ManagedPtySession> = Arc::downgrade(session);
     std::thread::Builder::new()
         .name("agenttermd-pty-watcher".into())
-        .spawn(move || loop {
-            let Some(session) = weak.upgrade() else {
-                break;
-            };
-            let outcome = {
-                let Ok(mut state) = session.state.lock() else {
+        .spawn(move || {
+            loop {
+                let Some(session) = weak.upgrade() else {
                     break;
                 };
-                if state.status != BackgroundPtyState::Running || state.stop_in_progress {
-                    break;
-                }
-                let Some(process) = state.process.as_mut() else {
-                    break;
-                };
-                process.poll_tree_exit()
-            };
-            match outcome {
-                Ok(Some(exit_code)) => {
-                    session.writer.block();
-                    let _ = wait_for_reader(&session.reader_done, DRAIN_TIMEOUT);
-                    if let Ok(mut state) = session.state.lock() {
-                        if state.status == BackgroundPtyState::Running && !state.stop_in_progress {
-                            state.status = BackgroundPtyState::Exited;
-                            state.exit_code = Some(exit_code);
-                            state.exit_reason = Some("exited".into());
-                            state.process = None;
-                        }
+                let outcome = {
+                    let Ok(mut state) = session.state.lock() else {
+                        break;
+                    };
+                    if state.status != BackgroundPtyState::Running || state.stop_in_progress {
+                        break;
                     }
-                    break;
-                }
-                Ok(None) => std::thread::sleep(Duration::from_millis(50)),
-                Err(error) => {
-                    eprintln!("agenttermd background PTY liveness check failed: {error}");
-                    std::thread::sleep(Duration::from_millis(250));
+                    let Some(process) = state.process.as_mut() else {
+                        break;
+                    };
+                    process.poll_tree_exit()
+                };
+                match outcome {
+                    Ok(Some(exit_code)) => {
+                        session.writer.block();
+                        let _ = wait_for_reader(&session.reader_done, DRAIN_TIMEOUT);
+                        if let Ok(mut state) = session.state.lock() {
+                            if state.status == BackgroundPtyState::Running
+                                && !state.stop_in_progress
+                            {
+                                state.status = BackgroundPtyState::Exited;
+                                state.exit_code = Some(exit_code);
+                                state.exit_reason = Some("exited".into());
+                                state.process = None;
+                            }
+                        }
+                        break;
+                    }
+                    Ok(None) => std::thread::sleep(Duration::from_millis(50)),
+                    Err(error) => {
+                        eprintln!("agenttermd background PTY liveness check failed: {error}");
+                        std::thread::sleep(Duration::from_millis(250));
+                    }
                 }
             }
         })
@@ -832,9 +836,7 @@ impl SessionProcess {
     }
 }
 
-fn terminate_process_tree(
-    process: &mut SessionProcess,
-) -> Result<Option<u32>, String> {
+fn terminate_process_tree(process: &mut SessionProcess) -> Result<Option<u32>, String> {
     #[cfg(windows)]
     {
         process.job.terminate();
@@ -1383,7 +1385,10 @@ mod tests {
         assert!(validate_input("").is_err());
         assert!(validate_input("ok").is_ok());
         let too_long = "x".repeat(MAX_INPUT_REQUEST_BYTES + 1);
-        assert_eq!(validate_input(&too_long).unwrap_err().code, "LIMIT_EXCEEDED");
+        assert_eq!(
+            validate_input(&too_long).unwrap_err().code,
+            "LIMIT_EXCEEDED"
+        );
     }
 
     #[test]
@@ -1422,8 +1427,14 @@ mod tests {
         assert_eq!(listed[0].state, BackgroundPtyState::StopFailed);
         assert!(listed[0].input_blocked);
         assert!(listed[0].stop_error.is_some());
-        assert_eq!(service.stop("pty-test").unwrap_err().code, "STOP_UNCONFIRMED");
-        assert_eq!(service.input("pty-test", "x").unwrap_err().code, "STOP_UNCONFIRMED");
+        assert_eq!(
+            service.stop("pty-test").unwrap_err().code,
+            "STOP_UNCONFIRMED"
+        );
+        assert_eq!(
+            service.input("pty-test", "x").unwrap_err().code,
+            "STOP_UNCONFIRMED"
+        );
         assert_eq!(
             service.resize("pty-test", 40, 120).unwrap_err().code,
             "STOP_UNCONFIRMED"
