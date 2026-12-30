@@ -1179,6 +1179,7 @@ fn team_plan_assignments() -> serde_json::Value {
     ])
 }
 
+#[allow(clippy::too_many_arguments)]
 fn team_codex_wire(
     task_id: &str,
     generation: u64,
