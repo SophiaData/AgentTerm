@@ -1,12 +1,6 @@
 // @vitest-environment jsdom
 
-import {
-  act,
-  cleanup,
-  render,
-  screen,
-  waitFor,
-} from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
@@ -326,9 +320,7 @@ describe("App interactions", () => {
       screen.queryByRole("radio", { name: "交接目标：跨项目目标" }),
     ).toBeNull();
 
-    await user.click(
-      screen.getByRole("radio", { name: "交接目标：接手目标" }),
-    );
+    await user.click(screen.getByRole("radio", { name: "交接目标：接手目标" }));
     await user.type(screen.getByLabelText("交接说明"), "继续核对发布清单");
     await user.click(screen.getByRole("button", { name: "放入目标草稿" }));
 
@@ -354,9 +346,7 @@ describe("App interactions", () => {
 
     act(() => pending.complete(true));
     await waitFor(() => expect(swProps.latest?.handoffDraft).toBeUndefined());
-    expect(
-      screen.getByText(/已把交接说明放入“接手目标”草稿/),
-    ).toBeTruthy();
+    expect(screen.getByText(/已把交接说明放入“接手目标”草稿/)).toBeTruthy();
   });
 
   it("cancels a pending draft handoff when the user leaves the session space", async () => {
@@ -376,17 +366,13 @@ describe("App interactions", () => {
     render(<App />);
 
     act(() => swProps.latest?.onOpenHandoff?.(source.info.id));
-    await user.click(
-      screen.getByRole("radio", { name: "交接目标：接手目标" }),
-    );
+    await user.click(screen.getByRole("radio", { name: "交接目标：接手目标" }));
     await user.type(screen.getByLabelText("交接说明"), "继续处理");
     await user.click(screen.getByRole("button", { name: "放入目标草稿" }));
     await waitFor(() => expect(swProps.latest?.handoffDraft).toBeTruthy());
 
     await user.click(screen.getByRole("button", { name: /看板：/ }));
-    expect(
-      await screen.findByText(/交接说明未放入目标草稿/),
-    ).toBeTruthy();
+    expect(await screen.findByText(/交接说明未放入目标草稿/)).toBeTruthy();
   });
 
   it("disables a selected handoff target as soon as that session exits", async () => {
@@ -409,9 +395,7 @@ describe("App interactions", () => {
     const view = render(<App />);
 
     act(() => swProps.latest?.onOpenHandoff?.(source.info.id));
-    await user.click(
-      screen.getByRole("radio", { name: "交接目标：接手目标" }),
-    );
+    await user.click(screen.getByRole("radio", { name: "交接目标：接手目标" }));
     await user.type(screen.getByLabelText("交接说明"), "继续处理");
     launcherSpy.mockReturnValue({
       ...launcherValue,

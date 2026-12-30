@@ -1,10 +1,5 @@
 // @vitest-environment jsdom
-import {
-  cleanup,
-  fireEvent,
-  render,
-  screen,
-} from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ActiveSession } from "../terminal/useLauncher";
@@ -14,10 +9,7 @@ type SessionOverrides = Partial<Omit<ActiveSession, "info">> & {
   info?: Partial<ActiveSession["info"]>;
 };
 
-function session(
-  id: string,
-  overrides: SessionOverrides = {},
-): ActiveSession {
+function session(id: string, overrides: SessionOverrides = {}): ActiveSession {
   return {
     info: {
       id,
@@ -126,9 +118,7 @@ describe("ManualHandoffDialog", () => {
       />,
     );
 
-    await user.click(
-      screen.getByRole("radio", { name: "交接目标：接手目标" }),
-    );
+    await user.click(screen.getByRole("radio", { name: "交接目标：接手目标" }));
     expect(
       (
         screen.getByRole("button", {

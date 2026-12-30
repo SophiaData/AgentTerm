@@ -23,7 +23,8 @@ type TargetOptions = {
 function workspaceKey(path: string): string {
   const normalized = displayPath(path).replace(/[\\/]+$/, "");
   const portable = normalized.replaceAll("\\", "/");
-  const windowsPath = /^[A-Za-z]:\//.test(portable) || portable.startsWith("//");
+  const windowsPath =
+    /^[A-Za-z]:\//.test(portable) || portable.startsWith("//");
   return windowsPath ? portable.toLowerCase() : portable;
 }
 
@@ -108,9 +109,7 @@ export function buildManualHandoffText(
 
 export function manualHandoffTextError(text: string): string | null {
   if (!text.trim()) return "请填写交接说明";
-  if (
-    new TextEncoder().encode(text).length > MAX_MANUAL_HANDOFF_TEXT_BYTES
-  ) {
+  if (new TextEncoder().encode(text).length > MAX_MANUAL_HANDOFF_TEXT_BYTES) {
     return "交接说明过长，请精简后再预览";
   }
   return null;

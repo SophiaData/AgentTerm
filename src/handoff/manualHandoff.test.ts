@@ -14,10 +14,7 @@ type SessionOverrides = Partial<Omit<ActiveSession, "info">> & {
   info?: Partial<ActiveSession["info"]>;
 };
 
-function session(
-  id: string,
-  overrides: SessionOverrides = {},
-): ActiveSession {
+function session(id: string, overrides: SessionOverrides = {}): ActiveSession {
   return {
     info: {
       id,
@@ -134,11 +131,7 @@ describe("manual session handoff", () => {
       info: { toolId: "claude", toolName: "Claude Code" },
     });
     const target = session("target", { label: "接手目标" });
-    const text = buildManualHandoffText(
-      source,
-      target,
-      "  第一行\r\n第二行  ",
-    );
+    const text = buildManualHandoffText(source, target, "  第一行\r\n第二行  ");
 
     expect(text).toContain("来源会话：排查来源（Claude Code）");
     expect(text).toContain("目标会话：接手目标（DeepSeek Harness）");
@@ -160,8 +153,6 @@ describe("manual session handoff", () => {
     expect(appendDraftText("", "交接")).toBe("交接");
     expect(appendDraftText("已有草稿", "交接")).toBe("已有草稿\n\n交接");
     expect(appendDraftText("已有草稿\n", "交接")).toBe("已有草稿\n\n交接");
-    expect(appendDraftText("已有草稿\n\n", "交接")).toBe(
-      "已有草稿\n\n交接",
-    );
+    expect(appendDraftText("已有草稿\n\n", "交接")).toBe("已有草稿\n\n交接");
   });
 });

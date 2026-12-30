@@ -79,11 +79,7 @@ export default function AcpRawSessionView({
   const snapshot = visible ? snapshotFeed.read() : null;
   const snapshotPhase = snapshot?.phase;
   const canEdit = Boolean(
-    visible &&
-    focused &&
-    running &&
-    !busy &&
-    snapshotPhase === "ready"
+    visible && focused && running && !busy && snapshotPhase === "ready",
   );
   const canSend = canEdit && !snapshot?.busy;
 
@@ -91,10 +87,7 @@ export default function AcpRawSessionView({
     if (!handoffDraft || lastHandoff.current === handoffDraft) return;
     if (
       handoffDraft.targetSessionId !== session.id ||
-      !sameWorkspacePath(
-        handoffDraft.targetProjectPath,
-        session.projectPath,
-      ) ||
+      !sameWorkspacePath(handoffDraft.targetProjectPath, session.projectPath) ||
       (handoffDraft.validate && !handoffDraft.validate())
     ) {
       lastHandoff.current = handoffDraft;

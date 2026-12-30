@@ -444,9 +444,7 @@ describe("DSH composer input and attachments", () => {
     );
     expect(complete).not.toHaveBeenCalled();
 
-    view.rerender(
-      <AcpComposer {...p} phase="ready" handoffDraft={request} />,
-    );
+    view.rerender(<AcpComposer {...p} phase="ready" handoffDraft={request} />);
     await waitFor(() => expect(input().value).toBe("待放入草稿"));
     expect(complete).toHaveBeenCalledExactlyOnceWith(true);
     expect(p.onSendPrompt).not.toHaveBeenCalled();

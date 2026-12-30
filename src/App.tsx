@@ -255,12 +255,7 @@ function DesktopApp() {
     ) {
       setHandoffSourceId(null);
     }
-  }, [
-    activeSpace,
-    handoffSource,
-    handoffSourceId,
-    launcher.closingId,
-  ]);
+  }, [activeSpace, handoffSource, handoffSourceId, launcher.closingId]);
 
   useEffect(() => {
     if (!handoffDraft) return;
@@ -569,10 +564,8 @@ function DesktopApp() {
         if (!currentSource || !currentTarget) return false;
         return (
           manualHandoffTargetError(currentSource, currentTarget, {
-            closingSource:
-              closingIdRef.current === currentSource.info.id,
-            closingTarget:
-              closingIdRef.current === currentTarget.info.id,
+            closingSource: closingIdRef.current === currentSource.info.id,
+            closingTarget: closingIdRef.current === currentTarget.info.id,
           }) === null
         );
       },
@@ -916,9 +909,7 @@ function DesktopApp() {
             onOutputActivity={activity.reportOutput}
             onUserInput={activity.reportInput}
             fileReference={closeConfirmation ? undefined : fileReference}
-            onOpenHandoff={
-              closeConfirmation ? undefined : openManualHandoff
-            }
+            onOpenHandoff={closeConfirmation ? undefined : openManualHandoff}
             handoffDraft={closeConfirmation ? undefined : handoffDraft}
             filesOpen={filesOpen && !!fileProject}
             filesDisabled={!fileProject}

@@ -191,9 +191,7 @@ export default function SessionWorkspace({
                   : undefined
               }
               onOpenHandoff={
-                onOpenHandoff
-                  ? () => onOpenHandoff(session.info.id)
-                  : undefined
+                onOpenHandoff ? () => onOpenHandoff(session.info.id) : undefined
               }
               handoffDisabled={handoffDisabled}
               handoffDraft={
