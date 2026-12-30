@@ -181,23 +181,24 @@ function respondsFor(calls, requestId) {
   );
 }
 
-function hasCompletedList(calls) {
-  const latestList = calls
-    .filter((call) => call.method === "acp/permissionList")
-    .at(-1);
-  return (
-    latestList?.settled === true &&
-    latestList.status === 200 &&
-    calls.every((call) => call.settled)
-  );
+function listCalls(calls) {
+  return calls.filter((call) => call.method === "acp/permissionList");
 }
 
 async function submitApproval(button, calls, requestId, doubleClick) {
   await button.waitFor({ state: "visible" });
-  await waitUntil(
-    async () => (await button.isEnabled()) && hasCompletedList(calls),
-    `ready approval list for ${requestId}`,
-  );
+  const completedLists = listCalls(calls).length;
+  await waitUntil(async () => {
+    const lists = listCalls(calls);
+    const latest = lists.at(-1);
+    return (
+      lists.length > completedLists &&
+      latest?.settled === true &&
+      latest.status === 200 &&
+      calls.every((call) => call.settled) &&
+      (await button.isEnabled())
+    );
+  }, `completed list refresh before ${requestId}`);
   if (doubleClick) {
     await button.evaluate((element) => {
       if (element.disabled) {
@@ -209,10 +210,19 @@ async function submitApproval(button, calls, requestId, doubleClick) {
   } else {
     await button.click();
   }
-  await waitUntil(
-    () => respondsFor(calls, requestId).length > 0,
-    `approval submission for ${requestId}`,
-  );
+  try {
+    await waitUntil(
+      () => respondsFor(calls, requestId).length > 0,
+      `approval submission for ${requestId}`,
+    );
+  } catch {
+    const observed = calls
+      .map((call) => `${call.method}:${call.status ?? "pending"}`)
+      .join(", ");
+    throw new Error(
+      `approval submission for ${requestId} was not observed (${observed})`,
+    );
+  }
   return respondsFor(calls, requestId)[0];
 }
 
