@@ -1,11 +1,19 @@
 # Testing policy
 
-## 2026-12-30 · 统一只读排障报告（任务 58，PR #241，最终 head 验证中）
+## 2026-12-30 · Windows 安装态 Teambition 排障报告验收（任务 60，进行中）
+
+- 复用现有 `windows-data-workbench` 与任务58已合入实现，不新增打包作业、产品测试后门或真实网络/账号。建模登记成功 UI 反馈出现后才进入报告步骤；多行限制/待核实输入比较兼容 UIA 的 CRLF/LF，并严格保持两行内容与顺序。
+- 原生 UIA 从任务卡打开“生成排障报告”，选择同一来源任务保留的 `RUNNING`/`SUCCESS` 两份查询 JSON 证据，填写合成人工结论、限制与待核实事项，提交后等待生成成功反馈，并通过“统一排障报告”实际产物行进入预览，核对人工内容、固定待复核、原生查询创建/续查与来源原文未复制。
+- 退出后解析任务账本与文档，断言 `readonlyQueryEvidence` 仅有同作业号的一个 `query` 根与一个 `refresh` 子项且父子正确；`diagnosticReports` 仅一条固定 `pendingReview` 记录，报告路径为真实 SHA 且项目内只有一个报告文件；报告只有一个查询组且为 `SUCCESS`，包含两份证据路径、真实 SHA、人工字段、结构化来源身份和原文未复制标记；生成报告前后账本仍为同一活动预留，未自动释放。
+- 本机未运行测试、构建、lint、格式、检查、安装或打包；完整验证交由独立 PR 的 GitHub Actions 与仅 Windows 的 `Build packages`，macOS 保持暂停。
+
+## 2026-12-30 · 统一只读排障报告（任务 58，PR #241 已合入）
 
 - Rust 文档回归覆盖可选字段旧日志哈希兼容与追加校验、规范查询文件名/内容摘要/登记哈希、固定十字段、不完整成功拒绝、大小写哈希兼容、旧版 `ERROR` 缺错误原因仍可刷新且报告严格解析拒绝、篡改/跨任务/过期版本拒绝、`RUNNING → SUCCESS` 合并与全部查证线索保留、多跳续查同结果幂等且旧 lineage 不变、不同原生根/不同作业号/手工或旧版证据拒绝追认，以及同内容幂等、冲突覆盖拒绝、32 个产物上限和路径/链接防护。
 - Rust 命令回归覆盖 runtime 忙态、owner、账本与文档 revision、原生来源登记/旧证据不可追认、普通文档改版后保留已取得作业号且明确禁止重放、报告生成与只读 `read_diagnostic_report`（不要求 owner 写租约但核验任务/代次/文档 revision/记录/真实文件 SHA/证据归属）以及只读报告读取对失效证据失败关闭。
 - 前端回归覆盖任务卡“生成排障报告”入口、原生/未核实来源提示、人工结论/限制/待核实输入、提交携带账本与文档 revision、`dispatchActive` 禁用、账本/文档/任务变化清空旧草稿，以及旧版证据刷新仍可用且提示续查结果保持未核实。
-- 本机未运行测试、构建、lint、格式、检查、安装或打包；完整验证交由独立 PR #241 的 GitHub Actions，macOS 保持暂停。测试只使用隔离文档与合成证据，不访问真实账号、会话、日志、Cookie、Token、生产查询或写入。`71ba0008f45d86d0b0d270cd7afa227442155694` 的 Project quality `52705353261` 已通过（`changes`、`frontend`、`rust-windows` 成功，macOS 跳过）；最终文档 head 的 Project quality 与仅 Windows 的 Build packages 继续跟踪。沉淀：无。
+- 本机未运行测试、构建、lint、格式、检查、安装或打包；完整验证交由独立 PR #241 的 GitHub Actions，macOS 保持暂停。测试只使用隔离文档与合成证据，不访问真实账号、会话、日志、Cookie、Token、生产查询或写入。
+- 最终结果：PR head `beeab5fa493a8212f11bdc3eb9425b24efd5a0aa` 的 Project quality `52706633225` 通过（`changes`、`frontend`、`rust-windows` 成功，macOS 跳过）；仅 Windows、关闭 TUI/npm/prerelease 的 Build packages `52706711656` 通过，`desktop (windows-latest)`、`windows-codex-reference` 与 `windows-data-workbench` 成功；[PR #241](https://github.com/SophiaData/AgentTerm/pull/241) 已合入 `main`（`f17524b04f07704734d4c942c252a8cb6edfc51a`），主线 Project quality `52709368716` 成功，macOS 跳过。沉淀：无。
 
 ## 2026-12-30 · Windows 安装态 Teambition 只读数据任务验收（任务 57，PR #240 已合入）
 

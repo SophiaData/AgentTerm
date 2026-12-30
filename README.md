@@ -10,7 +10,9 @@ Windows 首次运行时可能出现 SmartScreen 提示。
 截至 2026-12-30，Windows NSIS 安装态的桌面启动、daemon、移动资源、数据工作台、
 真实 CLI 回环、会话恢复和运行中资源采样已由 GitHub Actions 验证。任务 57 的 Windows
 安装态 Teambition 来源导入、显式确认、只读查询与续查、六份建模产物验收已在 Build packages
-通过并随 [PR #240](https://github.com/SophiaData/AgentTerm/pull/240) 合入 `main`。macOS 验证按当前项目安排暂停。
+通过并随 [PR #240](https://github.com/SophiaData/AgentTerm/pull/240) 合入 `main`；任务 58 的统一只读排障报告
+也已通过 [PR #241](https://github.com/SophiaData/AgentTerm/pull/241) 合入。任务 60 的 Windows 安装态排障报告验收由独立
+PR 和 Build packages 继续跟踪。macOS 验证按当前项目安排暂停。
 
 [下载最新测试版](https://github.com/SophiaData/AgentTerm/releases) ·
 [查看当前开发状态](docs/tasks.md) ·
@@ -123,6 +125,8 @@ agentterm workflow snapshot \
 增加并验证数据库级只读约束后再开放；现有 SQL 文本检查不足以代替数据库权限边界。
 
 原生只读查询的创建与续查会在任务文档中登记来源；旧版或手工登记的同名查询 JSON 仍可按原作业号显式核实，但来源和续查结果保持未核实，不会追认为原生查询。排障报告由后端按规范文件名、内容摘要、登记哈希和严格字段核验后从同一查询键的 `RUNNING → SUCCESS` 合并结果派生并保留全部查证线索，只读报告接口供后续独立 reviewer 核验；生成失败不会写入或覆盖报告文件。
+
+Windows NSIS 安装态排障报告验收正在扩展 `windows-data-workbench`：在 Teambition 来源任务保留 `RUNNING` / `SUCCESS` 两份原生查询证据后，通过任务卡正常入口选择两份证据、填写合成人工结论/限制/待核实事项并生成报告，从实际产物入口预览；退出后核对统一查询分组、原生创建与续查父子关联、真实 SHA、固定待复核、同一任务未自动释放、来源原文未混入报告且没有重复提交或重复报告文件。验收只使用隔离本地网关与合成数据。
 
 ## 本地开发
 

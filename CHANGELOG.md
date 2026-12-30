@@ -2,11 +2,19 @@
 
 > 给老板看的白话流水账：每完成一个功能记一条，新条目在最上面。
 
-## 未发布：统一只读排障报告（任务 58）
+## 未发布：Windows 安装态 Teambition 统一排障报告验收（任务 60，进行中）
+
+- 复用现有 `windows-data-workbench`：建模草稿登记成功后，通过任务卡正常入口勾选同一任务的 `RUNNING` 与 `SUCCESS` 两份原生查询证据，填写合成人工结论、限制与待核实事项，生成统一 Markdown 报告并从实际产物入口预览。
+- 多行表单比较兼容 WebView2 UIA 的 CRLF 与 LF，保持两行内容与顺序严格一致；首次保留普通计划入口，查询、续查、建模与报告仍不增加本地测试或生产测试后门。
+- 退出后解析任务账本和任务文档，断言 `readonlyQueryEvidence` 含一个 `query` 根和一个 `refresh` 子项且父子/作业号关联正确；`diagnosticReports` 仅一条固定 `pendingReview` 记录，报告文件按真实 SHA 命名且无重复，统一分组为 `SUCCESS`，保留两份证据路径与 SHA、人工字段、原生来源标签、来源身份和原文未复制标记；生成报告前后活动任务仍为同一预留，未自动释放。
+- 本机未运行测试、构建、lint、格式、检查、安装或打包；完整验证交由独立 PR 的 Project quality 和仅 Windows `Build packages`（关闭 TUI/npm/prerelease），macOS 保持暂停。
+
+## 未发布：统一只读排障报告（任务 58，PR #241 已合入）
 
 - 工作台任务卡新增「生成排障报告」正常入口：用户选择当前任务已登记的查询证据 JSON，填写人工排查结论、限制和待核实事项；报告固定由后端标记为待复核，不把人工输入伪装成已复核或系统核实，也不会完成、解锁、回写或重发查询。
 - 后端只接纳规范 `agentterm-readonly-query-<sha256>.json` 文件名、登记哈希、真实文件 SHA 和严格字段全部一致的证据；拒绝不完整成功、篡改、跨任务、过期版本和冲突成功结果。原生查询创建/续查登记来源，旧版或手工同名 JSON 仍可显式按作业号核实但保持来源未核实；同一查询时间、范围、SQL 哈希和作业号合并 `RUNNING → SUCCESS` 并保留全部查证线索。
 - 报告与任务文档在同一个文档锁边界内原子登记，输出根目录的 `agentterm-diagnostic-report-<sha256>.md`，包含可选 Teambition 结构化来源身份（不复制原文）、时间/范围/引擎、作业/行数/字符数/结果哈希、结论、限制、待复核标记和证据路径；同内容幂等、不同内容拒绝覆盖、受 32 个产物上限和有界输入/路径逃逸校验约束。新增只读 `read_diagnostic_report` 供后续独立 reviewer 核验任务/代次/文档 revision、报告记录、真实文件 SHA 和证据归属。补齐 Rust/前端回归并同步架构、测试、任务台账、日志与交接记录；本机未运行测试、构建、lint、格式、检查、安装或打包，完整验证交由独立 PR 的 GitHub Actions，macOS 保持暂停。
+- 最终结果：PR head `beeab5fa493a8212f11bdc3eb9425b24efd5a0aa` 的 Project quality `52706633225` 成功（`changes`、`frontend`、`rust-windows` 通过，macOS 跳过）；仅 Windows、关闭 TUI/npm/prerelease 的 Build packages `52706711656` 成功，`desktop (windows-latest)`、`windows-codex-reference` 与 `windows-data-workbench` 全部通过；[PR #241](https://github.com/SophiaData/AgentTerm/pull/241) 已合入 `main`（`f17524b04f07704734d4c942c252a8cb6edfc51a`），主线 Project quality `52709368716` 成功。
 
 ## 未发布：Windows 安装态 Teambition 只读数据任务验收（任务 57，PR #240 已合入）
 

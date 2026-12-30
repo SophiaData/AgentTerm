@@ -211,7 +211,7 @@ function Set-FormText($window, [string] $name, [string] $value) {
   [System.Windows.Forms.SendKeys]::SendWait('^a')
   [System.Windows.Forms.SendKeys]::SendWait('^v')
   $deadline = (Get-Date).AddSeconds(5)
-  while ($pattern.Current.Value -ne $value) {
+  while ($pattern.Current.Value.Replace("`r`n", "`n") -ne $value.Replace("`r`n", "`n")) {
     if ((Get-Date) -ge $deadline) { throw "Form field did not accept the pasted value: $name" }
     Start-Sleep -Milliseconds 100
   }
@@ -381,6 +381,67 @@ function Open-QueryEvidence($window) {
   Invoke-DataButton $label '查看内容'
 }
 
+function Open-ArtifactPreview($window, [string] $name) {
+  $condition = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, $name)
+  $deadline = (Get-Date).AddSeconds(20)
+  do {
+    $labels = $window.FindAll([System.Windows.Automation.TreeScope]::Descendants, $condition)
+    foreach ($candidate in $labels) {
+      $row = $candidate
+      $walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
+      while ($row -and $row.Current.ControlType -ne [System.Windows.Automation.ControlType]::ListItem) {
+        $row = $walker.GetParent($row)
+      }
+      if ($row) {
+        Invoke-DataButton $row '查看内容'
+        return
+      }
+    }
+    Start-Sleep -Milliseconds 250
+  } while ((Get-Date) -lt $deadline)
+  throw "Artifact row not found: $name"
+}
+
+function Set-ReportEvidenceCheckboxes($window) {
+  $type = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::CheckBox)
+  $deadline = (Get-Date).AddSeconds(20)
+  do {
+    $boxes = $window.FindAll([System.Windows.Automation.TreeScope]::Descendants, $type)
+    $evidenceBoxes = @($boxes | Where-Object { $_.Current.Name -match '只读数据查询证据 JSON|agentterm-readonly-query-[0-9a-f]{64}\.json' })
+    if ($evidenceBoxes.Count -eq 2) { break }
+    Start-Sleep -Milliseconds 250
+  } while ((Get-Date) -lt $deadline)
+  if ($evidenceBoxes.Count -ne 2) {
+    Write-Output ('UIA report checkbox names: ' + (($boxes | ForEach-Object { $_.Current.Name }) -join ' | '))
+    throw "Expected two query evidence checkboxes, found $($evidenceBoxes.Count)"
+  }
+  foreach ($box in $evidenceBoxes) {
+    $toggle = $null
+    if (-not $box.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$toggle)) {
+      throw 'Query evidence checkbox state was unavailable'
+    }
+    if ($toggle.Current.ToggleState -eq [System.Windows.Automation.ToggleState]::On) { continue }
+    $scroll = $null
+    if ($box.TryGetCurrentPattern([System.Windows.Automation.ScrollItemPattern]::Pattern, [ref]$scroll)) {
+      $scroll.ScrollIntoView()
+    }
+    if ([ProbeWindow]::GetForegroundWindow() -ne $desktop.MainWindowHandle) {
+      [void] [ProbeWindow]::SetForegroundWindow($desktop.MainWindowHandle)
+      Start-Sleep -Milliseconds 200
+    }
+    $point = New-Object System.Windows.Point
+    if (-not $box.TryGetClickablePoint([ref]$point) -or
+        -not [ProbeWindow]::ClickWithinWindow($desktop.MainWindowHandle, [int]$point.X, [int]$point.Y)) {
+      throw 'Cannot click a query evidence checkbox for the diagnostic report'
+    }
+    $boxDeadline = (Get-Date).AddSeconds(10)
+    while ($toggle.Current.ToggleState -ne [System.Windows.Automation.ToggleState]::On) {
+      if ((Get-Date) -ge $boxDeadline) { throw 'Query evidence checkbox did not become checked' }
+      Start-Sleep -Milliseconds 100
+    }
+  }
+}
+
 function Test-DataWorkbench($window) {
   if ([ProbeWindow]::GetForegroundWindow() -ne $desktop.MainWindowHandle) {
     [void] [ProbeWindow]::SetForegroundWindow($desktop.MainWindowHandle)
@@ -506,11 +567,36 @@ function Test-DataWorkbench($window) {
     Start-Sleep -Milliseconds 100
   }
   Invoke-DataButton $window '校验词根并生成本地交付包'
+  Wait-Text $window '建模设计、字段、调度和 SQL 草稿已生成并登记为任务产物。' 45
   $deadline = (Get-Date).AddSeconds(45)
   while (-not (Get-ChildItem -LiteralPath (Join-Path $data 'project') -Filter 'agentterm-model-*-design.md' -File)) {
     if ((Get-Date) -ge $deadline) { throw 'Modeling delivery did not produce a design artifact' }
     Start-Sleep -Milliseconds 250
   }
+
+  $ledgerBeforeReport = (Get-Item -LiteralPath $ledgerPath).Length
+  Invoke-DataButton $window '生成排障报告'
+  Set-ReportEvidenceCheckboxes $window
+  Set-FormText $window '人工排查结论' 'Synthetic manual conclusion based on the retained evidence'
+  Set-FormText $window '限制（每行一项）' "Synthetic limit one`nSynthetic limit two"
+  Set-FormText $window '待核实事项（每行一项）' "Synthetic pending item one`nSynthetic pending item two"
+  Invoke-DataButton $window '生成并登记排障报告'
+  Wait-Text $window '排障报告已生成并登记为任务产物，固定标记为待复核。' 45
+  if ((Get-Item -LiteralPath $ledgerPath).Length -ne $ledgerBeforeReport) {
+    throw 'Generating the diagnostic report changed the task ledger or released the active task'
+  }
+  [void] (Wait-Button $window '取消这项任务' 15)
+  Open-ArtifactPreview $window '统一排障报告'
+  Wait-Text $window '已核对版本的内容' 20
+  Wait-TextContaining $window '只读异常排查报告' 20
+  Wait-TextContaining $window 'Synthetic manual conclusion based on the retained evidence' 20
+  Wait-TextContaining $window 'Synthetic limit one' 20
+  Wait-TextContaining $window 'Synthetic pending item one' 20
+  Wait-TextContaining $window '待复核：是（后端固定派生，不能通过表单设为已复核）' 20
+  Wait-TextContaining $window '原生查询创建' 20
+  Wait-TextContaining $window '原生查询续查' 20
+  Wait-TextContaining $window '来源原文：未复制到本报告' 20
+  Write-Output 'Windows Teambition diagnostic report was generated once, previewed from its artifact, and remained pending review on the same active task'
 }
 
 function Assert-TerminalFocus($desktop) {
