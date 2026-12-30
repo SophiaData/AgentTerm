@@ -176,6 +176,7 @@ pub fn run() {
             task_commands::task_history_detail,
             task_commands::preview_task_history_artifact,
             task_commands::create_workbench_task,
+            task_commands::reserve_teambition_plan,
             task_commands::enqueue_workbench_task,
             task_commands::attach_queued_task_plan,
             task_commands::prepare_and_promote_next_queued_workbench_task,

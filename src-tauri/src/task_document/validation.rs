@@ -12,7 +12,8 @@ use super::{
     Artifact, Assignment, AttemptEvent, AttemptState, AuthorizationRecord, Document,
     EVIDENCE_CHECKER_VERSION, ExternalReceipt, FILE_LIMIT, MANUAL_VERIFIED_FAILED,
     MANUAL_VERIFIED_SUCCEEDED, ManualReconciliation, ProcessIdentity, SessionLink,
-    TEAM_EVIDENCE_CHECKER_VERSION, TaskPlan, hash, invalid, io_error, safe_relative, text,
+    TEAM_EVIDENCE_CHECKER_VERSION, TaskPlan, TaskSourceIdentity, hash, invalid, io_error,
+    safe_relative, text,
 };
 
 fn valid_sha(value: &str) -> bool {
@@ -191,6 +192,31 @@ pub fn validate_new_plan(plan: &TaskPlan) -> Result<(), String> {
     validate_roots(plan)?;
     Ok(())
 }
+
+pub(crate) fn validate_source_identity(source: &TaskSourceIdentity) -> Result<(), String> {
+    let valid_segment = |value: &str| {
+        !value.is_empty()
+            && value.len() <= 80
+            && value.bytes().all(|byte| byte.is_ascii_alphanumeric())
+    };
+    if !text(&source.board_task_id, 1024)
+        || source.source_system != "teambition"
+        || !valid_segment(&source.source_organization_id)
+        || !valid_segment(&source.source_project_id)
+        || !valid_segment(&source.source_task_id)
+        || !text(&source.title, 8192)
+        || source.description.as_ref().is_some_and(|description| {
+            description.is_empty() || description.len() > 64 * 1024 || description.contains('\0')
+        })
+    {
+        return Err("来源任务身份无效或超出范围".into());
+    }
+    if serde_json::to_vec(source).map_err(|_| invalid())?.len() > 128 * 1024 {
+        return Err("来源任务资料序列化后超出 128 KiB 上限".into());
+    }
+    Ok(())
+}
+
 pub(super) fn validate_plan(plan: &TaskPlan) -> Result<(), String> {
     if !text(&plan.task_id, 1024)
         || plan.generation == 0
@@ -602,6 +628,12 @@ pub(super) fn validate_session_link(link: &SessionLink) -> Result<(), String> {
 }
 pub(super) fn validate_document(document: &Document) -> Result<(), String> {
     validate_plan(&document.plan)?;
+    if let Some(source) = &document.source {
+        validate_source_identity(source)?;
+        if document.plan.task_id != super::teambition_plan_task_id(&source.board_task_id) {
+            return Err(invalid());
+        }
+    }
     if document.revision == 0
         || document.events.len() > 128
         || document.artifacts.len() > 32

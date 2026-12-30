@@ -216,6 +216,9 @@ pub fn handoff_workbench_task(
         .external_receipts
         .iter()
         .any(|receipt| receipt.is_unresolved());
+    if document.source.is_some() {
+        return Err("来源看板任务已绑定当前计划，不能再次导入看板".into());
+    }
     if !active.phase.is_reserved()
         || !document.events.is_empty()
         || pending_external_receipt

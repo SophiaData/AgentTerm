@@ -127,6 +127,24 @@ pub fn create_workbench_task(
 }
 
 #[tauri::command(async)]
+pub fn reserve_teambition_plan(
+    state: tauri::State<'_, TaskLedgerState>,
+    projects: tauri::State<'_, ProjectStore>,
+    board_task_id: String,
+    expected_board_revision: u64,
+    expected_ledger_revision: u64,
+    input: PlanInput,
+) -> Result<WorkbenchView, String> {
+    state.reserve_teambition_plan(
+        &projects,
+        &board_task_id,
+        expected_board_revision,
+        expected_ledger_revision,
+        input,
+    )
+}
+
+#[tauri::command(async)]
 #[allow(clippy::too_many_arguments)] // Tauri injects state beside the IPC args.
 pub fn enqueue_workbench_task(
     state: tauri::State<'_, TaskLedgerState>,
@@ -208,17 +226,7 @@ pub fn attach_task_plan(
     expected_revision: u64,
     input: PlanInput,
 ) -> Result<WorkbenchView, String> {
-    let (snapshot, store) = state.current_store(&task_id, generation, expected_revision, true)?;
-    let active = snapshot
-        .active
-        .as_ref()
-        .ok_or_else(|| "没有当前主任务".to_string())?;
-    if !active.phase.is_reserved() || active.project_id != input.project_id {
-        return Err("仅可为当前未派发任务补全计划".into());
-    }
-    let plan = state.plan_input(&projects, input, task_id, generation)?;
-    store.create(plan)?;
-    state.workbench()
+    state.attach_plan(&projects, &task_id, generation, expected_revision, input)
 }
 
 #[tauri::command(async)]

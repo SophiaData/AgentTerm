@@ -7,6 +7,20 @@ export type MainTask = {
   recoveryRequired: boolean;
 };
 export type Step = { id: string; title: string; assignee: string };
+export type TaskSourceIdentity = {
+  boardTaskId: string;
+  sourceSystem: string;
+  sourceOrganizationId: string;
+  sourceProjectId: string;
+  sourceTaskId: string;
+  title: string;
+  description?: string | null;
+};
+export type TeambitionPlanSource = TaskSourceIdentity & {
+  projectId: string;
+  boardRevision: number;
+  ledgerRevision: number;
+};
 export type Assignment = {
   title: string;
   assignee: string;
@@ -97,6 +111,7 @@ export type ExternalReceiptReconciliation = {
 export type TaskDocument = {
   revision: number;
   evidence?: EvidenceGate | null;
+  source?: TaskSourceIdentity | null;
   plan: {
     taskId: string;
     generation: number;
@@ -215,6 +230,34 @@ export function emptyPlan(): PlanInput {
     scope: "",
     outputDir: ".",
   };
+}
+
+export const TEAMBITION_PLAN_TASK_PREFIX = "teambition-plan:";
+
+export function parseTeambitionSourceId(value: string | null | undefined): {
+  sourceOrganizationId: string;
+  sourceProjectId: string;
+  sourceTaskId: string;
+} | null {
+  if (!value) return null;
+  const parts = value.split("/");
+  if (
+    parts.length !== 3 ||
+    parts.some((part) => !/^[A-Za-z0-9]{1,80}$/.test(part))
+  ) {
+    return null;
+  }
+  return {
+    sourceOrganizationId: parts[0],
+    sourceProjectId: parts[1],
+    sourceTaskId: parts[2],
+  };
+}
+
+export function isTeambitionPlanTaskId(
+  taskId: string | null | undefined,
+): boolean {
+  return Boolean(taskId && /^teambition-plan:[0-9a-f]{64}$/.test(taskId));
 }
 
 /** Only auto-select when there is exactly one choice and no prior selection. */

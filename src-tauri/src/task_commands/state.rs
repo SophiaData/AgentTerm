@@ -8,7 +8,7 @@ use super::{
 use crate::projects::ProjectStore;
 use crate::task_dispatch::DispatchRuntime;
 use crate::task_document::{
-    ArtifactPreview, DocumentStore, ExternalReceipt, Step, TaskPlan,
+    ArtifactPreview, DocumentStore, ExternalReceipt, Step, TaskPlan, TaskSourceIdentity,
     validate_manual_reconciliation_input,
 };
 use crate::task_ledger::{
@@ -105,6 +105,14 @@ impl TaskLedgerState {
         Ok(())
     }
 
+    fn workflow_database_path(&self) -> Result<PathBuf, String> {
+        self.workflow_database
+            .lock()
+            .map_err(|_| "工作流数据库路径不可用".to_string())?
+            .clone()
+            .ok_or_else(|| "工作流数据库尚未配置，无法校验来源任务".to_string())
+    }
+
     pub(super) fn check_workflow_slot(&self) -> Result<(), LedgerError> {
         let configured = self
             .workflow_database
@@ -196,6 +204,9 @@ impl TaskLedgerState {
         task_id: &str,
         project_id: &str,
     ) -> Result<TaskLedgerView, String> {
+        if crate::task_document::is_teambition_plan_task_id(task_id) {
+            return Err("来源任务标识由排障计划专用入口管理，不能普通占用".into());
+        }
         if !projects
             .list()?
             .iter()
@@ -761,6 +772,113 @@ impl TaskLedgerState {
         Ok(plan)
     }
 
+    pub(super) fn reserve_teambition_plan(
+        &self,
+        projects: &ProjectStore,
+        board_task_id: &str,
+        expected_board_revision: u64,
+        expected_ledger_revision: u64,
+        input: PlanInput,
+    ) -> Result<WorkbenchView, String> {
+        let database = self.workflow_database_path()?;
+        let task_id = crate::task_document::teambition_plan_task_id(board_task_id);
+        let mut plan = self.plan_input(projects, input, task_id.clone(), 1)?;
+        let project_id = plan.project_id.clone();
+        let runtime = self
+            .runtime
+            .active
+            .lock()
+            .map_err(|_| "受控派发状态不可用".to_string())?;
+        if runtime.is_some() {
+            return Err("受控执行正在运行，不能预留新任务".into());
+        }
+        let mut validated = None;
+        let mut failure = None;
+        let snapshot = self
+            .ledger_without_notification()?
+            .claim_checked_at_revision(
+                &task_id,
+                &project_id,
+                &self.owner_id,
+                expected_ledger_revision,
+                || {
+                    let source = match agentterm_core::repository::SqliteBoardRepository::validate_teambition_plan_source_at(
+                        &database,
+                        board_task_id,
+                        &project_id,
+                        expected_board_revision,
+                    ) {
+                        Ok(source) => source,
+                        Err(agentterm_core::repository::RepositoryError::StaleRevision) => {
+                            failure = Some("来源看板版本已变化，请重新读取".into());
+                            return Err(LedgerError::DocumentGate);
+                        }
+                        Err(error) => {
+                            failure = Some(error.to_string());
+                            return Err(LedgerError::DocumentGate);
+                        }
+                    };
+                    let identity = task_source_identity(source.clone());
+                    if let Err(error) =
+                        crate::task_document::validate_source_identity(&identity)
+                    {
+                        failure = Some(error);
+                        return Err(LedgerError::DocumentGate);
+                    }
+                    validated = Some(source);
+                    self.check_workflow_slot().map_err(|error| {
+                        failure = Some(error.to_string());
+                        LedgerError::DocumentGate
+                    })
+                },
+            )
+            .map_err(|error| failure.unwrap_or_else(|| error.to_string()))?;
+        let persisted = (|| -> Result<bool, String> {
+            plan.generation = snapshot.generation;
+            let source = task_source_identity(
+                validated.ok_or_else(|| "来源看板任务校验未完成".to_string())?,
+            );
+            let store = self.document_store(&task_id, snapshot.generation)?;
+            store
+                .create_with_source_without_notification(plan, Some(source))
+                .map(|(_, changed)| changed)
+        })();
+        drop(runtime);
+        self.notify_workbench_change_if(true);
+        persisted.map_err(|error| {
+            format!("来源计划已占用但任务文档落盘失败；请取消当前预留后重新从看板进入：{error}")
+        })?;
+        self.workbench()
+    }
+
+    pub(super) fn attach_plan(
+        &self,
+        projects: &ProjectStore,
+        task_id: &str,
+        generation: u64,
+        expected_revision: u64,
+        input: PlanInput,
+    ) -> Result<WorkbenchView, String> {
+        let (snapshot, store) = self.current_store(task_id, generation, expected_revision, true)?;
+        let active = snapshot
+            .active
+            .as_ref()
+            .ok_or_else(|| "没有当前主任务".to_string())?;
+        if !active.phase.is_reserved() || active.project_id != input.project_id {
+            return Err("仅可为当前未派发任务补全计划".into());
+        }
+        let plan = self.plan_input(projects, input, task_id.to_owned(), generation)?;
+        let source = if store.exists() {
+            store.snapshot()?.source
+        } else if crate::task_document::is_teambition_plan_task_id(task_id) {
+            return Err("来源任务计划尚未落档，请取消当前预留后从看板重新进入".into());
+        } else {
+            None
+        };
+        store.create_with_source(plan, source)?;
+        self.workbench()
+    }
+
     pub(super) fn create_task(
         &self,
         projects: &ProjectStore,
@@ -1117,6 +1235,20 @@ impl TaskLedgerState {
         drop(runtime);
         self.notify_workbench_change_if(true);
         self.workbench()
+    }
+}
+
+fn task_source_identity(
+    source: agentterm_core::repository::TeambitionPlanSource,
+) -> TaskSourceIdentity {
+    TaskSourceIdentity {
+        board_task_id: source.board_task_id,
+        source_system: "teambition".into(),
+        source_organization_id: source.source_organization_id,
+        source_project_id: source.source_project_id,
+        source_task_id: source.source_task_id,
+        title: source.title,
+        description: source.description,
     }
 }
 
