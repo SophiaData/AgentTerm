@@ -2,13 +2,20 @@
 
 > 给老板看的白话流水账：每完成一个功能记一条，新条目在最上面。
 
+## 未发布：主任务历史只读回看（进行中）
+
+- 工作台新增主任务历史列表与只读详情：从固定账本目录的任务文档日志派生历史，不改变当前主任务占用权威；同一 `taskId` 的不同 `generation` 独立分页展示，按文件更新时间倒序和规范文件名稳定排序。
+- 历史项展示更新时间、工作范围、负责人、事件与产物数量、末次可核验状态和证据状态；前端使用当前快照的 `taskId`、`generation`、`projectId` 三项精确匹配标记账本当前项，不推断完成或取消。
+- 详情展示计划、事件、产物和证据状态，证据由既有 `evidence-gate-v1` 检查器核验，产物只读预览复用已校验记录且不提供查询刷新。历史扫描只收集规范日志名与元数据，按页按需验证，坏日志、身份不符或符号链接项单独计入不可读数量，锁与归档不进入历史，原文件不修改。
+- 回归覆盖同 ID 不同代、稳定翻页、账本字节不变、混合坏文件与链接、旧可选字段、证据与产物变化、只读预览，以及前端原账本匹配与过期详情响应丢弃。本机未运行测试、构建、lint、格式、检查、安装或打包；独立 PR 与 GitHub Actions 验证尚未完成，当前状态为进行中，macOS 保持暂停。
+
 ## 未发布：自动团队流程支持 Codex 会话
 
 - 自动拆解、补充回复、恢复后继续与后端团队接力按任务关联的 Claude Code 或 Codex 会话分派；Agy、会话不匹配、跨项目、旧 revision 等仍拒绝。
 - Codex 团队回报复用结构化 JSONL 校验，按线程启动、轮次开始、完成事件和完成顺序解析；缺少完成标记、半行或非法 JSON、事件乱序及完成后的尾随事件进入未核实，不当作成功。
 - 回归使用隔离假 CLI 覆盖只读沙箱、Web 搜索关闭、禁用子代理、JSON 输出、四个全新会话顺序和 session hash 不落原始 ID；另覆盖 Codex 自动拆解、等待补充、继续运行、切换 CLI 拒绝及按所选 CLI 显示费用。全程不涉及真实登录、账号、Cookie、Token 或线上模型。
 - 本机未运行测试、构建、lint、格式、检查、安装或打包，完整验证交由本 PR 的 GitHub Actions；macOS 保持暂停。
-- [PR #233](https://github.com/SophiaData/AgentTerm/pull/233) 的源码提交 `26221f18a11db3aea6362249b3d9ed73ace4668e` 已通过 [Project quality 52648893589](https://github.com/SophiaData/AgentTerm/actions/runs/52648893589)，等待主会话复审与合并。
+- [PR #233](https://github.com/SophiaData/AgentTerm/pull/233) 已合入 `main`（`83c5247f136eacadcc06c30bb075e909fe0fd439`）；最终源码提交 `d8920a81d4abb6233d8ab16a027b14cb404daee3` 的 [Project quality 52650855394](https://github.com/SophiaData/AgentTerm/actions/runs/52650855394) 与主线 [Project quality 52651843734](https://github.com/SophiaData/AgentTerm/actions/runs/52651843734) 全部启用项通过，macOS 保持暂停。
 
 ## 未发布：Hologres 只读查询硬门核验（暂不启用）
 

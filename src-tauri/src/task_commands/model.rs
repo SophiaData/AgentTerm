@@ -1,4 +1,4 @@
-use crate::task_document::Document;
+use crate::task_document::{AttemptState, Document};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Serialize)]
@@ -16,6 +16,71 @@ pub struct TaskLedgerView {
     pub revision: u64,
     pub generation: u64,
     pub active: Option<ActiveTaskView>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TaskHistoryCursor {
+    pub modified_at_ms: u64,
+    pub file_name: String,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum TaskHistoryEvidenceState {
+    NotRecorded,
+    Recorded,
+    Unverified,
+    Verified,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskHistoryItemView {
+    pub task_id: String,
+    pub generation: u64,
+    pub revision: u64,
+    pub project_id: String,
+    pub goal: String,
+    pub owner: String,
+    pub scope: String,
+    pub modified_at_ms: u64,
+    pub latest_event_state: Option<AttemptState>,
+    pub event_count: usize,
+    pub artifact_count: usize,
+    pub evidence_state: TaskHistoryEvidenceState,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskHistoryPageView {
+    pub items: Vec<TaskHistoryItemView>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<TaskHistoryCursor>,
+    pub total: usize,
+    pub unreadable_count: usize,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum TaskHistoryArtifactState {
+    Verified,
+    Unverified,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskHistoryArtifactView {
+    pub artifact_id: String,
+    pub state: TaskHistoryArtifactState,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskHistoryDetailView {
+    pub document: Document,
+    pub evidence_state: TaskHistoryEvidenceState,
+    pub artifacts: Vec<TaskHistoryArtifactView>,
 }
 
 #[derive(Debug, Serialize)]

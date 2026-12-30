@@ -1,6 +1,6 @@
 # 自动团队流程支持 Codex 会话（任务 50）
 
-- 状态：实现、文档与独立 [PR #233](https://github.com/SophiaData/AgentTerm/pull/233) 已提交；源码提交 `26221f18a11db3aea6362249b3d9ed73ace4668e` 通过 [Project quality 52648893589](https://github.com/SophiaData/AgentTerm/actions/runs/52648893589)，等待主会话复审与合并。
+- 状态：已合入。独立 [PR #233](https://github.com/SophiaData/AgentTerm/pull/233) 已合入 `main`（`83c5247f136eacadcc06c30bb075e909fe0fd439`）；最终源码提交 `d8920a81d4abb6233d8ab16a027b14cb404daee3` 通过 [Project quality 52650855394](https://github.com/SophiaData/AgentTerm/actions/runs/52650855394)，主线 [Project quality 52651843734](https://github.com/SophiaData/AgentTerm/actions/runs/52651843734) 通过，macOS 按配置跳过。
 - 负责人：DeepSeek Flash 为执行者；主会话负责规划、只读审查、CI 跟踪与合并。
 - 分支与基线：`feat/task50-codex-team-relay-20261230`，基线 `main` `1825b431aa266ab1476b91c3fb4343f2591eebcc`。
 - 修改范围：`src-tauri/src/task_commands/commands.rs`、`src-tauri/src/task_commands/tests.rs`、`src-tauri/src/task_relay/team.rs`、`src-tauri/src/task_relay/tests.rs`、`src-tauri/src/task_team.rs`、`src/workbenchState.ts`、`src/TaskCard.tsx`、`src/TeamReplyForm.tsx`、`src/taskCardModel.test.ts`、`src/taskWorkbench.test.tsx`，以及项目文档。
@@ -19,6 +19,6 @@
 ## 当前状态与下一步
 
 - 已完成：源码、回归与 README、CHANGELOG、任务台账、测试记录和本交接。
-- 验证：源码提交 `26221f1` 的 [Project quality 52648893589](https://github.com/SophiaData/AgentTerm/actions/runs/52648893589) 中 `changes`、`frontend`、`rust-windows` 全部启用项成功，macOS 按配置跳过；本机未运行测试、构建、lint、格式、检查、安装或打包。
-- 下一步：等待主会话只读复审与合并；当前切片不自动合并，macOS 继续暂停。
-- 复审补齐：同步权威架构与 PRD 的 Claude Code/Codex 团队流程边界，并在 `task_team.rs` 增加半行与非法 JSON 事件回归；最新文档和测试提交等待本 PR GitHub Actions 验证。
+- 验证：最终源码提交 `d8920a81d4abb6233d8ab16a027b14cb404daee3` 的 [Project quality 52650855394](https://github.com/SophiaData/AgentTerm/actions/runs/52650855394) 与主线 [Project quality 52651843734](https://github.com/SophiaData/AgentTerm/actions/runs/52651843734) 全部启用项成功，macOS 按配置跳过；本机未运行测试、构建、lint、格式、检查、安装或打包。
+- 下一步：无。任务 50 已随 PR #233 合入，macOS 继续按项目安排暂停。
+- 复审补齐：同步权威架构与 PRD 的 Claude Code/Codex 团队流程边界，并在 `task_team.rs` 增加半行与非法 JSON 事件回归；相关提交均随 PR #233 合入 `main`（`83c5247f136eacadcc06c30bb075e909fe0fd439`），最终源码与主线 [Project quality 52650855394](https://github.com/SophiaData/AgentTerm/actions/runs/52650855394)、[Project quality 52651843734](https://github.com/SophiaData/AgentTerm/actions/runs/52651843734) 已通过，macOS 跳过。

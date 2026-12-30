@@ -25,6 +25,10 @@ const HEADER: &str = "AGENTTERM_TASK_DOCUMENT\t1\n";
 const JOURNAL_LIMIT: u64 = 8 * 1024 * 1024;
 const FILE_LIMIT: u64 = 1024 * 1024;
 const RECORD_LIMIT: usize = 512 * 1024;
+const HISTORY_SCAN_LIMIT: usize = 4096;
+const HISTORY_FILE_PREFIX: &str = "agentterm-task-";
+
+pub const EVIDENCE_CHECKER_VERSION: &str = "evidence-gate-v1";
 
 /// Text artifacts a task may reference. Everything here is validated as UTF-8
 /// and bounded by `FILE_LIMIT`; binary formats stay out of scope.
@@ -337,6 +341,13 @@ impl DocumentStore {
     pub fn snapshot(&self) -> Result<Document, String> {
         let _guard = self.lock(false)?;
         read(&mut self.open()?)
+    }
+
+    /// Reads one historical task log without creating or touching its lock.
+    pub fn history_snapshot(&self) -> Result<Document, String> {
+        regular(&self.path)?;
+        let mut file = File::open(&self.path).map_err(io_error)?;
+        read(&mut file)
     }
 
     /// Associates one real AgentTerm session with the task record. The link is
@@ -762,6 +773,25 @@ impl DocumentStore {
 
     pub fn preview(&self, id: &str) -> Result<ArtifactPreview, String> {
         let document = self.snapshot()?;
+        self.preview_document(&document, id, true)
+    }
+
+    /// Reuses an already verified history record and never offers a data-tool
+    /// refresh from the read-only history surface.
+    pub fn preview_history(
+        &self,
+        document: &Document,
+        id: &str,
+    ) -> Result<ArtifactPreview, String> {
+        self.preview_document(document, id, false)
+    }
+
+    fn preview_document(
+        &self,
+        document: &Document,
+        id: &str,
+        allow_query_refresh: bool,
+    ) -> Result<ArtifactPreview, String> {
         let artifact = document
             .artifacts
             .iter()
@@ -780,13 +810,17 @@ impl DocumentStore {
         Ok(ArtifactPreview {
             id: id.into(),
             sha256: artifact.sha256.clone(),
-            can_refresh_query: crate::data_mcp::can_refresh_evidence(
-                &artifact.relative_path,
-                &content,
-            ),
+            can_refresh_query: allow_query_refresh
+                && crate::data_mcp::can_refresh_evidence(&artifact.relative_path, &content),
             content,
             binary,
         })
+    }
+
+    pub fn history_artifact_verified(&self, document: &Document, artifact: &Artifact) -> bool {
+        artifact_bytes(&document.plan, &artifact.relative_path)
+            .map(|(_, bytes)| hash(&bytes) == artifact.sha256)
+            .unwrap_or(false)
     }
 }
 
@@ -881,6 +915,103 @@ fn read(file: &mut File) -> Result<Document, String> {
     }
     last.ok_or_else(invalid)
 }
+
+fn history_file_parts(name: &str) -> Option<(String, u64)> {
+    let rest = name.strip_prefix(HISTORY_FILE_PREFIX)?;
+    let base = rest.strip_suffix(".log")?;
+    let (digest, generation_text) = base.rsplit_once('-')?;
+    let digest_valid = digest.len() == 64
+        && digest
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte));
+    let generation = generation_text.parse::<u64>().ok()?;
+    if !digest_valid || generation == 0 || generation.to_string() != generation_text {
+        return None;
+    }
+    Some((digest.to_owned(), generation))
+}
+
+pub fn valid_history_file_name(name: &str) -> bool {
+    history_file_parts(name).is_some()
+}
+
+fn modified_millis(metadata: &fs::Metadata) -> u64 {
+    metadata
+        .modified()
+        .ok()
+        .and_then(|modified| modified.duration_since(UNIX_EPOCH).ok())
+        .map(|duration| duration.as_millis().min(u64::MAX as u128) as u64)
+        .unwrap_or(0)
+}
+
+#[derive(Debug, Clone)]
+pub struct HistoryCandidate {
+    pub file_name: String,
+    pub modified_at_ms: u64,
+    generation: u64,
+    digest: String,
+    path: PathBuf,
+}
+
+impl HistoryCandidate {
+    pub fn read(&self) -> Result<Document, String> {
+        let metadata = fs::symlink_metadata(&self.path).map_err(io_error)?;
+        if metadata.file_type().is_symlink() || !metadata.file_type().is_file() {
+            return Err("历史任务日志必须是普通文件".into());
+        }
+        let mut file = File::open(&self.path).map_err(io_error)?;
+        let document = read(&mut file)?;
+        if document.plan.generation != self.generation
+            || hash(document.plan.task_id.as_bytes()) != self.digest
+        {
+            return Err(invalid());
+        }
+        Ok(document)
+    }
+}
+
+/// Scans only metadata for canonical task-document log names in the fixed
+/// ledger directory. Lock, compaction and archive companions are filtered.
+pub fn history_candidates(directory: &Path) -> Result<Vec<HistoryCandidate>, String> {
+    if !directory.is_dir() {
+        return Err(invalid());
+    }
+    let directory = directory.canonicalize().map_err(io_error)?;
+    let entries = fs::read_dir(&directory).map_err(io_error)?;
+    let mut candidates = Vec::new();
+    for (index, entry) in entries.enumerate() {
+        if index >= HISTORY_SCAN_LIMIT {
+            return Err(invalid());
+        }
+        let entry = entry.map_err(io_error)?;
+        let file_name = entry.file_name();
+        let Some(name) = file_name.to_str() else {
+            continue;
+        };
+        let Some((digest, generation)) = history_file_parts(name) else {
+            continue;
+        };
+        let path = entry.path();
+        let Ok(metadata) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        candidates.push(HistoryCandidate {
+            file_name: name.to_owned(),
+            modified_at_ms: modified_millis(&metadata),
+            generation,
+            digest,
+            path,
+        });
+    }
+    candidates.sort_by(|left, right| {
+        right
+            .modified_at_ms
+            .cmp(&left.modified_at_ms)
+            .then_with(|| left.file_name.cmp(&right.file_name))
+    });
+    Ok(candidates)
+}
+
 fn session_link_history_preserved(old: &Document, current: &Document) -> bool {
     if old.session_link == current.session_link {
         return old.session_link_history == current.session_link_history;
@@ -1526,6 +1657,194 @@ mod tests {
             .replace("核对草稿", "改变草稿");
         fs::write(&store.path, text).unwrap();
         assert!(store.snapshot().is_err());
+    }
+    fn history_directory() -> PathBuf {
+        let root = std::env::temp_dir().canonicalize().unwrap();
+        let directory = root.join(format!(
+            "task-history-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&directory).unwrap();
+        directory
+    }
+
+    fn history_plan(root: &Path, task_id: &str, generation: u64) -> TaskPlan {
+        TaskPlan {
+            task_id: task_id.into(),
+            generation,
+            project_id: root.to_string_lossy().into_owned(),
+            goal: "回看历史任务".into(),
+            owner: "owner".into(),
+            scope: "local only".into(),
+            output_dir: root.to_string_lossy().into_owned(),
+            steps: vec![
+                Step {
+                    id: "worker".into(),
+                    title: "执行".into(),
+                    assignee: "执行者".into(),
+                },
+                Step {
+                    id: "reviewer".into(),
+                    title: "审查".into(),
+                    assignee: "验收者".into(),
+                },
+            ],
+        }
+    }
+
+    #[test]
+    fn history_scan_is_stable_and_ignores_locks_and_archives() {
+        let directory = history_directory();
+        let first = DocumentStore::at(&directory, "task-a", 1).unwrap();
+        first.create(history_plan(&directory, "task-a", 1)).unwrap();
+        let second = DocumentStore::at(&directory, "task-a", 2).unwrap();
+        second
+            .create(history_plan(&directory, "task-a", 2))
+            .unwrap();
+        let other = DocumentStore::at(&directory, "task-b", 3).unwrap();
+        other.create(history_plan(&directory, "task-b", 3)).unwrap();
+        fs::copy(
+            first.path_for_test(),
+            crate::journal::companion(first.path_for_test(), ".archive-test"),
+        )
+        .unwrap();
+        fs::write(
+            directory.join("agentterm-task-unrecognized.log"),
+            b"ignored",
+        )
+        .unwrap();
+        fs::write(directory.join("agentterm-task-unrecognized"), b"ignored").unwrap();
+
+        let candidates = history_candidates(&directory).unwrap();
+        assert_eq!(candidates.len(), 3);
+        assert!(candidates.windows(2).all(|pair| {
+            pair[0].modified_at_ms > pair[1].modified_at_ms
+                || (pair[0].modified_at_ms == pair[1].modified_at_ms
+                    && pair[0].file_name <= pair[1].file_name)
+        }));
+        let mut identities = candidates
+            .iter()
+            .map(|candidate| {
+                let document = candidate.read().unwrap();
+                (document.plan.task_id, document.plan.generation)
+            })
+            .collect::<Vec<_>>();
+        identities.sort();
+        assert_eq!(
+            identities,
+            vec![
+                ("task-a".to_string(), 1),
+                ("task-a".to_string(), 2),
+                ("task-b".to_string(), 3),
+            ]
+        );
+        assert!(first.guard.exists());
+    }
+
+    #[test]
+    fn history_candidates_separate_unreadable_logs_without_repairing_sources() {
+        let directory = history_directory();
+        let good = DocumentStore::at(&directory, "good-task", 1).unwrap();
+        good.create(history_plan(&directory, "good-task", 1))
+            .unwrap();
+        let damaged = DocumentStore::at(&directory, "damaged", 1).unwrap();
+        damaged
+            .create(history_plan(&directory, "damaged", 1))
+            .unwrap();
+        let damaged_bytes = fs::read_to_string(damaged.path_for_test())
+            .unwrap()
+            .replace("回看历史任务", "改写历史任务");
+        fs::write(damaged.path_for_test(), &damaged_bytes).unwrap();
+        let original = DocumentStore::at(&directory, "task-a", 1).unwrap();
+        original
+            .create(history_plan(&directory, "task-a", 1))
+            .unwrap();
+        let renamed = DocumentStore::at(&directory, "task-b", 1).unwrap();
+        fs::copy(original.path_for_test(), renamed.path_for_test()).unwrap();
+
+        let candidates = history_candidates(&directory).unwrap();
+        assert_eq!(candidates.len(), 4);
+        let mut identities = Vec::new();
+        let mut unreadable = 0;
+        for candidate in &candidates {
+            match candidate.read() {
+                Ok(document) => {
+                    identities.push((document.plan.task_id, document.plan.generation));
+                }
+                Err(_) => unreadable += 1,
+            }
+        }
+        identities.sort();
+        assert_eq!(
+            identities,
+            vec![("good-task".to_string(), 1), ("task-a".to_string(), 1)]
+        );
+        assert_eq!(unreadable, 2);
+        assert_eq!(
+            fs::read_to_string(damaged.path_for_test()).unwrap(),
+            damaged_bytes
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn history_candidates_reject_task_log_symlink_without_failing_scan() {
+        use std::os::unix::fs::symlink;
+        let directory = history_directory();
+        let source_directory = directory.join("source");
+        fs::create_dir(&source_directory).unwrap();
+        let source = DocumentStore::at(&source_directory, "source-task", 1).unwrap();
+        source
+            .create(history_plan(&source_directory, "source-task", 1))
+            .unwrap();
+        let linked = DocumentStore::at(&directory, "linked-task", 1).unwrap();
+        symlink(source.path_for_test(), linked.path_for_test()).unwrap();
+        let candidates = history_candidates(&directory).unwrap();
+        assert_eq!(candidates.len(), 1);
+        assert!(candidates[0].read().is_err());
+        assert!(
+            fs::symlink_metadata(linked.path_for_test())
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+    }
+
+    #[test]
+    fn history_reads_legacy_optional_fields_without_a_lock_file() {
+        let directory = history_directory();
+        let store = DocumentStore::at(&directory, "legacy-task", 1).unwrap();
+        let plan = history_plan(&directory, "legacy-task", 1);
+        let plan_json = serde_json::to_string(&plan).unwrap();
+        let legacy_event = "{\"id\":\"1:2:0:start\",\"sequence\":4,\"attemptId\":\"1:2:0\",\"stepId\":\"worker\",\"state\":\"running\",\"summary\":\"旧记录缺少团队字段\",\"processIdentity\":null,\"stop\":null}";
+        let legacy_document = format!(
+            "{{\"revision\":2,\"plan\":{plan_json},\"events\":[{legacy_event}],\"artifacts\":[],\"sessionLink\":null}}"
+        );
+        let record_line = |document: &str| {
+            format!(
+                "{{\"document\":{document},\"sha256\":\"{}\"}}\n",
+                hash(document.as_bytes())
+            )
+        };
+        let first_document = format!(
+            "{{\"revision\":1,\"plan\":{plan_json},\"events\":[],\"artifacts\":[],\"sessionLink\":null}}"
+        );
+        let mut bytes = HEADER.as_bytes().to_vec();
+        bytes.extend_from_slice(record_line(&first_document).as_bytes());
+        bytes.extend_from_slice(record_line(&legacy_document).as_bytes());
+        fs::write(store.path_for_test(), bytes).unwrap();
+        assert!(!store.guard.exists());
+
+        let candidates = history_candidates(&directory).unwrap();
+        assert_eq!(candidates.len(), 1);
+        let document = candidates[0].read().unwrap();
+        assert_eq!(document.revision, 2);
+        assert_eq!(document.events[0].team, None);
+        assert_eq!(document, store.history_snapshot().unwrap());
     }
     #[test]
     fn occupied_guard_prevents_read_or_write() {
