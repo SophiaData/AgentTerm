@@ -3306,6 +3306,11 @@ describe("task workbench", () => {
       taskEvents: [],
       reviewComments: [],
       taskDependencies: {},
+      workflowAdmission: {
+        managedOccupied: false,
+        parallelOccupied: false,
+        queuePending: false,
+      },
     };
     const idle: WorkbenchView = {
       ledger: { revision: 4, generation: 0, active: null },
@@ -3467,6 +3472,11 @@ describe("task workbench", () => {
       taskEvents: [],
       reviewComments: [],
       taskDependencies: {},
+      workflowAdmission: {
+        managedOccupied: false,
+        parallelOccupied: false,
+        queuePending: false,
+      },
     };
     const idle: WorkbenchView = {
       ledger: { revision: 4, generation: 0, active: null },

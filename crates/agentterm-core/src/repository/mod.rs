@@ -293,6 +293,14 @@ pub struct ReviewComment {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "camelCase")]
+pub struct WorkflowAdmissionView {
+    pub managed_occupied: bool,
+    pub parallel_occupied: bool,
+    pub queue_pending: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
 pub struct BoardSnapshot {
     #[serde(default)]
     pub revision: u64,
@@ -306,6 +314,8 @@ pub struct BoardSnapshot {
     pub task_dependencies: std::collections::BTreeMap<String, Vec<String>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub parallel_groups: Vec<ParallelWorkflowGroupView>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workflow_admission: Option<WorkflowAdmissionView>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

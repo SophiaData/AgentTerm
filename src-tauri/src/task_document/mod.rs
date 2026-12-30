@@ -435,7 +435,13 @@ impl DocumentStore {
                 let mut bytes = Vec::with_capacity(HEADER.len() + line.len());
                 bytes.extend_from_slice(HEADER.as_bytes());
                 bytes.extend_from_slice(&line);
-                journal::append(&self.path, &bytes, true).map_err(io_error)?;
+                journal::install_new(&self.path, &bytes).map_err(|error| {
+                    if error.kind() == std::io::ErrorKind::AlreadyExists {
+                        "任务文档已经存在，不能覆盖原计划".into()
+                    } else {
+                        io_error(error)
+                    }
+                })?;
                 (document, true)
             }
         };
@@ -3938,5 +3944,55 @@ mod tests {
         let mut file = OpenOptions::new().append(true).open(&store.path).unwrap();
         file.write_all(&encoded_record(&tampered).unwrap()).unwrap();
         assert!(store.snapshot().is_err());
+    }
+
+    #[test]
+    fn first_create_ignores_leftover_temp_and_never_overwrites_existing_logs() {
+        let root = std::env::temp_dir().canonicalize().unwrap();
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let directory = root.join(format!("document-install-{}-{nonce}", std::process::id()));
+        fs::create_dir(&directory).unwrap();
+        let (_shared, plan) = fixture();
+        let store = DocumentStore::at(&directory, &plan.task_id, 1).unwrap();
+        let leftover = journal::companion(&store.path, ".journal-new-leftover.tmp");
+        fs::write(&leftover, b"partial first document").unwrap();
+        let created = store.create(plan.clone()).unwrap();
+        assert_eq!(created.revision, 1);
+        assert_eq!(store.snapshot().unwrap(), created);
+        let journal_temps: Vec<String> = fs::read_dir(&directory)
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with(".journal-new-"))
+            .collect();
+        assert_eq!(
+            journal_temps,
+            vec![
+                leftover
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned()
+            ]
+        );
+        assert_eq!(
+            fs::read(&leftover).unwrap(),
+            b"partial first document"
+        );
+
+        let other_directory =
+            root.join(format!("document-install-other-{}-{nonce}", std::process::id()));
+        fs::create_dir(&other_directory).unwrap();
+        let (_shared_other, other_plan) = fixture();
+        let other_store = DocumentStore::at(&other_directory, &other_plan.task_id, 1).unwrap();
+        fs::write(&other_store.path, b"corrupted formal document").unwrap();
+        assert!(other_store.create(other_plan).is_err());
+        assert_eq!(
+            fs::read(&other_store.path).unwrap(),
+            b"corrupted formal document"
+        );
     }
 }

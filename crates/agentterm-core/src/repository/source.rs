@@ -133,27 +133,6 @@ fn map_source(
     })
 }
 
-fn ensure_queue_empty(connection: &Connection) -> Result<(), RepositoryError> {
-    let has_queue: bool = connection.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'workflow_queue')",
-        [],
-        |row| row.get(0),
-    )?;
-    if !has_queue {
-        return Err(RepositoryError::Invalid("工作流队列无法核实".into()));
-    }
-    let queued: bool =
-        connection.query_row("SELECT EXISTS(SELECT 1 FROM workflow_queue)", [], |row| {
-            row.get(0)
-        })?;
-    if queued {
-        return Err(RepositoryError::Conflict(
-            "已有排队工作流，不能直接预留新任务".into(),
-        ));
-    }
-    Ok(())
-}
-
 impl SqliteBoardRepository {
     pub fn validate_teambition_plan_source_at(
         path: &Path,
@@ -176,14 +155,29 @@ impl SqliteBoardRepository {
                 "只有 Todo 来源看板任务可进入排障计划".into(),
             ));
         }
-        if row.active_attempt_id.is_some() || row.writer_lease_id.is_some() {
+        let worktree_lease: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM worktrees WHERE task_id = ?1 AND writer_lease_id IS NOT NULL)",
+            params![board_task_id],
+            |row| row.get(0),
+        )?;
+        if row.active_attempt_id.is_some() || row.writer_lease_id.is_some() || worktree_lease {
             return Err(RepositoryError::Conflict(
                 "来源看板任务已有执行占用或写者租约".into(),
             ));
         }
         ensure_dependencies_done(&tx, board_task_id)?;
-        ensure_queue_empty(&tx)?;
-        if crate::automation_store::has_occupied_workflow(&tx)? {
+        let admission = crate::automation_store::workflow_admission(&tx)?;
+        if admission.queue_pending {
+            return Err(RepositoryError::Conflict(
+                "已有排队工作流，不能直接预留新任务".into(),
+            ));
+        }
+        if admission.parallel_occupied {
+            return Err(RepositoryError::Conflict(
+                "已有并行工作流占用主任务槽".into(),
+            ));
+        }
+        if admission.managed_occupied {
             return Err(RepositoryError::Conflict(
                 "已有受管工作流占用主任务槽".into(),
             ));

@@ -107,6 +107,34 @@ pub fn append(path: &Path, bytes: &[u8], create_new: bool) -> std::io::Result<()
     Ok(())
 }
 
+/// Install a brand-new journal without overwriting an existing path.
+///
+/// The full payload is written and synced to a temporary sibling file first,
+/// then persisted with an atomic no-clobber rename. Normal failures clean up
+/// the temporary file; an interrupted process leaves only an ignorable, never
+/// reused sibling temp file. Existing paths, links and corrupt formal files are
+/// never replaced.
+pub fn install_new(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    if plain_regular_or_missing(path)? {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            "journal path already exists",
+        ));
+    }
+    let parent = path
+        .parent()
+        .ok_or_else(|| std::io::Error::other("journal path has no parent"))?;
+    let mut file = tempfile::Builder::new()
+        .prefix(".journal-new-")
+        .suffix(".tmp")
+        .tempfile_in(parent)?;
+    file.as_file_mut().write_all(bytes)?;
+    file.as_file().sync_all()?;
+    file.persist_noclobber(path).map_err(|error| error.error)?;
+    sync_parent(path)?;
+    Ok(())
+}
+
 /// Atomically install a compacted journal while retaining the previous file as
 /// an archive. The current file stays bounded; prior history is not deleted.
 pub fn replace_and_archive(path: &Path, bytes: &[u8]) -> std::io::Result<PathBuf> {
@@ -272,6 +300,33 @@ mod tests {
                 let _ = fs::remove_file(path);
             }
         }
+    }
+
+    #[test]
+    fn install_new_installs_once_without_leaving_a_temp_alias() {
+        let directory = std::env::temp_dir().join(format!(
+            "agentterm-journal-install-{}-{}",
+            std::process::id(),
+            unique_nonce()
+        ));
+        fs::create_dir(&directory).unwrap();
+        let path = directory.join("journal.log");
+        install_new(&path, b"complete").unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"complete");
+        let temps = || {
+            fs::read_dir(&directory)
+                .unwrap()
+                .filter_map(Result::ok)
+                .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                .filter(|name| name.starts_with(".journal-new-"))
+                .collect::<Vec<_>>()
+        };
+        assert!(temps().is_empty(), "{:?}", temps());
+
+        let error = install_new(&path, b"replacement").unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(&path).unwrap(), b"complete");
+        assert!(temps().is_empty(), "{:?}", temps());
     }
 
     #[test]

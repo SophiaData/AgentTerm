@@ -783,6 +783,7 @@ export default function BoardPanel({
               attempts={selectedAttempts}
               comments={selectedComments}
               events={selectedEvents}
+              workflowAdmission={snapshot?.workflowAdmission ?? null}
               parallelActive={
                 snapshot?.parallelGroups?.some(
                   (group) =>

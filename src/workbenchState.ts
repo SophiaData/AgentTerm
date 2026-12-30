@@ -21,6 +21,34 @@ export type TeambitionPlanSource = TaskSourceIdentity & {
   boardRevision: number;
   ledgerRevision: number;
 };
+export type WorkflowAdmission = {
+  managedOccupied: boolean;
+  parallelOccupied: boolean;
+  queuePending: boolean;
+};
+
+export function workflowAdmissionBlocker(
+  admission: WorkflowAdmission | null | undefined,
+): string | null {
+  if (
+    !admission ||
+    typeof admission.managedOccupied !== "boolean" ||
+    typeof admission.parallelOccupied !== "boolean" ||
+    typeof admission.queuePending !== "boolean"
+  ) {
+    return "尚未核实工作流占用状态，请刷新看板后再试。";
+  }
+  if (admission.queuePending) {
+    return "已有排队工作流，请先处理或取消排队。";
+  }
+  if (admission.parallelOccupied) {
+    return "已有并行工作流占用主任务槽。";
+  }
+  if (admission.managedOccupied) {
+    return "已有受管工作流占用主任务槽。";
+  }
+  return null;
+}
 export type Assignment = {
   title: string;
   assignee: string;

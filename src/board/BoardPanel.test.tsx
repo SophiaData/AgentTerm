@@ -258,6 +258,11 @@ async function openTeambitionTask(options: {
             attempts: [],
             taskEvents: [],
             reviewComments: [],
+            workflowAdmission: {
+              managedOccupied: false,
+              parallelOccupied: false,
+              queuePending: false,
+            },
             ...(options.snapshot ?? {}),
           },
     ),
@@ -1122,12 +1127,32 @@ describe("BoardPanel", () => {
       task: { ...teambitionTask, status: "InProgress" },
       tasks: null,
       snapshot: undefined,
+      expected: "仅 Todo 来源任务可进入排障计划。",
     },
     {
       label: "已有执行占用",
       task: { ...teambitionTask, activeAttemptId: "attempt-9" },
       tasks: null,
       snapshot: undefined,
+      expected: "来源任务已有执行占用或写者租约。",
+    },
+    {
+      label: "Worktree 写者租约",
+      task: teambitionTask,
+      tasks: null,
+      snapshot: {
+        worktrees: [
+          {
+            id: "wt-lease",
+            taskId: "tb-1",
+            path: "E:\\Demo\\.worktree",
+            branch: "agentterm/lease",
+            writerLeaseId: "lease-1",
+            archived: false,
+          },
+        ],
+      },
+      expected: "来源任务已有执行占用或写者租约。",
     },
     {
       label: "前置任务未终审",
@@ -1137,6 +1162,53 @@ describe("BoardPanel", () => {
         { ...teambitionTask, id: "tb-prereq", title: "前置来源任务" },
       ],
       snapshot: { taskDependencies: { "tb-1": ["tb-prereq"] } },
+      expected: "前置任务尚未完成人工终审。",
+    },
+    {
+      label: "受管工作流占用",
+      task: teambitionTask,
+      tasks: null,
+      snapshot: {
+        workflowAdmission: {
+          managedOccupied: true,
+          parallelOccupied: false,
+          queuePending: false,
+        },
+      },
+      expected: "已有受管工作流占用主任务槽。",
+    },
+    {
+      label: "并行工作流占用",
+      task: teambitionTask,
+      tasks: null,
+      snapshot: {
+        workflowAdmission: {
+          managedOccupied: false,
+          parallelOccupied: true,
+          queuePending: false,
+        },
+      },
+      expected: "已有并行工作流占用主任务槽。",
+    },
+    {
+      label: "工作流排队",
+      task: teambitionTask,
+      tasks: null,
+      snapshot: {
+        workflowAdmission: {
+          managedOccupied: false,
+          parallelOccupied: false,
+          queuePending: true,
+        },
+      },
+      expected: "已有排队工作流，请先处理或取消排队。",
+    },
+    {
+      label: "工作流状态未知",
+      task: teambitionTask,
+      tasks: null,
+      snapshot: { workflowAdmission: null },
+      expected: "尚未核实工作流占用状态，请刷新看板后再试。",
     },
   ])("disables the Teambition plan entry for $label", async (item) => {
     const drawer = await openTeambitionTask({
@@ -1148,8 +1220,45 @@ describe("BoardPanel", () => {
       name: "进入工作台排障计划",
     });
     expect((start as HTMLButtonElement).disabled).toBe(true);
+    expect(within(drawer).getByText(item.expected)).toBeTruthy();
+  });
+
+  it("recovers the Teambition entry after refreshing an unknown workflow admission", async () => {
+    const drawer = await openTeambitionTask({
+      tasks: [teambitionTask],
+      snapshot: { workflowAdmission: null },
+      onStartTeambitionPlan: () => {},
+    });
+    const start = () =>
+      within(
+        screen.getByRole("dialog", { name: "排查昨日订单下降 任务详情" }),
+      ).getByRole("button", { name: "进入工作台排障计划" }) as HTMLButtonElement;
+    expect(start().disabled).toBe(true);
     expect(
-      within(drawer).getByText("仅 Todo、无占用且前置任务已通过的任务可进入。"),
+      within(drawer).getByText("尚未核实工作流占用状态，请刷新看板后再试。"),
     ).toBeTruthy();
+
+    mocks.invoke.mockImplementation((command: string) =>
+      Promise.resolve(
+        command === "workflow_snapshot"
+          ? emptyWorkflowSnapshot
+          : {
+              ...snapshot,
+              revision: 8,
+              tasks: [teambitionTask],
+              worktrees: [],
+              attempts: [],
+              taskEvents: [],
+              reviewComments: [],
+              workflowAdmission: {
+                managedOccupied: false,
+                parallelOccupied: false,
+                queuePending: false,
+              },
+            },
+      ),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "刷新看板" }));
+    await waitFor(() => expect(start().disabled).toBe(false));
   });
 });

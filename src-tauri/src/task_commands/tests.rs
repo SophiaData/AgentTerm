@@ -14,7 +14,10 @@ use crate::task_document::{
 };
 use crate::task_ledger::{ActiveTask, Phase, Snapshot};
 use crate::task_relay::Cli;
-use agentterm_core::automation::{WorkflowBudgets, WorkflowDispatch};
+use agentterm_core::automation::{
+    ManagedCli, ParallelWorkflowAssignment, ParallelWorkflowDispatch, WorkflowBudgets,
+    WorkflowDispatch,
+};
 use agentterm_core::repository::{BoardStatus, BoardTask, SqliteBoardRepository, WorktreeRecord};
 use std::io::Write;
 
@@ -490,6 +493,219 @@ fn teambition_reservation_rejects_occupied_workflow_slot() {
         .unwrap_err();
     assert!(blocked.contains("工作流占用"), "{blocked}");
     assert!(state.workbench().unwrap().ledger.active.is_none());
+}
+
+#[test]
+fn teambition_reservation_rejects_worktree_writer_lease_until_released() {
+    let (fixture, state, projects, project, database, _) = configured_with_source();
+    let repository = SqliteBoardRepository::open(&database).unwrap();
+    repository
+        .attach_worktree(&WorktreeRecord {
+            id: "worktree-lease".into(),
+            task_id: "board-task-1".into(),
+            path: fixture
+                .0
+                .join("worktree-lease")
+                .to_string_lossy()
+                .into_owned(),
+            branch: "agentterm/lease-test".into(),
+            writer_lease_id: None,
+            archived: false,
+        })
+        .unwrap();
+    repository
+        .acquire_writer_lease("worktree-lease", "lease-1")
+        .unwrap();
+    let occupied = state
+        .reserve_teambition_plan(
+            &projects,
+            "board-task-1",
+            repository.board_revision().unwrap(),
+            0,
+            input(project.clone()),
+        )
+        .unwrap_err();
+    assert!(occupied.contains("写者租约"), "{occupied}");
+    assert!(state.workbench().unwrap().ledger.active.is_none());
+
+    repository
+        .release_writer_lease("worktree-lease", "lease-1")
+        .unwrap();
+    let view = state
+        .reserve_teambition_plan(
+            &projects,
+            "board-task-1",
+            repository.board_revision().unwrap(),
+            0,
+            input(project),
+        )
+        .unwrap();
+    assert!(view.ledger.active.is_some());
+    assert!(view.document.unwrap().source.is_some());
+}
+
+#[test]
+fn teambition_reservation_rejects_other_task_parallel_group() {
+    let (fixture, state, projects, project, database, _) = configured_with_source();
+    let repository = SqliteBoardRepository::open(&database).unwrap();
+    let mut other_task = source_task(&project, "board-task-parallel");
+    other_task.source_task_id = Some("org1/project1/parallel".into());
+    repository.create_task(&other_task).unwrap();
+    for worktree_id in ["worktree-p1", "worktree-p2"] {
+        repository
+            .attach_worktree(&WorktreeRecord {
+                id: worktree_id.into(),
+                task_id: "board-task-parallel".into(),
+                path: fixture
+                    .0
+                    .join(worktree_id)
+                    .to_string_lossy()
+                    .into_owned(),
+                branch: format!("agentterm/{worktree_id}"),
+                writer_lease_id: None,
+                archived: false,
+            })
+            .unwrap();
+    }
+    let assignment = |worktree_id: &str| ParallelWorkflowAssignment {
+        worktree_id: worktree_id.into(),
+        instruction: "核对来源任务".into(),
+        verification_argv: vec!["check".into()],
+        coder_cli: ManagedCli::Codex,
+        reviewer_cli: ManagedCli::Claude,
+        budgets: WorkflowBudgets::default(),
+    };
+    repository
+        .dispatch_parallel_workflow(
+            &ParallelWorkflowDispatch {
+                group_id: "group-parallel".into(),
+                task_id: "board-task-parallel".into(),
+                assignments: [assignment("worktree-p1"), assignment("worktree-p2")],
+            },
+            1,
+            "daemon-test",
+            2_000,
+        )
+        .unwrap();
+    let blocked = state
+        .reserve_teambition_plan(
+            &projects,
+            "board-task-1",
+            repository.board_revision().unwrap(),
+            0,
+            input(project),
+        )
+        .unwrap_err();
+    assert!(blocked.contains("并行工作流占用主任务槽"), "{blocked}");
+    assert!(state.workbench().unwrap().ledger.active.is_none());
+}
+
+#[test]
+fn teambition_reservation_rejects_pending_workflow_queue() {
+    let (fixture, state, projects, project, database, _) = configured_with_source();
+    let repository = SqliteBoardRepository::open(&database).unwrap();
+    let mut queued_task = source_task(&project, "board-task-queued");
+    queued_task.source_task_id = Some("org1/project1/queued".into());
+    repository.create_task(&queued_task).unwrap();
+    repository
+        .attach_worktree(&WorktreeRecord {
+            id: "worktree-queued".into(),
+            task_id: "board-task-queued".into(),
+            path: fixture
+                .0
+                .join("worktree-queued")
+                .to_string_lossy()
+                .into_owned(),
+            branch: "agentterm/queued".into(),
+            writer_lease_id: None,
+            archived: false,
+        })
+        .unwrap();
+    repository
+        .enqueue_workflow(&WorkflowDispatch {
+            run_id: String::new(),
+            issue_id: "issue-queued".into(),
+            task_id: "board-task-queued".into(),
+            worktree_id: "worktree-queued".into(),
+            daemon_instance_id: "daemon-test".into(),
+            budgets: WorkflowBudgets::default(),
+            initial_instruction: None,
+            verification_argv: Vec::new(),
+            coder_cli: None,
+            reviewer_cli: None,
+            child_pid: None,
+            child_start_ts: None,
+            now: 3_000,
+        })
+        .unwrap();
+    let blocked = state
+        .reserve_teambition_plan(
+            &projects,
+            "board-task-1",
+            repository.board_revision().unwrap(),
+            0,
+            input(project),
+        )
+        .unwrap_err();
+    assert!(blocked.contains("排队工作流"), "{blocked}");
+    assert!(state.workbench().unwrap().ledger.active.is_none());
+}
+
+#[test]
+fn leftover_partial_document_temp_does_not_block_cancel_or_recreate() {
+    let (fixture, state, projects, project, _database, board_revision) =
+        configured_with_source();
+    let task_id = crate::task_document::teambition_plan_task_id("board-task-1");
+    let store = state.document_store(&task_id, 1).unwrap();
+    let partial = fixture.0.join(format!(
+        "{}.journal-new-leftover.tmp",
+        store.path_for_test().file_name().unwrap().to_string_lossy()
+    ));
+    std::fs::write(&partial, b"partial first document").unwrap();
+    let snapshot = state
+        .ledger()
+        .unwrap()
+        .claim_checked_at_revision(&task_id, &project, &state.owner_id, 0, || Ok(()))
+        .unwrap();
+    assert!(!store.exists());
+    let cancelled = state
+        .cancel_reservation(&task_id, snapshot.generation, snapshot.revision)
+        .unwrap();
+    assert!(cancelled.active.is_none());
+    let retry_store = state
+        .document_store(&task_id, cancelled.generation + 1)
+        .unwrap();
+    let retry_partial = fixture.0.join(format!(
+        "{}.journal-new-leftover.tmp",
+        retry_store
+            .path_for_test()
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+    ));
+    std::fs::write(&retry_partial, b"partial retry document").unwrap();
+
+    let view = state
+        .reserve_teambition_plan(
+            &projects,
+            "board-task-1",
+            board_revision,
+            cancelled.revision,
+            input(project),
+        )
+        .unwrap();
+    let document = view.document.unwrap();
+    assert_eq!(document.revision, 1);
+    assert!(document.source.is_some());
+    assert!(retry_store.exists());
+    assert_eq!(
+        std::fs::read(&partial).unwrap(),
+        b"partial first document"
+    );
+    assert_eq!(
+        std::fs::read(&retry_partial).unwrap(),
+        b"partial retry document"
+    );
 }
 
 #[test]

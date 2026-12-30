@@ -23,7 +23,11 @@ import {
 } from "./types";
 import type { WorktreeReviewLocation } from "../worktree/types";
 import { isReactImeComposing } from "../keyboard";
-import { parseTeambitionSourceId } from "../workbenchState";
+import {
+  parseTeambitionSourceId,
+  workflowAdmissionBlocker,
+  type WorkflowAdmission,
+} from "../workbenchState";
 import {
   deliveryEvidence,
   deriveBoardDetailView,
@@ -47,6 +51,7 @@ function BoardDetailDrawer({
   mutate,
   onStartTeambitionPlan,
   boundTeambitionTaskId,
+  workflowAdmission,
   onOpenWorktree,
   onClose,
 }: {
@@ -67,6 +72,7 @@ function BoardDetailDrawer({
   ) => Promise<boolean>;
   onStartTeambitionPlan?: (task: BoardTask, revision: number) => void;
   boundTeambitionTaskId?: string | null;
+  workflowAdmission?: WorkflowAdmission | null;
   onOpenWorktree: (
     worktree: WorktreeRecord,
     location?: WorktreeReviewLocation,
@@ -91,14 +97,25 @@ function BoardDetailDrawer({
       ? prerequisite.status === "Done" && prerequisite.humanApproved
       : false;
   });
-  const canStartTeambitionPlan =
-    task.sourceSystem === "teambition" &&
-    Boolean(teambitionSource) &&
-    task.status === "Todo" &&
-    !task.activeAttemptId &&
-    !task.writerLeaseId &&
-    !parallelActive &&
-    prerequisitesReady;
+  const worktreeWriterLease = worktrees.some(
+    (worktree) => worktree.taskId === task.id && worktree.writerLeaseId,
+  );
+  const workflowBlocker = workflowAdmissionBlocker(workflowAdmission);
+  let teambitionPlanBlocker: string | null = null;
+  if (!teambitionSource) {
+    teambitionPlanBlocker = "来源身份须为 org/project/task 三段格式。";
+  } else if (task.status !== "Todo") {
+    teambitionPlanBlocker = "仅 Todo 来源任务可进入排障计划。";
+  } else if (task.activeAttemptId || task.writerLeaseId || worktreeWriterLease) {
+    teambitionPlanBlocker = "来源任务已有执行占用或写者租约。";
+  } else if (!prerequisitesReady) {
+    teambitionPlanBlocker = "前置任务尚未完成人工终审。";
+  } else if (workflowBlocker) {
+    teambitionPlanBlocker = workflowBlocker;
+  } else if (parallelActive) {
+    teambitionPlanBlocker = "已有并行工作流占用主任务槽。";
+  }
+  const canStartTeambitionPlan = teambitionPlanBlocker === null;
   const teambitionPlanBound = boundTeambitionTaskId === task.id;
   const dependencyCandidates = tasks.filter(
     (item) => item.projectId === task.projectId && item.id !== task.id,
@@ -509,10 +526,8 @@ function BoardDetailDrawer({
                 </button>
                 {teambitionPlanBound ? (
                   <p role="status">当前来源任务已绑定工作台计划。</p>
-                ) : !canStartTeambitionPlan ? (
-                  <p role="status">
-                    仅 Todo、无占用且前置任务已通过的任务可进入。
-                  </p>
+                ) : teambitionPlanBlocker ? (
+                  <p role="status">{teambitionPlanBlocker}</p>
                 ) : null}
               </div>
             ) : null}
