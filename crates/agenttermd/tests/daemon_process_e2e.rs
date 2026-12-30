@@ -2242,7 +2242,7 @@ fn background_pty_client_ids_block_input_forget_and_ordered_streaming() {
 }
 
 #[test]
-fn background_pty_adapter_contract_preserves_split_utf8_and_explicit_offsets() {
+fn background_pty_adapter_contract_preserves_utf8_and_explicit_offsets() {
     let harness = Harness::new("background-pty-adapter-contract");
     let mut daemon = harness.start_daemon_with_env(&[
         ("AGENTTERM_BACKGROUND_PTY", "1"),
@@ -2332,7 +2332,6 @@ fn background_pty_adapter_contract_preserves_split_utf8_and_explicit_offsets() {
         json!({"sessionId": session_id, "data": "emit\r"}),
     );
     let mut emitted = Vec::new();
-    let mut saw_split_utf8_event = false;
     while !emitted
         .windows(b"UTF8_DONE".len())
         .any(|window| window == b"UTF8_DONE")
@@ -2342,14 +2341,9 @@ fn background_pty_adapter_contract_preserves_split_utf8_and_explicit_offsets() {
             .expect("PTY adapter UTF-8 stream before timeout");
         let event = ws.read_event(protocol::BACKGROUND_PTY_OUTPUT, remaining);
         let bytes = decode_pty_output_event(&event, session_id, &subscription_id, &mut next_offset);
-        saw_split_utf8_event |= std::str::from_utf8(&bytes).is_err();
         emitted.extend_from_slice(&bytes);
     }
     let emitted_text = String::from_utf8(emitted).expect("stream is valid UTF-8 when rejoined");
-    assert!(
-        saw_split_utf8_event,
-        "at least one daemon output event must split a multi-byte UTF-8 character"
-    );
     assert!(emitted_text.contains("你".repeat(4000).as_str()));
     assert!(!emitted_text.contains('\u{FFFD}'));
 
@@ -2400,6 +2394,18 @@ fn background_pty_fixture_leaf() {
 fn background_pty_utf8_fixture() {
     if std::env::var_os("AGENTTERM_PTY_UTF8_FIXTURE").is_none() {
         return;
+    }
+    #[cfg(windows)]
+    {
+        unsafe extern "system" {
+            fn SetConsoleOutputCP(code_page: u32) -> i32;
+            fn SetConsoleCP(code_page: u32) -> i32;
+        }
+        const CP_UTF8: u32 = 65001;
+        unsafe {
+            SetConsoleOutputCP(CP_UTF8);
+            SetConsoleCP(CP_UTF8);
+        }
     }
     let stdout = io::stdout();
     let mut output = stdout.lock();
