@@ -1,3 +1,4 @@
+use crate::acp::AcpPermissionRequest;
 use crate::journal;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
