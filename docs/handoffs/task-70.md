@@ -1,11 +1,11 @@
 # Daemon 后台直接 PTY 第一阶段（任务 70）
 
-- 状态：[PR #251](https://github.com/SophiaData/AgentTerm/pull/251) 已创建。基础实现 head `4de44fce6261bba56a1f6d5072945da0a1aa5b7a` 的 Project quality 已通过。主审补充的容量淘汰修复与文档更新等待当前精确 head 的 Project quality 与主审，本任务不自行合并。
+- 状态：[PR #251](https://github.com/SophiaData/AgentTerm/pull/251) 已创建。基础实现 head `4de44fce6261bba56a1f6d5072945da0a1aa5b7a` 的 Project quality 已通过。主审补充的两轮容量淘汰修复（含启动失败保留）与最新 `main` 同步等待最终精确 head 的 Project quality 与主审，本任务不自行合并。
 - 负责人：执行代理负责当前工作树开发与文档；主会话负责规划、审核和合并决策。
-- 分支与基线：`feat/task70-background-pty-20261230`，已同步 `origin/main` `fb7a58b53c60edaa1dce48a039360828dada736e`。
+- 分支与基线：`feat/task70-background-pty-20261230`，已同步 `origin/main` `dc8c2a11c419ecf122699794a63b8b51e1323953`（PR #253）。
 - 修改前备份：`backups/task70-background-pty-20261230/`，不提交。
 - 修改范围：`crates/agentterm-core/src/protocol.rs`、`crates/agenttermd/src/background_pty.rs`、`crates/agenttermd/src/rpc/background_pty.rs`、`crates/agenttermd/src/rpc/{mod,dispatch,tests}.rs`、`crates/agenttermd/src/{daemon,lib}.rs`、`crates/agenttermd/tests/daemon_process_e2e.rs`、`vendor/portable-pty/src/{lib.rs,win/psuedocon.rs}`、`Cargo.lock`、`crates/agenttermd/Cargo.toml`，以及 README、PRD、架构、控制面 RFC、决策索引、测试、更新日志、任务台账、12 月任务日志和本交接。
-- 共享资源：不操作任务 62、任务 69、其他工作树、全局配置、真实账号、Cookie、Token、生产数据或 macOS；不读取或落盘真实凭据。
+- 共享资源：不操作任务 62、任务 68/69、其他工作树、全局配置、真实账号、Cookie、Token、生产数据或 macOS；不读取或落盘真实凭据。
 - 验证方式：本机不运行测试、构建、lint、格式、检查、安装或打包（包括 `git diff --check`）；完整验证只走 GitHub Actions，macOS 保持暂停。
 
 ## 已实现行为

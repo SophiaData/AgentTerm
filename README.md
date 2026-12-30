@@ -11,8 +11,13 @@ Windows 首次运行时可能出现 SmartScreen 提示。
 真实 CLI 回环、会话恢复和运行中资源采样已由 GitHub Actions 验证。任务 57 的 Windows
 安装态 Teambition 来源导入、显式确认、只读查询与续查、六份建模产物验收已在 Build packages
 通过并随 [PR #240](https://github.com/SophiaData/AgentTerm/pull/240) 合入 `main`；任务 58 的统一只读排障报告
-也已通过 [PR #241](https://github.com/SophiaData/AgentTerm/pull/241) 合入。任务 66 的手动会话草稿交接正在
-[PR #249](https://github.com/SophiaData/AgentTerm/pull/249) 等待主代理审查；macOS 验证按当前项目安排暂停。
+也已通过 [PR #241](https://github.com/SophiaData/AgentTerm/pull/241) 合入。任务 65 的手动新建会话模型选择已通过
+[PR #248](https://github.com/SophiaData/AgentTerm/pull/248) 合入 `main`（merge `cb1ee5d2bfeb340b0e2f440695c49f4440aad904`，主线
+[Project quality 52758745392](https://github.com/SophiaData/AgentTerm/actions/runs/52758745392) 通过）；任务 66 的手动会话草稿交接已通过
+[PR #249](https://github.com/SophiaData/AgentTerm/pull/249) 合入 `main`（merge `73c39eb8ce7e796d332d04c868502f849670cffd`，主线
+[Project quality 52762415400](https://github.com/SophiaData/AgentTerm/actions/runs/52762415400) 通过）；任务 62 的 Windows 安装态
+Claude Code 与 Codex 自动团队验收已通过 [PR #246](https://github.com/SophiaData/AgentTerm/pull/246) 合入 `main`（最终 head `002afa0a214058feefccd4a3d4e834b91030ce3c`，merge `4e05ab7cbfcf5cff54850605b5bcef8e357c2131`，Project quality `52795011976` 与仅 Windows 完整 Build packages `52795071996` 通过）。
+macOS 验证按当前项目安排暂停。
 
 [下载最新测试版](https://github.com/SophiaData/AgentTerm/releases) ·
 [查看当前开发状态](docs/tasks.md) ·
@@ -30,7 +35,7 @@ Windows 首次运行时可能出现 SmartScreen 提示。
 | 项目文件树、只读文本预览和资源管理器入口                   | 文件编辑、删除、重命名                |
 | WebView 重载或窗口恢复后对账存活 PTY                       | macOS 原生实机验收、签名和公证        |
 | Agent 通过会话工具创建定时任务，工作台管理、暂停和立即运行 | 任意 `.cmd` / `.bat` 静默调度         |
-| 单主任务账本、恢复核实和完成后显式释放                     | 通用持久任务队列和外部生产作业撤销    |
+| 单主任务账本、持久任务队列、恢复核实和完成后显式释放       | 外部生产作业撤销                      |
 | MaxCompute 只读数据任务、建模草稿、任务回执和移动审批流程  | 真实业务系统写入和实际移动设备验收    |
 | Windows 安装态资源采样和 data workbench 验收               | 长时资源预算和 macOS 同等验收         |
 
@@ -78,7 +83,7 @@ Windows 安装版会在手动 CLI 异常退出后保留「结果待核实」记�
 
 Windows NSIS 安装态数据任务验收已覆盖 Teambition 来源导入、选择本地项目与来源任务、显式确认预留、一次 MaxCompute 只读查询与续查、六份本地建模草稿的完整路径。来源通过临时 `PATH` 中的合成 `teambition-cli.exe` 提供，原生 UIA 核对来源身份与原文不进入本地范围，并确认人工勾选前不会写入预留；查询使用隔离的本地网关。该验收不访问真实 Teambition、账号、凭据或业务数据。
 
-Windows NSIS 安装态自动团队验收还会在隔离回环模型下分别启动官方 Claude Code 2.1.358 与 Codex 0.180.0 会话。任务先生成包含待核实事项的排障报告，回环 CLI 在最终审查时故意误报 `pass`，后端仍按诊断材料门禁记录为可重试 `blocked`；经正常入口生成待核实为空的新报告并提交回复后，只重试 `team-reviewer`，通过后任务继续保持 `waitingInput` 占用。人工确认完成后，任务历史显示人工确认完成、人工已确认本地验收和证据已核验，并保留当时绑定的证据与完整产物前缀摘要。该验收只使用合成 Teambition 来源、回环模型、隔离本地网关和临时目录，不访问真实账号、凭据或业务数据，也不包含 macOS 真机验收。
+Windows NSIS 安装态自动团队验收还会在隔离回环模型下分别启动官方 Claude Code 2.1.358 与 Codex 0.180.0 会话。任务先生成包含待核实事项的排障报告，回环 CLI 在最终审查时故意误报 `pass`，后端仍按诊断材料门禁记录为可重试 `blocked`；经正常入口生成待核实为空的新报告并提交回复后，只重试 `team-reviewer`，通过后任务继续保持 `waitingInput` 占用。人工确认完成后，任务历史显示人工确认完成、人工已确认本地验收和证据已核验，并保留当时绑定的证据与完整产物前缀摘要。最终 head `002afa0a214058feefccd4a3d4e834b91030ce3c` 的 Project quality `52795011976` 与仅 Windows 的完整 Build packages `52795071996` 均通过，并已随 [PR #246](https://github.com/SophiaData/AgentTerm/pull/246) 合入 `main`（`4e05ab7cbfcf5cff54850605b5bcef8e357c2131`）。该验收只使用合成 Teambition 来源、回环模型、隔离本地网关和临时目录，不访问真实账号、凭据或业务数据，也不包含 macOS 真机验收。
 
 ## 安装
 
@@ -139,12 +144,13 @@ agentterm workflow snapshot \
 
 在工作区新建 Claude Code 或 Codex 会话时，可在「本次会话模型（可选）」填写该 CLI 支持的模型别名、完整模型 ID 或自有代理模型 ID；留空或点击「使用 CLI 默认」保持原一键启动和 CLI 默认配置。该值只作为本次新建会话的独立 `--model` 参数传递，不写入全局 CLI 配置、不请求在线模型列表，也不保存到会话历史，切换项目或重开会话不会沿用。历史接续、更新恢复、Agy/DSH 及其他不支持的工具继续走原有路径；后端在项目登记校验后、会话预占和权限颁发前再次校验，拒绝非空覆盖、选项样式、空白/控制字符、超长值和 Windows cmd 元字符，界面会即时提示并阻止对应启动。
 
-当前桌面受控只读查询使用 MaxCompute。Hologres 通道待本地 `data-mcp`
-增加并验证数据库级只读约束后再开放；现有 SQL 文本检查不足以代替数据库权限边界。
+当前已开放的桌面受控只读查询使用 MaxCompute。Hologres 是可选的数据源通道，
+其通道级只读硬门尚未满足，因此继续关闭，不构成 AgentTerm 核心交付或开发开工阻塞；
+现有 SQL 文本检查不足以代替数据库权限边界。
 
 原生只读查询的创建与续查会在任务文档中登记来源；旧版或手工登记的同名查询 JSON 仍可按原作业号显式核实，但来源和续查结果保持未核实，不会追认为原生查询。旧证据经正常受控续查只追加 `readonlyQueryRefreshChecks` 关系，不补认原生来源；续查即使取得 `SUCCESS` 终态，仍要求之后同范围同 SQL 的原生成功及新报告覆盖，手工伪造同作业成功不会进入该关系。排障报告由后端按规范文件名、内容摘要、登记哈希和严格字段核验后从同一查询键的 `RUNNING → SUCCESS` 合并结果派生并保留全部查证线索，只读报告接口供后续独立 reviewer 核验；生成失败不会写入或覆盖报告文件。最终审查按实际登记顺序核对每个范围与 SQL 的当前有效原生成功结果，原生未决作业只接受同一来源链路的明确终态，确认失败的作业再由后续同范围同 SQL 原生成功补证；旧版、手工或无作业号回执给出可操作补证路径。审查材料沿用 32 KiB 上限，脱敏替换或材料收缩发生实际截断时强制阻塞，无法收缩时返回明确错误；派发预检失败不会先切到审查阶段。路径脱敏覆盖中文连续句、英文、UNC 和带空格路径。任务一旦登记排障报告、原生查询或规范查询证据，任务卡会隐藏旧式“开始受控执行”，后端预检和激活也会拒绝该入口并引导选择“自动拆解并派发”；旧双角色证据和已有旧团队 `pass` 也不能用于这种任务确认完成，人工结束保持可用。最终审查阻塞时，任务卡同时提供补证指引、排障报告入口和回复重试入口。
 
-Windows NSIS 安装态排障报告验收正在扩展 `windows-data-workbench`：在 Teambition 来源任务保留 `RUNNING` / `SUCCESS` 两份原生查询证据后，通过任务卡正常入口选择两份证据、填写合成人工结论/限制/待核实事项并生成报告，从实际产物入口预览；退出后核对统一查询分组、原生创建与续查父子关联、真实 SHA、固定待复核、同一任务未自动释放、来源原文未混入报告且没有重复提交或重复报告文件。验收只使用隔离本地网关与合成数据。
+Windows NSIS 安装态排障报告验收已通过 `windows-data-workbench` 并在 [PR #242](https://github.com/SophiaData/AgentTerm/pull/242) 合入 `main`（`0f729d8dbfdb5b5904756e3560858ade9bb18434`）：在 Teambition 来源任务保留 `RUNNING` / `SUCCESS` 两份原生查询证据后，通过任务卡正常入口选择两份证据、填写合成人工结论/限制/待核实事项并生成报告，从实际产物入口预览；退出后核对统一查询分组、原生创建与续查父子关联、真实 SHA、固定待复核、同一任务未自动释放、来源原文未混入报告且没有重复提交或重复报告文件。验收只使用隔离本地网关与合成数据。
 
 ## 本地开发
 
