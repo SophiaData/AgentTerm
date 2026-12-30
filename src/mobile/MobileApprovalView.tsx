@@ -34,9 +34,7 @@ export class ControlPlaneError extends Error {
   }
 }
 
-export function controlPlaneErrorMessage(reason: unknown): string {
-  const code =
-    reason instanceof ControlPlaneError ? reason.code : "connection-unknown";
+function controlPlaneFailureMessage(code: ControlPlaneFailure): string {
   switch (code) {
     case "pairing-link-invalid":
       return "移动审批入口无效，请在桌面重新生成配对链接。";
@@ -55,6 +53,12 @@ export function controlPlaneErrorMessage(reason: unknown): string {
     default:
       return "连接状态未知，已停止自动请求；请核对原会话后手动刷新。";
   }
+}
+
+export function controlPlaneErrorMessage(reason: unknown): string {
+  return controlPlaneFailureMessage(
+    reason instanceof ControlPlaneError ? reason.code : "connection-unknown",
+  );
 }
 
 export type ControlPlaneTransport = {
@@ -172,7 +176,7 @@ export default function MobileApprovalView({ transport }: Props) {
           {error ? "核对连接" : "刷新"}
         </button>
       </header>
-      {error ? <p role="alert">{controlPlaneErrorMessage(error)}</p> : null}
+      {error ? <p role="alert">{controlPlaneFailureMessage(error)}</p> : null}
       {notice ? <p role="status">{notice}</p> : null}
       {status ? (
         <p aria-label="连接状态">
