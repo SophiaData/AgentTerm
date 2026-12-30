@@ -4721,7 +4721,10 @@ mod tests {
         drop(guard);
         assert!(changed);
         assert_eq!(with_decision.manual_decisions.len(), 1);
-        assert_eq!(with_decision.manual_decisions[0].kind, ManualDecisionKind::ManualCompletion);
+        assert_eq!(
+            with_decision.manual_decisions[0].kind,
+            ManualDecisionKind::ManualCompletion
+        );
         assert!(with_decision.manual_decisions[0].artifact_binding_matches(&with_decision));
         assert!(store.evidence_valid_for_document(&with_decision));
         assert_eq!(store.snapshot().unwrap(), with_decision);
