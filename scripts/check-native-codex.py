@@ -1578,7 +1578,7 @@ def print_desktop_team_failure(root, cli_name, model):
         f"{[call['stepId'] for call in model.team_calls]}",
         flush=True,
     )
-    for path in sorted(root.glob("agentterm-task-*-*.log")):
+    for path in sorted(root.rglob("agentterm-task-*-*.log")):
         try:
             lines = path.read_text(encoding="utf-8").splitlines()
             if len(lines) < 2:
@@ -1587,13 +1587,13 @@ def print_desktop_team_failure(root, cli_name, model):
             events = [event for event in document.get("events", []) if event.get("stepId")]
             if not events:
                 continue
-            last = events[-1]
-            print(
-                f"Windows {cli_name} last team event: "
-                f"state={last.get('state')} step={last.get('stepId')} "
-                f"summary={str(last.get('summary', ''))[:240]}",
-                flush=True,
-            )
+            for last in events[-3:]:
+                print(
+                    f"Windows {cli_name} team event: "
+                    f"state={last.get('state')} step={last.get('stepId')} "
+                    f"summary={str(last.get('summary', ''))[:240]}",
+                    flush=True,
+                )
         except (OSError, TypeError, ValueError):
             continue
 
