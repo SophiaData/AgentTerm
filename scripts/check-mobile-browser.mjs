@@ -13,6 +13,7 @@ const require = createRequire(resolve(probe, "package.json"));
 const { chromium } = require("playwright");
 const secrets = new Set();
 const pairTokens = [];
+const pairingLinks = [];
 
 function rememberSecret(value) {
   if (typeof value !== "string" || value.length === 0) return;
@@ -26,6 +27,11 @@ function redact(value) {
     text = text.split(secret).join("[redacted]");
   }
   return text
+    .replace(
+      /https?:\/\/[^\s"'`]+[?&]mobile=1#[^\s"'`]*/gi,
+      "[redacted-pairing-link]",
+    )
+    .replace(/#endpoint=[^\s"'`]*/gi, "#[redacted-pairing-link]")
     .replace(/Bearer\s+[^\s"'`]+/gi, "Bearer [redacted]")
     .replace(/([?&#]token=)[^&\s"'`]+/gi, "$1[redacted]");
 }
@@ -85,8 +91,11 @@ async function newPairing(endpoint) {
   assert.equal(typeof token, "string", "mobile pairing token is missing");
   assert.ok(token.length > 0, "mobile pairing token is empty");
   pairTokens.push(token);
+  const link = mobileLink(endpoint, token);
+  pairingLinks.push(link);
+  rememberSecret(link);
   rememberSecret(token);
-  return mobileLink(endpoint, token);
+  return link;
 }
 
 function trackRpc(page) {
@@ -114,6 +123,8 @@ function trackRpc(page) {
       method: body.method,
       params: body.params,
       response: null,
+      settled: false,
+      status: null,
     });
   });
   page.on("response", (response) => {
@@ -136,12 +147,15 @@ function trackRpc(page) {
     if (!entry) return;
     entry.response = (async () => {
       let payload = null;
+      const status = response.status();
       try {
         payload = await response.json();
       } catch {
         payload = null;
       }
-      return { status: response.status(), payload };
+      entry.status = status;
+      entry.settled = true;
+      return { status, payload };
     })();
   });
   return calls;
@@ -167,41 +181,45 @@ function respondsFor(calls, requestId) {
   );
 }
 
-async function submitApproval(page, button, calls, requestId, doubleClick) {
-  const deadline = Date.now() + 8000;
-  while (Date.now() < deadline) {
-    if ((await button.count()) === 0) {
-      throw new Error("approval action button is missing");
-    }
-    if (await button.isEnabled()) {
-      if (doubleClick) {
-        await button.evaluate((element) => {
-          element.click();
-          element.click();
-        });
-      } else {
-        await button.click();
+function hasCompletedList(calls) {
+  const latestList = calls
+    .filter((call) => call.method === "acp/permissionList")
+    .at(-1);
+  return (
+    latestList?.settled === true &&
+    latestList.status === 200 &&
+    calls.every((call) => call.settled)
+  );
+}
+
+async function submitApproval(button, calls, requestId, doubleClick) {
+  await button.waitFor({ state: "visible" });
+  await waitUntil(
+    async () => (await button.isEnabled()) && hasCompletedList(calls),
+    `ready approval list for ${requestId}`,
+  );
+  if (doubleClick) {
+    await button.evaluate((element) => {
+      if (element.disabled) {
+        throw new Error("approval button became disabled before click");
       }
-      try {
-        await waitUntil(
-          () => respondsFor(calls, requestId).length > 0,
-          "approval submission",
-          1200,
-        );
-        return respondsFor(calls, requestId)[0];
-      } catch {
-        // A periodic poll may briefly hold the single-operation lock.
-      }
-    }
-    await wait(100);
+      element.click();
+      element.click();
+    });
+  } else {
+    await button.click();
   }
-  throw new Error("approval submission did not reach the daemon");
+  await waitUntil(
+    () => respondsFor(calls, requestId).length > 0,
+    `approval submission for ${requestId}`,
+  );
+  return respondsFor(calls, requestId)[0];
 }
 
 async function assertNoSecrets(page) {
   const text = await page.locator("body").innerText();
   const html = await page.content();
-  for (const value of [config.adminToken, ...pairTokens]) {
+  for (const value of [config.adminToken, ...pairTokens, ...pairingLinks]) {
     assert.equal(
       text.includes(value),
       false,
@@ -287,7 +305,6 @@ async function main() {
 
     const allowButton = page.getByRole("button", { name: "允许", exact: true });
     const allowCall = await submitApproval(
-      page,
       allowButton,
       calls,
       allowRequestId,
@@ -341,7 +358,6 @@ async function main() {
 
     const denyButton = page.getByRole("button", { name: "拒绝", exact: true });
     const denyCall = await submitApproval(
-      page,
       denyButton,
       calls,
       denyRequestId,
@@ -394,6 +410,7 @@ async function main() {
       await page.getByRole("button", { name: "拒绝", exact: true }).count(),
       0,
     );
+    await assertNoSecrets(page);
     console.log("Mobile browser: allow and deny verified");
 
     const revokePrompt = "撤销配对前：允许读取配置？";
@@ -470,6 +487,7 @@ async function main() {
       0,
     );
     assert.equal((await adminCall("acp/permissionList")).length, 1);
+    await assertNoSecrets(page);
     console.log("Mobile browser: revocation hides options and stops polling");
     await page.close();
 
@@ -537,7 +555,6 @@ async function main() {
       await route.continue().catch(() => {});
     });
     const disconnectCall = await submitApproval(
-      secondPage,
       disconnectButton,
       secondCalls,
       disconnectRequestId,

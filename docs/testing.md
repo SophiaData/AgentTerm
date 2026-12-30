@@ -1,5 +1,14 @@
 # Testing policy
 
+## 2026-12-30 · 移动审批真实浏览器交互验收（任务 64，待 GitHub Actions）
+
+- 复用 `scripts/check-mobile-https.py` 的真实临时 TLS daemon、双进程控制器、临时数据目录与随包移动页：默认无 `--browser` 时仍执行原 HTTPS、一次性配对、审批回执与撤销检查，`--bundled` 行为保持；传入 `--browser <playwright-probe-dir>` 后在最后一个撤销步骤之后追加真实浏览器验收。
+- 新增 `scripts/check-mobile-browser.mjs`：从 `RUNNER_TEMP` 的独立 Playwright 探测目录加载 `playwright@1.66.1` 无头 Chromium，使用 `390×844` 移动视口、`isMobile` 与 `hasTouch` 打开 `/?mobile=1#endpoint=...&token=...` 的真实打包页面；管理员 RPC 端点与令牌经 stdin 传入，不在命令行、日志或文件中出现。
+- DOM 交互覆盖：呈现两条待处理审批；允许采用同步双击验证只发一次请求并核对原始 `expectedRevision=4`、请求参数、后端 `Approval` 回执、`acp/drainPermissionResponses` 与列表/状态刷新；拒绝核对请求显式携带 `optionId: null`、后端回执 `optionId: null`、待处理列表清空与状态变为 0。
+- 撤销与断连覆盖：桌面 `mobile/pairingRevoke` 后页面提示配对不可用、旧选项与状态消失，2.5 秒内没有自动请求；手动“核对连接”只发 `mobile/status` 并收到 401，后端原审批仍未提交。响应中断用例经 `route.fetch()` 让后端真实处理一次 `acp/permissionRespond` 后再 `route.abort("failed")`，页面显示“审批结果待核实…请勿重复提交”，后端恰好一条原始修订回执，随后 2.5 秒无自动重发，手动核对只刷新状态和列表。
+- 安全与隔离：脚本只在内存中记录临时管理员令牌与配对令牌，断言页面文本和 DOM 不含令牌、配对链接或 `Bearer `；JavaScript 与 Python 对子进程失败输出再次脱敏完整配对链接、`token=`、`Bearer` 和临时管理员令牌。测试只使用临时自签证书、合成会话与审批，不读取或放置生产凭据，不操作日常浏览器、真实账号或生产数据。
+- CI 入口为 `.github/workflows/quality.yml` 的 `rust-windows` HTTPS 步骤：在 `RUNNER_TEMP` 安装 `playwright@1.66.1` 与 Chromium，Windows Git Bash 用 `cygpath -w` 规范化探测目录后传 `--browser`；`packages.yml` 与 macOS 步骤保持原无浏览器调用。本机未运行测试、构建、lint、格式、检查、安装或打包；完整验证交由独立 PR 的 GitHub Actions，macOS 保持暂停。
+
 ## 2026-12-30 · 移动审批入口失效处理与防重放（任务 63，待 GitHub Actions）
 
 - `MobileApprovalView` 组件回归覆盖允许提交后的列表刷新、连接未知时隐藏旧选项与停止自动刷新、失败后只允许手动核对且不泄露原始错误。

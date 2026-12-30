@@ -14,6 +14,34 @@ import urllib.error
 import urllib.request
 
 
+def redact_browser_output(detail, admin_token):
+    text = detail.replace(admin_token, "[redacted]")
+    text = re.sub(
+        r"https?://[^\s\"'`]+[?&]mobile=1#[^\s\"'`]*",
+        "[redacted-pairing-link]",
+        text,
+        flags=re.IGNORECASE,
+    )
+    text = re.sub(
+        r"#endpoint=[^\s\"'`]*",
+        "#[redacted-pairing-link]",
+        text,
+        flags=re.IGNORECASE,
+    )
+    text = re.sub(
+        r"Bearer\s+[^\s\"'`]+",
+        "Bearer [redacted]",
+        text,
+        flags=re.IGNORECASE,
+    )
+    return re.sub(
+        r"([?&#]token=)[^&\s\"'`]+",
+        r"\1[redacted]",
+        text,
+        flags=re.IGNORECASE,
+    )
+
+
 def run_browser_acceptance(admin_endpoint, admin_token, probe):
     script = Path(__file__).with_name("check-mobile-browser.mjs")
     configuration = json.dumps({
@@ -30,7 +58,7 @@ def run_browser_acceptance(admin_endpoint, admin_token, probe):
     )
     if result.returncode != 0:
         detail = (result.stderr or result.stdout).strip()
-        detail = detail.replace(admin_token, "[redacted]")
+        detail = redact_browser_output(detail, admin_token)
         raise AssertionError(
             "mobile browser acceptance failed: " + detail[-2000:]
         )

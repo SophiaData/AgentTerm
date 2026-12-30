@@ -152,7 +152,11 @@ jobs:
           probe=$(mktemp -d "$RUNNER_TEMP/agentterm-mobile-browser.XXXXXX")
           npm install --prefix "$probe" --no-audit --no-fund --save-exact playwright@1.66.1
           node "$probe/node_modules/playwright/cli.js" install chromium
-          python scripts/check-mobile-https.py target/debug/agenttermd.exe dist --browser "$probe"
+          browser_probe="$probe"
+          if command -v cygpath >/dev/null 2>&1; then
+            browser_probe="$(cygpath -w "$probe")"
+          fi
+          python scripts/check-mobile-https.py target/debug/agenttermd.exe dist --browser "$browser_probe"
 
       - name: Upload frontend for interaction acceptance
         # actions/upload-artifact v4
