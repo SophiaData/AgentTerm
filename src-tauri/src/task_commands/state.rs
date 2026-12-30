@@ -6,10 +6,8 @@ use super::{
 };
 use crate::projects::ProjectStore;
 use crate::task_dispatch::DispatchRuntime;
-use crate::task_document::{
-    ArtifactPreview, DocumentStore, EVIDENCE_CHECKER_VERSION, Step, TaskPlan,
-};
-use crate::task_ledger::{Ledger, LedgerError, Phase, QueueSnapshot, Snapshot};
+use crate::task_document::{ArtifactPreview, DocumentStore, Step, TaskPlan};
+use crate::task_ledger::{ActiveTask, Ledger, LedgerError, Phase, QueueSnapshot, Snapshot};
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
@@ -323,7 +321,7 @@ impl TaskLedgerState {
         let evidence_state = match &document.evidence {
             None => TaskHistoryEvidenceState::NotRecorded,
             Some(_) => {
-                if store.evidence_valid_document(&document, EVIDENCE_CHECKER_VERSION) {
+                if store.evidence_valid_for_document(&document) {
                     TaskHistoryEvidenceState::Verified
                 } else {
                     TaskHistoryEvidenceState::Unverified
@@ -367,27 +365,6 @@ impl TaskLedgerState {
             generation: queue_snapshot.generation,
             active: queue_snapshot.active.clone(),
         };
-        let document = if let Some(task) = &snapshot.active {
-            let store = self.document_store(&task.task_id, snapshot.generation)?;
-            if store.exists() {
-                let document = store.snapshot()?;
-                if document.plan.task_id != task.task_id
-                    || document.plan.generation != snapshot.generation
-                    || document.plan.project_id != task.project_id
-                {
-                    return Err("任务计划与当前账本不匹配，需核实".into());
-                }
-                Some(document)
-            } else {
-                None
-            }
-        } else {
-            None
-        };
-        // Never combine an old document with a new task from another window.
-        if ledger.queue_snapshot().map_err(|error| error.to_string())? != queue_snapshot {
-            return Err("任务状态已变化，请刷新".into());
-        }
         let dispatch_active = self
             .runtime
             .active
@@ -399,6 +376,30 @@ impl TaskLedgerState {
                     dispatch.task_id == task.task_id && dispatch.generation == snapshot.generation
                 })
             });
+        let (document, evidence_valid) = if let Some(task) = &snapshot.active {
+            let store = self.document_store(&task.task_id, snapshot.generation)?;
+            if store.exists() {
+                let document = store.snapshot()?;
+                if document.plan.task_id != task.task_id
+                    || document.plan.generation != snapshot.generation
+                    || document.plan.project_id != task.project_id
+                {
+                    return Err("任务计划与当前账本不匹配，需核实".into());
+                }
+                let evidence_valid = task.phase == Phase::WaitingInput
+                    && !dispatch_active
+                    && store.evidence_valid_for_document(&document);
+                (Some(document), evidence_valid)
+            } else {
+                (None, false)
+            }
+        } else {
+            (None, false)
+        };
+        // Never combine an old document with a new task from another window.
+        if ledger.queue_snapshot().map_err(|error| error.to_string())? != queue_snapshot {
+            return Err("任务状态已变化，请刷新".into());
+        }
         // A failed relay may be unable to persist its final recovery phase.
         // Reading this state must expose recovery without rewriting the ledger.
         let interrupted = !dispatch_active
@@ -408,30 +409,51 @@ impl TaskLedgerState {
                     Phase::Running | Phase::Verifying | Phase::Pausing
                 )
             });
-        let recovery = match (&snapshot.active, &document) {
+        let needs_release_assessment = !dispatch_active
+            && snapshot.active.as_ref().is_some_and(|active| {
+                matches!(
+                    active.phase,
+                    Phase::WaitingInput | Phase::RecoveryRequired | Phase::RecoveredReserved
+                )
+            });
+        let recovery_needed = matches!(
+            (&snapshot.active, &document),
             (Some(active), Some(document))
                 if active.phase == Phase::RecoveryRequired
                     || interrupted
-                    || (active.owner_id != self.owner_id && !document.events.is_empty()) =>
-            {
-                let attempts = crate::task_relay::assess_recovery(document)
-                    .into_iter()
-                    .map(|attempt| RecoveryAttemptView {
-                        attempt_id: attempt.attempt_id,
-                        step_id: attempt.step_id,
-                        observation: recovery_observation_name(attempt.observation).into(),
-                        safe_to_resume: attempt.observation
-                            == crate::task_relay::RecoveryObservation::Exited,
-                    })
-                    .collect::<Vec<_>>();
-                let all_exited =
-                    !attempts.is_empty() && attempts.iter().all(|attempt| attempt.safe_to_resume);
-                Some(RecoveryView {
-                    attempts,
-                    all_exited,
+                    || (active.owner_id != self.owner_id && !document.events.is_empty())
+        );
+        let assessment = if (needs_release_assessment || recovery_needed)
+            && let Some(document) = &document
+        {
+            crate::task_relay::assess_recovery(document)
+        } else {
+            Vec::new()
+        };
+        let all_processes_exited = needs_release_assessment
+            && !assessment.is_empty()
+            && assessment.iter().all(|attempt| {
+                attempt.observation == crate::task_relay::RecoveryObservation::Exited
+            });
+        let recovery = if recovery_needed {
+            let attempts = assessment
+                .into_iter()
+                .map(|attempt| RecoveryAttemptView {
+                    attempt_id: attempt.attempt_id,
+                    step_id: attempt.step_id,
+                    observation: recovery_observation_name(attempt.observation).into(),
+                    safe_to_resume: attempt.observation
+                        == crate::task_relay::RecoveryObservation::Exited,
                 })
-            }
-            _ => None,
+                .collect::<Vec<_>>();
+            let all_exited =
+                !attempts.is_empty() && attempts.iter().all(|attempt| attempt.safe_to_resume);
+            Some(RecoveryView {
+                attempts,
+                all_exited,
+            })
+        } else {
+            None
         };
         let mut ledger_view = self.view(snapshot);
         if interrupted && let Some(active) = &mut ledger_view.active {
@@ -443,6 +465,8 @@ impl TaskLedgerState {
             recovery,
             dispatch_active,
             queue: Self::queue_items(&queue_snapshot),
+            evidence_valid,
+            all_processes_exited,
         })
     }
 
@@ -542,6 +566,40 @@ impl TaskLedgerState {
         task_id: &str,
         generation: u64,
         revision: u64,
+        expected_document_revision: u64,
+    ) -> Result<WorkbenchView, String> {
+        self.release_checked(
+            task_id,
+            generation,
+            revision,
+            expected_document_revision,
+            false,
+        )
+    }
+
+    pub(super) fn manual_end(
+        &self,
+        task_id: &str,
+        generation: u64,
+        revision: u64,
+        expected_document_revision: u64,
+    ) -> Result<WorkbenchView, String> {
+        self.release_checked(
+            task_id,
+            generation,
+            revision,
+            expected_document_revision,
+            true,
+        )
+    }
+
+    fn release_checked(
+        &self,
+        task_id: &str,
+        generation: u64,
+        revision: u64,
+        expected_document_revision: u64,
+        manual: bool,
     ) -> Result<WorkbenchView, String> {
         let store = self.document_store(task_id, generation)?;
         let runtime = self
@@ -552,55 +610,30 @@ impl TaskLedgerState {
         if runtime.is_some() {
             return Err("受控执行仍在运行，不能释放任务占用".into());
         }
-        self.ledger()?
-            .release_completed_or_recovered_checked(
-                &self.owner_id,
+        let mut failure = None;
+        let released = self.ledger()?.release_completed_or_recovered_checked(
+            &self.owner_id,
+            task_id,
+            generation,
+            revision,
+            |active| match verify_release_document(
+                &store,
+                active,
                 task_id,
                 generation,
-                revision,
-                |active| {
-                    let document = store.snapshot().map_err(|_| LedgerError::DocumentGate)?;
-                    if document.plan.task_id != task_id
-                        || document.plan.generation != generation
-                        || document.plan.project_id != active.project_id
-                    {
-                        return Err(LedgerError::DocumentGate);
-                    }
-                    if active.phase == Phase::WaitingInput
-                        && !store.evidence_valid_document(&document, EVIDENCE_CHECKER_VERSION)
-                    {
-                        return Err(LedgerError::DocumentGate);
-                    }
-                    let assessment = crate::task_relay::assess_recovery(&document);
-                    match active.phase {
-                        Phase::WaitingInput => {
-                            if assessment.is_empty()
-                                || assessment.iter().any(|attempt| {
-                                    attempt.observation
-                                        != crate::task_relay::RecoveryObservation::Exited
-                                })
-                            {
-                                return Err(LedgerError::DocumentGate);
-                            }
-                        }
-                        Phase::RecoveryRequired => {
-                            if assessment.iter().any(|attempt| {
-                                matches!(
-                                    attempt.observation,
-                                    crate::task_relay::RecoveryObservation::Alive
-                                        | crate::task_relay::RecoveryObservation::Reused
-                                        | crate::task_relay::RecoveryObservation::Unknown
-                                )
-                            }) {
-                                return Err(LedgerError::DocumentGate);
-                            }
-                        }
-                        _ => return Err(LedgerError::CannotRelease),
-                    }
-                    Ok(())
-                },
-            )
-            .map_err(|error| error.to_string())?;
+                expected_document_revision,
+                manual,
+            ) {
+                Ok(()) => Ok(()),
+                Err(message) => {
+                    failure = Some(message);
+                    Err(LedgerError::DocumentGate)
+                }
+            },
+        );
+        if let Err(error) = released {
+            return Err(failure.unwrap_or_else(|| error.to_string()));
+        }
         drop(runtime);
         self.workbench()
     }
@@ -780,4 +813,68 @@ fn recovery_observation_name(observation: crate::task_relay::RecoveryObservation
         crate::task_relay::RecoveryObservation::Reused => "reused",
         crate::task_relay::RecoveryObservation::Unknown => "unknown",
     }
+}
+
+fn verify_release_document(
+    store: &DocumentStore,
+    active: &ActiveTask,
+    task_id: &str,
+    generation: u64,
+    expected_document_revision: u64,
+    manual: bool,
+) -> Result<(), String> {
+    let document = store
+        .snapshot()
+        .map_err(|error| format!("任务文档无法核实，占用继续保留：{error}"))?;
+    if document.plan.task_id != task_id
+        || document.plan.generation != generation
+        || document.plan.project_id != active.project_id
+    {
+        return Err("任务计划与当前账本不匹配，占用继续保留".into());
+    }
+    if document.revision != expected_document_revision {
+        return Err("任务文档版本已变化，请重新核对后再确认".into());
+    }
+    if let Some(receipt) = document
+        .external_receipts
+        .iter()
+        .find(|receipt| receipt.awaiting_result || receipt.status == "UNKNOWN")
+    {
+        return Err(format!(
+            "外部回执 {} 尚未核实（{}），任务继续保持占用；请先核对并登记结果",
+            receipt.receipt_id,
+            if receipt.awaiting_result {
+                "等待结果"
+            } else {
+                "UNKNOWN"
+            }
+        ));
+    }
+    let assessment = crate::task_relay::assess_recovery(&document);
+    let all_exited = !assessment.is_empty()
+        && assessment
+            .iter()
+            .all(|attempt| attempt.observation == crate::task_relay::RecoveryObservation::Exited);
+    if manual {
+        if !matches!(
+            active.phase,
+            Phase::WaitingInput | Phase::RecoveryRequired | Phase::RecoveredReserved
+        ) {
+            return Err("当前任务阶段不能人工结束".into());
+        }
+        if !all_exited {
+            return Err("执行进程尚未全部确认退出，任务继续保持占用；请先重新核对".into());
+        }
+        return Ok(());
+    }
+    if active.phase != Phase::WaitingInput {
+        return Err("只有等待输入状态可以确认完成；待核实或已接回任务请人工结束".into());
+    }
+    if !store.evidence_valid_for_document(&document) {
+        return Err("任务没有通过核验的完整独立证据，不能确认完成；占用继续保留".into());
+    }
+    if !all_exited {
+        return Err("执行进程尚未全部确认退出，不能确认完成；占用继续保留".into());
+    }
+    Ok(())
 }

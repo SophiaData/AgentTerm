@@ -86,6 +86,8 @@ struct Materials {
     plan: Vec<PlanItem>,
     previous_reports: Vec<ReportItem>,
     qa_history: Vec<QaItem>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    artifacts: Option<Vec<ArtifactItem>>,
 }
 
 #[derive(Serialize)]
@@ -120,6 +122,16 @@ struct QaItem {
     step_id: String,
     question: Option<String>,
     answer: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ArtifactItem {
+    relative_path: String,
+    label: String,
+    version: u64,
+    bytes: u64,
+    sha256: String,
 }
 
 #[derive(Serialize)]
@@ -196,6 +208,7 @@ const AGENT_RULES: &str = concat!(
 
 const REVIEWER_RULES: &str = concat!(
     "当前步骤是 team-reviewer（独立最终审查者）。依据 materials 中的 goal、scope、有序规划及验收条件、全部前序步骤回报 previousReports、历次问答 qaHistory，逐项审查分工是否满足验收条件。\n",
+    "materials.artifacts 仅列出任务文档中已登记产物版本的有界摘要（相对路径、标签、版本、字节数、SHA-256），不包含文件内容、绝对路径或原始会话；为空时本次可核验交付仅为目标、范围、规划与逐步回报。\n",
     "status 只能是 pass、fail 或 blocked；不得给出 assignments 字段。pass 或 fail 是审查意见，不是生产批准或任务完成；fail 表示验收不通过，不会自动重试；blocked 时 summary 说明需要用户回答的问题。\n",
 );
 
@@ -397,6 +410,23 @@ pub(crate) fn prompt(
             .collect(),
         previous_reports,
         qa_history,
+        artifacts: if role == StepRole::Reviewer {
+            Some(
+                document
+                    .artifacts
+                    .iter()
+                    .map(|artifact| ArtifactItem {
+                        relative_path: artifact.relative_path.clone(),
+                        label: artifact.label.clone(),
+                        version: artifact.version,
+                        bytes: artifact.bytes,
+                        sha256: artifact.sha256.clone(),
+                    })
+                    .collect(),
+            )
+        } else {
+            None
+        },
     };
     let materials_json = serde_json::to_string(&materials).map_err(|_| invalid())?;
     if materials_json.len() > PROMPT_LIMIT {
@@ -566,6 +596,7 @@ mod tests {
             assignments,
             reply: reply.map(str::to_string),
             session_hash: session_hash.map(str::to_string),
+            input_sha256: None,
         }
     }
 

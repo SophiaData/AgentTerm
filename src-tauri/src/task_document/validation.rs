@@ -6,10 +6,12 @@
 
 use std::path::{Path, PathBuf};
 
+use serde::Serialize;
+
 use super::{
-    Assignment, AttemptEvent, AttemptState, AuthorizationRecord, Document, ExternalReceipt,
-    FILE_LIMIT, ProcessIdentity, SessionLink, TaskPlan, hash, invalid, io_error, safe_relative,
-    text,
+    Artifact, Assignment, AttemptEvent, AttemptState, AuthorizationRecord, Document,
+    EVIDENCE_CHECKER_VERSION, ExternalReceipt, FILE_LIMIT, ProcessIdentity, SessionLink,
+    TEAM_EVIDENCE_CHECKER_VERSION, TaskPlan, hash, invalid, io_error, safe_relative, text,
 };
 
 fn valid_sha(value: &str) -> bool {
@@ -17,6 +19,50 @@ fn valid_sha(value: &str) -> bool {
         && value
             .bytes()
             .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+}
+
+fn is_team_step(step_id: &str) -> bool {
+    matches!(
+        step_id,
+        "planner" | "agent-1" | "agent-2" | "agent-3" | "agent-4" | "team-reviewer"
+    )
+}
+
+fn is_team_document(document: &Document) -> bool {
+    document
+        .events
+        .iter()
+        .any(|event| event.team.is_some() || is_team_step(&event.step_id))
+}
+
+#[derive(Serialize)]
+struct TeamReviewInput<'a> {
+    plan: &'a TaskPlan,
+    events: Vec<&'a AttemptEvent>,
+    artifacts: &'a [Artifact],
+    reply: Option<&'a str>,
+}
+
+/// Canonical digest of everything the final reviewer is allowed to rely on:
+/// immutable plan, complete prior event prefix, registered artifact manifest
+/// and the optional reply that started this review attempt.
+pub(crate) fn team_review_input_sha256(
+    document: &Document,
+    before_sequence: u64,
+    reply: Option<&str>,
+) -> Result<String, String> {
+    let events = document
+        .events
+        .iter()
+        .filter(|event| event.sequence < before_sequence)
+        .collect();
+    let input = TeamReviewInput {
+        plan: &document.plan,
+        events,
+        artifacts: &document.artifacts,
+        reply,
+    };
+    Ok(hash(&serde_json::to_vec(&input).map_err(io_error)?))
 }
 
 pub(super) fn validate_authorization(record: &AuthorizationRecord) -> Result<(), String> {
@@ -94,6 +140,16 @@ pub(super) fn evidence_valid_document(document: &Document, checker_version: &str
     evidence.plan_sha256 == hash(&plan)
         && evidence.attempt_sha256 == hash(&serde_json::to_vec(&attempts).unwrap_or_default())
         && evidence.artifact_sha256 == hash(&serde_json::to_vec(&artifacts).unwrap_or_default())
+}
+
+pub(super) fn evidence_valid_for_document(document: &Document) -> bool {
+    let team = is_team_document(document);
+    let checker_version = if team {
+        TEAM_EVIDENCE_CHECKER_VERSION
+    } else {
+        EVIDENCE_CHECKER_VERSION
+    };
+    evidence_valid_document(document, checker_version) && (!team || team_chain_valid(document))
 }
 
 pub fn validate_new_plan(plan: &TaskPlan) -> Result<(), String> {
@@ -188,6 +244,11 @@ fn validate_team_event(event: &AttemptEvent) -> Result<(), String> {
     {
         return Err(invalid());
     }
+    if let Some(input_sha256) = &team.input_sha256
+        && (!start || !reviewer || !valid_sha(input_sha256))
+    {
+        return Err(invalid());
+    }
     match event.state {
         AttemptState::Running => {
             if team.session_hash.is_some() || !team.assignments.is_empty() {
@@ -195,7 +256,10 @@ fn validate_team_event(event: &AttemptEvent) -> Result<(), String> {
             }
         }
         AttemptState::Unknown => {
-            if team.session_hash.is_some() || !team.assignments.is_empty() {
+            if team.session_hash.is_some()
+                || !team.assignments.is_empty()
+                || team.input_sha256.is_some()
+            {
                 return Err(invalid());
             }
         }
@@ -204,6 +268,7 @@ fn validate_team_event(event: &AttemptEvent) -> Result<(), String> {
             // detection; the original session identifier is never journaled.
             if (event.state == AttemptState::Failed && !reviewer)
                 || !team.session_hash.as_deref().is_some_and(valid_session_hash)
+                || team.input_sha256.is_some()
             {
                 return Err(invalid());
             }
@@ -215,6 +280,218 @@ fn validate_team_event(event: &AttemptEvent) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+#[derive(Debug)]
+struct TeamProgress {
+    last_step: Option<String>,
+    last_state: Option<AttemptState>,
+    next_step: Option<String>,
+    complete: bool,
+}
+
+fn validate_team_prefix(document: &Document) -> Result<TeamProgress, String> {
+    if document.events.is_empty() {
+        return Ok(TeamProgress {
+            last_step: None,
+            last_state: None,
+            next_step: Some("planner".into()),
+            complete: false,
+        });
+    }
+    if document
+        .events
+        .iter()
+        .any(|event| event.team.is_none() || !is_team_step(&event.step_id))
+    {
+        return Err(invalid());
+    }
+    let mut seen_attempts = std::collections::HashSet::new();
+    let mut seen_sessions = std::collections::HashSet::new();
+    let mut expected = "planner".to_string();
+    let mut agent_count: Option<usize> = None;
+    let mut waiting_reply_for: Option<String> = None;
+    let mut reply_rounds = 0_usize;
+    let mut last_step = None;
+    let mut last_state = None;
+    let mut complete = false;
+    let mut index = 0_usize;
+    while index < document.events.len() {
+        let start = &document.events[index];
+        let result = document.events.get(index + 1).ok_or_else(invalid)?;
+        validate_event(start, &document.plan)?;
+        validate_event(result, &document.plan)?;
+        if start.state != AttemptState::Running
+            || result.step_id != start.step_id
+            || result.attempt_id != start.attempt_id
+            || result.sequence != start.sequence.checked_add(1).ok_or_else(invalid)?
+            || result.state == AttemptState::Running
+            || !seen_attempts.insert(start.attempt_id.as_str())
+        {
+            return Err(invalid());
+        }
+        let start_team = start.team.as_ref().ok_or_else(invalid)?;
+        let result_team = result.team.as_ref().ok_or_else(invalid)?;
+        if start.step_id != expected {
+            return Err(invalid());
+        }
+        if let Some(blocked_step) = waiting_reply_for.take() {
+            if start.step_id != blocked_step || start_team.reply.is_none() {
+                return Err(invalid());
+            }
+        } else if start_team.reply.is_some() {
+            return Err(invalid());
+        }
+        if start_team.reply.is_some() {
+            reply_rounds += 1;
+            if reply_rounds > 4 {
+                return Err(invalid());
+            }
+        }
+        if start.stop.as_ref().is_some_and(|stop| stop.requested)
+            && matches!(result.state, AttemptState::Reported | AttemptState::Blocked)
+        {
+            return Err(invalid());
+        }
+        match result.state {
+            AttemptState::Running => return Err(invalid()),
+            AttemptState::Unknown => {
+                if result_team.session_hash.is_some() || result_team.input_sha256.is_some() {
+                    return Err(invalid());
+                }
+            }
+            AttemptState::Reported | AttemptState::Blocked | AttemptState::Failed => {
+                let Some(session) = result_team.session_hash.as_deref() else {
+                    return Err(invalid());
+                };
+                if !valid_session_hash(session) || !seen_sessions.insert(session) {
+                    return Err(invalid());
+                }
+                if !result.stop.as_ref().is_some_and(|stop| stop.confirmed) {
+                    return Err(invalid());
+                }
+            }
+        }
+        if result.state == AttemptState::Failed && start.step_id != "team-reviewer" {
+            return Err(invalid());
+        }
+        last_step = Some(start.step_id.clone());
+        last_state = Some(result.state);
+        match result.state {
+            AttemptState::Blocked => {
+                waiting_reply_for = Some(start.step_id.clone());
+            }
+            AttemptState::Reported => match start.step_id.as_str() {
+                "planner" => {
+                    validate_assignments(&result_team.assignments)?;
+                    agent_count = Some(result_team.assignments.len());
+                    expected = "agent-1".into();
+                }
+                step if step.starts_with("agent-") => {
+                    let Some(count) = agent_count else {
+                        return Err(invalid());
+                    };
+                    let index = step
+                        .strip_prefix("agent-")
+                        .and_then(|value| value.parse::<usize>().ok())
+                        .ok_or_else(invalid)?;
+                    if index == 0 || index > count {
+                        return Err(invalid());
+                    }
+                    expected = if index == count {
+                        "team-reviewer".into()
+                    } else {
+                        format!("agent-{}", index + 1)
+                    };
+                }
+                "team-reviewer" => {
+                    if agent_count.is_none() {
+                        return Err(invalid());
+                    }
+                    complete = true;
+                }
+                _ => return Err(invalid()),
+            },
+            AttemptState::Failed | AttemptState::Unknown => {
+                if index + 2 != document.events.len() {
+                    return Err(invalid());
+                }
+                expected.clear();
+            }
+            AttemptState::Running => {}
+        }
+        if complete && index + 2 != document.events.len() {
+            return Err(invalid());
+        }
+        index += 2;
+    }
+    Ok(TeamProgress {
+        last_step,
+        last_state,
+        next_step: if complete { None } else { Some(expected) },
+        complete,
+    })
+}
+
+pub(crate) fn team_next_step(document: &Document, reply: Option<&str>) -> Result<String, String> {
+    let progress = validate_team_prefix(document)?;
+    let reply_rounds = document
+        .events
+        .iter()
+        .filter(|event| event.team.as_ref().is_some_and(|team| team.reply.is_some()))
+        .count();
+    if reply.is_some() && reply_rounds >= 4 {
+        return Err(invalid());
+    }
+    match (progress.last_state, reply) {
+        (None, None) => Ok("planner".into()),
+        (None, Some(_)) => Err(invalid()),
+        (Some(AttemptState::Blocked), Some(_)) => {
+            if progress.complete {
+                return Err(invalid());
+            }
+            progress.last_step.ok_or_else(invalid)
+        }
+        (Some(AttemptState::Blocked), None) => Err(invalid()),
+        (Some(AttemptState::Reported), None) => {
+            if progress.complete {
+                Err(invalid())
+            } else {
+                progress.next_step.ok_or_else(invalid)
+            }
+        }
+        (Some(AttemptState::Reported), Some(_)) => Err(invalid()),
+        _ => Err(invalid()),
+    }
+}
+
+pub(super) fn team_chain_valid(document: &Document) -> bool {
+    let Ok(progress) = validate_team_prefix(document) else {
+        return false;
+    };
+    if !progress.complete || document.events.len() < 2 {
+        return false;
+    }
+    let start = &document.events[document.events.len() - 2];
+    let result = &document.events[document.events.len() - 1];
+    if start.step_id != "team-reviewer"
+        || start.state != AttemptState::Running
+        || result.step_id != "team-reviewer"
+        || result.state != AttemptState::Reported
+    {
+        return false;
+    }
+    let Some(team) = start.team.as_ref() else {
+        return false;
+    };
+    let Some(bound) = team.input_sha256.as_deref() else {
+        return false;
+    };
+    if !valid_sha(bound) {
+        return false;
+    }
+    team_review_input_sha256(document, start.sequence, team.reply.as_deref())
+        .is_ok_and(|current| current == bound)
 }
 
 pub(super) fn validate_event(event: &AttemptEvent, plan: &TaskPlan) -> Result<(), String> {

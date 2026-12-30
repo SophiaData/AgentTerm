@@ -1,6 +1,6 @@
 # 主任务工作台持续状态推送（任务 52）
 
-- 状态：进行中。实现、回归与文档已保存，独立 PR 待创建；GitHub Actions 待运行。
+- 状态：已完成并合入。独立静态复审 `PASS`，PR 与主线质量门均已完成。
 - 负责人：DeepSeek Flash 为执行者；主会话负责规划、只读审查、GitHub Actions 跟踪与后续集成。
 - 分支与基线：`feat/task52-status-20261230`，基线 `main` `ab028e5a794ae0deb4f0f19664688d87039a8c38`。
 - 修改范围：`crates/agentterm-core/src/task_ledger/mod.rs`、`src-tauri/src/task_document/mod.rs`、`src-tauri/src/task_dispatch.rs`、`src-tauri/src/task_commands/state.rs`、`src-tauri/src/task_commands/tests.rs`、`src-tauri/src/lib.rs`、`src/TaskWorkbench.tsx`、`src/taskWorkbench.test.tsx`、`src/taskWorkbench.memo.test.tsx`，以及 README、CHANGELOG、PRD、架构、任务台账、测试记录和任务日志。
@@ -20,4 +20,4 @@
 
 - Rust：账本初始化/追加/终态释放、文档 create/update 的真实通知；队列补计划与恢复换绑在账本临界区内不发送工作台通知、锁释放后只对真实变更转发；快照读取、幂等重复、失败写入、错误租约和接收端断开不误通知且不失败；派发 active 获取与 lease Drop 清理通知。
 - 前端：空负载事件合并刷新、延迟读取期间再次通知、静默读取期间显式操作不丢失、预览在途补拉与任务/产物版本失效、1900 秒后事件更新不复启轮询、推送改变账本或文档 revision 后旧确认消失且草稿保留，以及订阅失败单一提示和手动/激活刷新。
-- 本机未运行任何验证命令；PR 与 GitHub Actions 结果由主会话跟踪回填。
+- 最终结果：head `e40e963e3b634e02f796502018ad2e869eb5d289` 的 [Project quality 52668933005](https://github.com/SophiaData/AgentTerm/actions/runs/52668933005) 通过，前端 67 文件、`taskWorkbench` 56 项与 memo 5 项，桌面 Rust 421 passed / 7 ignored；[PR #235](https://github.com/SophiaData/AgentTerm/pull/235) 已合入 `main`（`74254b12986cd8254b85939148f987743f38e70e`），主线 [Project quality 52670002304](https://github.com/SophiaData/AgentTerm/actions/runs/52670002304) 的 `changes`、`frontend`、`rust-windows` 成功，macOS 按配置暂停。本机未运行测试、构建、lint、格式、检查、安装或打包。

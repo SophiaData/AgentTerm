@@ -2,11 +2,18 @@
 
 > 给老板看的白话流水账：每完成一个功能记一条，新条目在最上面。
 
-## 未发布：主任务工作台持续状态推送（进行中）
+## 未发布：自动团队审查证据与显式释放闸门（PR #236 待验证）
+
+- 自动团队流程新增 `team-evidence-v1` 独立证据：严格验证 `planner → agent-1..4 → team-reviewer` 顺序、每步 start/result 配对、唯一会话哈希、确认退出、最多 4 轮回复和失败只能位于末尾；最终审查启动时绑定计划、完整前序事件、登记产物清单与可选回复摘要。旧双角色记录继续使用 `evidence-gate-v1`，历史记录不被静默改写。
+- 最终审查只看到已登记产物的有界摘要（相对路径、标签、版本、字节数、SHA-256），看不到文件正文、绝对路径或原始会话；审查结果与证据在同一文档锁内原子写入。审查期间输入、产物清单或真实产物文件哈希变化时写入 `Unknown` 待核实结果且不盖章，重复相同结果保持幂等，冲突写入失败关闭。
+- `release_completed_task` 仅在 `waitingInput`、对应证据有效、所有记录进程确认退出、无未决外部回执且账本与文档 revision 匹配时释放占用；`manual_end_task` 覆盖 `waitingInput`、`recoveryRequired` 与 `recoveredReserved`，只释放占用，仍要求进程全部退出且没有未核实的 `UNKNOWN` 回执。`WorkbenchView` 派生 `evidenceValid` 与 `allProcessesExited`，前端拆分完成与人工结束确认，同一 revision 下证据或进程状态变化会使旧确认失效，并显示重新核对或未决回执提示。
+- 回归覆盖团队证据链、失败/阻塞后补答成功、复用会话拒绝、审查期间真实文件修改或追加产物、证据摘要敏感性、旧双角色兼容、工作台真实入口确认/人工结束、陈旧版本、未退出或身份不明进程、未决外部回执和文档/active 保持不变。本机未运行测试、构建、lint、格式、检查、安装或打包；完整验证交由独立 PR 的 GitHub Actions，macOS 保持暂停。
+
+## 未发布：主任务工作台持续状态推送（PR #235 已合入）
 
 - 账本、任务文档及受控/团队派发 active 获取与 lease 释放成功后，通过容量 1 非阻塞信号触发 Tauri `workbench:changed` 空负载事件；读取、幂等写入和失败写入不通知，通知失败不影响持久化，后台线程在退出时唤醒并回收。队列补计划与恢复换绑的嵌套文档写入返回 `changed` 标志，待外层账本锁释放后再补发一次通知，避免 `workbench_snapshot` 遇到锁竞争。
 - 工作台先订阅后首次加载，持续通过 `workbench_snapshot` 回读权威状态；事件风暴合并，加载/预览/轮询在途时补拉，显式操作可取消旧静默读取，1900 秒后事件仍可刷新但不重启轮询。订阅失败仍可读取、手动刷新和返回窗口核对；任务或产物版本变化时隐藏失效预览。二次确认同时绑定账本与文档 revision，推送更新后只让旧确认失效，不重挂任务卡或清空其他草稿。
-- 回归覆盖后端真实写入、只读/幂等/失败、派发 active 与 Drop 终态、订阅失败、事件合并、延迟响应、变更期间再通知、静默读取期间显式操作、预览在途和轮询到期更新。本机未运行测试、构建、lint、格式、检查、安装或打包；独立 PR 与 GitHub Actions 验证待完成，macOS 保持暂停。
+- 回归覆盖后端真实写入、只读/幂等/失败、派发 active 与 Drop 终态、订阅失败、事件合并、延迟响应、变更期间再通知、静默读取期间显式操作、预览在途和轮询到期更新。独立静态复审 `PASS`；[PR #235](https://github.com/SophiaData/AgentTerm/pull/235) head `e40e963e3b634e02f796502018ad2e869eb5d289` 的 [Project quality 52668933005](https://github.com/SophiaData/AgentTerm/actions/runs/52668933005) 通过（前端 67 文件、`taskWorkbench` 56 项与 memo 5 项，桌面 Rust 421 passed / 7 ignored），已合入 `main` `74254b12986cd8254b85939148f987743f38e70e`；主线 [Project quality 52670002304](https://github.com/SophiaData/AgentTerm/actions/runs/52670002304) 的 `changes`、`frontend`、`rust-windows` 通过，macOS 暂停。本机未运行测试、构建、lint、格式、检查、安装或打包。
 
 ## 未发布：主任务历史只读回看（PR #234 已合入）
 

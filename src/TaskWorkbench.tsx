@@ -19,7 +19,6 @@ import {
   requestOrder,
   STATUS_POLL_INTERVAL_MS,
   STATUS_POLL_LIMIT_MS,
-  teamManualEndRequired,
   type PlanInput,
   type Preview,
   type QueueItem,
@@ -502,14 +501,25 @@ export default function TaskWorkbench({
             ? "旧执行尝试已确认退出，任务已安全接回；不会自动重放，请按条件回复所问步骤、明确继续后续步骤或人工核对。"
             : "旧执行尝试已确认退出，任务已接回，可以继续派发。",
         ),
-      onReleaseCompleted: () =>
+      onComplete: (ledgerRevision: number, documentRevision: number) =>
         void act(
           "release_completed_task",
-          ticket(),
-          teamManualEndRequired(view?.document?.events ?? []) ||
-            view?.ledger.active?.phase === "recoveredReserved"
-            ? "已人工结束并释放任务，可以安排下一项任务。"
-            : "任务已完成并释放，可以安排下一项任务。",
+          {
+            ...ticket(),
+            expectedRevision: ledgerRevision,
+            expectedDocumentRevision: documentRevision,
+          },
+          "任务已确认完成并释放，可以安排下一项任务。",
+        ),
+      onManualEnd: (ledgerRevision: number, documentRevision: number) =>
+        void act(
+          "manual_end_task",
+          {
+            ...ticket(),
+            expectedRevision: ledgerRevision,
+            expectedDocumentRevision: documentRevision,
+          },
+          "已人工结束并释放任务；这不代表步骤或任务验收通过，可以安排下一项任务。",
         ),
       onRefresh: () => {
         setActionError(null);

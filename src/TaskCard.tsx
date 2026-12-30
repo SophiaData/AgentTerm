@@ -17,7 +17,7 @@ import { taskCardModel } from "./taskCardModel";
 import { TeamReplyForm } from "./TeamReplyForm";
 import { ModelingDraftForm, type ModelingInput } from "./ModelingDraftForm";
 
-type ConfirmationAction = "cancel" | "release" | "complete";
+type ConfirmationAction = "cancel" | "release" | "complete" | "manualEnd";
 
 type TaskConfirmation = {
   action: ConfirmationAction;
@@ -41,7 +41,8 @@ export function TaskCardView({
   onCancel,
   onRecover,
   onResumeAfterRecovery,
-  onReleaseCompleted,
+  onComplete,
+  onManualEnd,
   onRefresh,
   currentSession,
   onAssociateSession,
@@ -73,7 +74,8 @@ export function TaskCardView({
   onCancel: () => void;
   onRecover: (release: boolean) => void;
   onResumeAfterRecovery: () => void;
-  onReleaseCompleted?: () => void;
+  onComplete?: (ledgerRevision: number, documentRevision: number) => void;
+  onManualEnd?: (ledgerRevision: number, documentRevision: number) => void;
   onRefresh: () => void;
   currentSession: SessionInfo | null;
   onAssociateSession: () => void;
@@ -85,6 +87,9 @@ export function TaskCardView({
     | undefined;
   onStop: () => void;
 }) {
+  const model = taskCardModel(view, currentSession);
+  const canCompleteNow = model?.canCompleteTask === true;
+  const canManuallyEndNow = model?.canManuallyEndTask === true;
   const [confirmation, setConfirmation] = useState<TaskConfirmation | null>(
     null,
   );
@@ -115,7 +120,14 @@ export function TaskCardView({
   const visibleConfirmation =
     confirmation &&
     confirmation.ledgerRevision === view.ledger.revision &&
-    confirmation.documentRevision === documentRevision
+    confirmation.documentRevision === documentRevision &&
+    (confirmation.action === "cancel"
+      ? model?.canCancelReservation === true
+      : confirmation.action === "release"
+        ? model?.canRecover === true
+        : confirmation.action === "complete"
+          ? canCompleteNow
+          : canManuallyEndNow)
       ? confirmation.action
       : null;
   useEffect(() => {
@@ -134,7 +146,6 @@ export function TaskCardView({
   const identity = view.ledger.active
     ? `${view.ledger.active.taskId}:${view.ledger.generation}`
     : "idle";
-  const model = taskCardModel(view, currentSession);
   if (!model) return null;
   const {
     active,
@@ -151,6 +162,7 @@ export function TaskCardView({
     canReassociate,
     canStop,
     attempts,
+    allEvents,
     teamMode,
     teamLatest,
     assignments,
@@ -162,8 +174,9 @@ export function TaskCardView({
     canReplyTeam,
     teamNotice,
     teamAttention,
-    manualEndRequired,
-    canManuallyEndRecoveredTeam,
+    pendingExternalReceipt,
+    canCompleteTask,
+    canManuallyEndTask,
     canTeamDispatch,
     canContinueTeam,
     teamSteps,
@@ -316,7 +329,7 @@ export function TaskCardView({
                   <button
                     className="danger-button"
                     disabled={busy}
-                    onClick={() => beginConfirmation("complete")}
+                    onClick={() => beginConfirmation("manualEnd")}
                   >
                     人工核实并结束任务
                   </button>
@@ -353,20 +366,42 @@ export function TaskCardView({
           </p>
           {active.phase === "waitingInput" ? (
             <div className="action-row">
-              <button
-                type="button"
-                className="primary-button"
-                disabled={busy}
-                onClick={() => beginConfirmation("complete")}
-              >
-                {manualEndRequired
-                  ? "人工结束并释放任务"
-                  : "确认完成并释放任务"}
-              </button>
+              {canCompleteTask ? (
+                <button
+                  type="button"
+                  className="primary-button"
+                  disabled={busy}
+                  onClick={() => beginConfirmation("complete")}
+                >
+                  确认完成并释放任务
+                </button>
+              ) : canManuallyEndTask ? (
+                <button
+                  type="button"
+                  className="danger-button"
+                  disabled={busy}
+                  onClick={() => beginConfirmation("manualEnd")}
+                >
+                  人工结束并释放任务
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="ghost-button"
+                  disabled={busy}
+                  onClick={onRefresh}
+                >
+                  重新核对
+                </button>
+              )}
               <span>
-                {manualEndRequired
-                  ? "系统会再次核验执行进程；人工结束只释放占用，不代表本步骤或任务通过。进程全部退出后才能开始下一项任务。"
-                  : "系统会再次核验执行进程；进程全部退出后才能开始下一项任务。"}
+                {canCompleteTask
+                  ? "系统会再次核验独立证据、任务文档版本与全部进程退出状态；核验通过后才能释放占用。"
+                  : canManuallyEndTask
+                    ? "人工结束只释放占用，不代表本步骤或任务通过；系统会再次核验进程与未决外部回执。"
+                    : pendingExternalReceipt
+                      ? "存在尚未核实的 UNKNOWN 外部回执，任务保持占用；请先核对回执。"
+                      : "执行进程尚未全部确认退出，任务保持占用；请先重新核对。"}
               </span>
             </div>
           ) : null}
@@ -403,18 +438,33 @@ export function TaskCardView({
               </span>
             </div>
           ) : null}
-          {canManuallyEndRecoveredTeam ? (
+          {allEvents.length > 0 ? (
             <div className="action-row">
-              <button
-                type="button"
-                className="danger-button"
-                disabled={busy}
-                onClick={() => beginConfirmation("complete")}
-              >
-                人工结束并释放任务
-              </button>
+              {canManuallyEndTask ? (
+                <button
+                  type="button"
+                  className="danger-button"
+                  disabled={busy}
+                  onClick={() => beginConfirmation("manualEnd")}
+                >
+                  人工结束并释放任务
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="ghost-button"
+                  disabled={busy}
+                  onClick={onRefresh}
+                >
+                  重新核对
+                </button>
+              )}
               <span>
-                系统会重新核验团队尝试是否全部退出；人工结束只释放占用，不代表团队回报通过。
+                {canManuallyEndTask
+                  ? "系统会重新核验团队尝试是否全部退出；人工结束只释放占用，不代表团队回报通过。"
+                  : pendingExternalReceipt
+                    ? "存在尚未核实的 UNKNOWN 外部回执，任务保持占用；请先核对回执。"
+                    : "执行进程尚未全部确认退出，任务保持占用；请先重新核对。"}
               </span>
             </div>
           ) : null}
@@ -474,6 +524,36 @@ export function TaskCardView({
                 每个角色使用全新会话；任一角色等待补充时流程会暂停，回答后只重试所问步骤。
               </p>
             </>
+          ) : null}
+          {active.phase === "recoveredReserved" && allEvents.length > 0 ? (
+            <div className="action-row">
+              {canManuallyEndTask ? (
+                <button
+                  type="button"
+                  className="danger-button"
+                  disabled={busy}
+                  onClick={() => beginConfirmation("manualEnd")}
+                >
+                  人工结束并释放任务
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="ghost-button"
+                  disabled={busy}
+                  onClick={onRefresh}
+                >
+                  重新核对
+                </button>
+              )}
+              <span>
+                {canManuallyEndTask
+                  ? "人工结束只释放占用，不代表步骤或任务验收通过；计划、证据与产物记录保留。"
+                  : pendingExternalReceipt
+                    ? "存在尚未核实的 UNKNOWN 外部回执，任务保持占用；请先核对回执。"
+                    : "执行进程尚未全部确认退出，任务保持占用；请先重新核对。"}
+              </span>
+            </div>
           ) : null}
         </section>
       )}
@@ -1068,16 +1148,16 @@ export function TaskCardView({
               ? "取消这项尚未执行的任务？"
               : visibleConfirmation === "release"
                 ? "核实后结束本次安排？"
-                : manualEndRequired
+                : visibleConfirmation === "manualEnd"
                   ? "人工结束并释放这项任务？"
                   : "确认任务已完成并释放占用？"}
           </h3>
           <p>
-            {visibleConfirmation === "complete"
-              ? manualEndRequired
-                ? "请先核对步骤回报与进程状态。人工结束只释放任务占用，不代表步骤通过或任务验收成功；释放后计划和文件记录保留，可以安排下一项任务。"
-                : "请先人工核对交付结果和进程状态。释放后计划和文件记录保留，可以安排下一项任务。"
-              : "计划和文件记录会保留。确认后才能安排下一项任务。"}
+            {visibleConfirmation === "manualEnd"
+              ? "请先核对步骤回报、进程状态和外部回执。人工结束只释放任务占用，不代表步骤通过或任务验收成功；计划、证据、产物与回执记录保留，可以安排下一项任务。"
+              : visibleConfirmation === "complete"
+                ? "请先人工核对交付结果和进程状态。只有有效独立证据且全部进程已确认退出时，后端才会释放占用；计划和文件记录保留。"
+                : "计划和文件记录会保留。确认后才能安排下一项任务。"}
           </p>
           <div className="action-row">
             <button
@@ -1092,17 +1172,38 @@ export function TaskCardView({
               disabled={busy}
               onClick={() => {
                 const action = visibleConfirmation;
+                const pending = confirmation;
                 setConfirmation(null);
                 if (action === "cancel") onCancel();
                 else if (action === "release") onRecover(true);
-                else if (action === "complete") onReleaseCompleted?.();
+                else if (
+                  pending &&
+                  pending.documentRevision !== null &&
+                  action === "complete" &&
+                  canCompleteNow
+                ) {
+                  onComplete?.(
+                    pending.ledgerRevision,
+                    pending.documentRevision,
+                  );
+                } else if (
+                  pending &&
+                  pending.documentRevision !== null &&
+                  action === "manualEnd" &&
+                  canManuallyEndNow
+                ) {
+                  onManualEnd?.(
+                    pending.ledgerRevision,
+                    pending.documentRevision,
+                  );
+                }
               }}
             >
               {visibleConfirmation === "cancel"
                 ? "确认取消任务"
                 : visibleConfirmation === "release"
                   ? "核实并结束安排"
-                  : manualEndRequired
+                  : visibleConfirmation === "manualEnd"
                     ? "确认人工结束并释放"
                     : "确认完成并释放"}
             </button>

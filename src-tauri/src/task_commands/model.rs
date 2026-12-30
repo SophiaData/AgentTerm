@@ -103,6 +103,8 @@ pub(crate) struct WorkbenchView {
     pub recovery: Option<RecoveryView>,
     pub dispatch_active: bool,
     pub queue: Vec<QueueItemView>,
+    pub evidence_valid: bool,
+    pub all_processes_exited: bool,
 }
 
 #[derive(Debug, Serialize)]

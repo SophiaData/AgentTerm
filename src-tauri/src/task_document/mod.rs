@@ -14,13 +14,14 @@ use crate::journal;
 
 mod validation;
 
-pub(crate) use validation::validate_assignments;
 pub use validation::validate_new_plan;
 use validation::{
-    evidence_valid_document, validate_authorization, validate_document, validate_event,
+    evidence_valid_document, evidence_valid_for_document as document_evidence_valid,
+    team_chain_valid, validate_authorization, validate_document, validate_event,
     validate_external_receipt, validate_plan, validate_process_identity, validate_roots,
     validate_session_link,
 };
+pub(crate) use validation::{team_next_step, team_review_input_sha256, validate_assignments};
 
 const HEADER: &str = "AGENTTERM_TASK_DOCUMENT\t1\n";
 const JOURNAL_LIMIT: u64 = 8 * 1024 * 1024;
@@ -30,6 +31,7 @@ const HISTORY_SCAN_LIMIT: usize = 4096;
 const HISTORY_FILE_PREFIX: &str = "agentterm-task-";
 
 pub const EVIDENCE_CHECKER_VERSION: &str = "evidence-gate-v1";
+pub const TEAM_EVIDENCE_CHECKER_VERSION: &str = "team-evidence-v1";
 
 /// Text artifacts a task may reference. Everything here is validated as UTF-8
 /// and bounded by `FILE_LIMIT`; binary formats stay out of scope.
@@ -109,6 +111,8 @@ pub struct TeamRecord {
     pub reply: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session_hash: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input_sha256: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -621,27 +625,77 @@ impl DocumentStore {
     }
     /// Native scheduler only. Renderer commands cannot inject run/report events.
     pub fn record(&self, event: AttemptEvent) -> Result<Document, String> {
-        self.update(|document| {
-            validate_event(&event, &document.plan)?;
-            if let Some(existing) = document.events.iter().find(|item| item.id == event.id) {
-                if existing == &event {
-                    return Ok(false);
+        self.update(|document| append_event(document, event))
+    }
+
+    /// Records the final reviewer result and its evidence under one document
+    /// lock. A changed reviewer input or artifact file invalidates the pass and
+    /// records an auditable unknown result instead, never a completion proof.
+    pub(crate) fn record_team_review_result(
+        &self,
+        passed: AttemptEvent,
+        rejected: AttemptEvent,
+        review_start_sequence: u64,
+    ) -> Result<(Document, bool), String> {
+        if passed.step_id != "team-reviewer"
+            || passed.state != AttemptState::Reported
+            || rejected.step_id != "team-reviewer"
+            || rejected.state != AttemptState::Unknown
+            || passed.id != rejected.id
+            || passed.attempt_id != rejected.attempt_id
+            || passed.sequence != rejected.sequence
+        {
+            return Err(invalid());
+        }
+        let mut accepted = false;
+        let document = self.update(|document| {
+            if let Some(existing) = document.events.iter().find(|event| event.id == passed.id) {
+                if existing != &passed && existing != &rejected {
+                    return Err("事件标识已存在但内容不同，拒绝覆盖".into());
                 }
-                return Err("事件标识已存在但内容不同，拒绝覆盖".into());
+                accepted = existing == &passed
+                    && document_evidence_valid(document)
+                    && self.artifacts_verified(document);
+                return Ok(false);
             }
-            if document.events.len() >= 128
-                || document
-                    .events
-                    .iter()
-                    .any(|item| item.sequence == event.sequence)
-            {
-                return Err("事件序号冲突或已达到数量上限".into());
+            let start = document
+                .events
+                .iter()
+                .find(|event| {
+                    event.sequence == review_start_sequence
+                        && event.attempt_id == passed.attempt_id
+                        && event.step_id == "team-reviewer"
+                        && event.state == AttemptState::Running
+                })
+                .ok_or_else(invalid)?;
+            let team = start.team.as_ref().ok_or_else(invalid)?;
+            let bound = team.input_sha256.as_deref().ok_or_else(invalid)?;
+            let current =
+                team_review_input_sha256(document, start.sequence, team.reply.as_deref())?;
+            let inputs_current = current == bound && self.artifacts_verified(document);
+            if inputs_current {
+                let mut candidate = document.clone();
+                if !append_event(&mut candidate, passed.clone())? {
+                    return Err("最终审查结果已存在，拒绝重复写入".into());
+                }
+                if team_chain_valid(&candidate) && self.artifacts_verified(&candidate) {
+                    candidate.evidence = Some(evidence_gate(
+                        &candidate,
+                        TEAM_EVIDENCE_CHECKER_VERSION,
+                        true,
+                        true,
+                    )?);
+                    *document = candidate;
+                    accepted = true;
+                    return Ok(true);
+                }
             }
-            document.events.push(event);
-            document.events.sort_by_key(|item| item.sequence);
-            document.evidence = None;
+            if !append_event(document, rejected)? {
+                return Err("最终审查结果已存在，拒绝重复写入".into());
+            }
             Ok(true)
-        })
+        })?;
+        Ok((document, accepted))
     }
     /// Fills the previously recorded start event after the OS accepted the
     /// child into its containment scope. A conflicting identity is rejected.
@@ -795,33 +849,13 @@ impl DocumentStore {
         worker_passed: bool,
         reviewer_passed: bool,
     ) -> Result<Document, String> {
-        if !text(checker_version, 120) || !worker_passed || !reviewer_passed {
-            return Err("证据闸门必须包含通过的执行与验收结果".into());
-        }
         self.update(|document| {
-            let encoded_plan = serde_json::to_vec(&document.plan).map_err(io_error)?;
-            let attempt_payload = document
-                .events
-                .iter()
-                .map(|event| serde_json::to_vec(event).map_err(io_error))
-                .collect::<Result<Vec<_>, _>>()?;
-            let artifact_payload = document
-                .artifacts
-                .iter()
-                .map(|artifact| serde_json::to_vec(artifact).map_err(io_error))
-                .collect::<Result<Vec<_>, _>>()?;
-            document.evidence = Some(EvidenceGate {
-                checker_version: checker_version.into(),
-                plan_sha256: hash(&encoded_plan),
-                attempt_sha256: hash(&serde_json::to_vec(&attempt_payload).map_err(io_error)?),
-                artifact_sha256: hash(&serde_json::to_vec(&artifact_payload).map_err(io_error)?),
-                generated_at_ms: SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_millis() as u64,
+            document.evidence = Some(evidence_gate(
+                document,
+                checker_version,
                 worker_passed,
                 reviewer_passed,
-            });
+            )?);
             Ok(true)
         })
     }
@@ -833,12 +867,23 @@ impl DocumentStore {
     }
 
     pub fn evidence_valid_document(&self, document: &Document, checker_version: &str) -> bool {
-        evidence_valid_document(document, checker_version)
-            && document.artifacts.iter().all(|artifact| {
-                artifact_bytes(&document.plan, &artifact.relative_path)
-                    .map(|(_, bytes)| hash(&bytes) == artifact.sha256)
-                    .unwrap_or(false)
-            })
+        evidence_valid_document(document, checker_version) && self.artifacts_verified(document)
+    }
+
+    pub fn evidence_valid_for_document(&self, document: &Document) -> bool {
+        document_evidence_valid(document) && self.artifacts_verified(document)
+    }
+
+    pub(crate) fn artifacts_verified(&self, document: &Document) -> bool {
+        let mut checked_paths = std::collections::HashSet::new();
+        document.artifacts.iter().rev().all(|artifact| {
+            if !checked_paths.insert(artifact.relative_path.as_str()) {
+                return true;
+            }
+            artifact_bytes(&document.plan, &artifact.relative_path)
+                .map(|(_, bytes)| hash(&bytes) == artifact.sha256)
+                .unwrap_or(false)
+        })
     }
 
     pub fn preview(&self, id: &str) -> Result<ArtifactPreview, String> {
@@ -1148,6 +1193,60 @@ fn receipt_history_preserved(old: &Document, current: &Document) -> bool {
                 completed.detail.clone_from(&after.detail);
                 completed == *after
             })
+}
+fn append_event(document: &mut Document, event: AttemptEvent) -> Result<bool, String> {
+    validate_event(&event, &document.plan)?;
+    if let Some(existing) = document.events.iter().find(|item| item.id == event.id) {
+        if existing == &event {
+            return Ok(false);
+        }
+        return Err("事件标识已存在但内容不同，拒绝覆盖".into());
+    }
+    if document.events.len() >= 128
+        || document
+            .events
+            .iter()
+            .any(|item| item.sequence == event.sequence)
+    {
+        return Err("事件序号冲突或已达到数量上限".into());
+    }
+    document.events.push(event);
+    document.events.sort_by_key(|item| item.sequence);
+    document.evidence = None;
+    Ok(true)
+}
+fn evidence_gate(
+    document: &Document,
+    checker_version: &str,
+    worker_passed: bool,
+    reviewer_passed: bool,
+) -> Result<EvidenceGate, String> {
+    if !text(checker_version, 120) || !worker_passed || !reviewer_passed {
+        return Err("证据闸门必须包含通过的执行与验收结果".into());
+    }
+    let encoded_plan = serde_json::to_vec(&document.plan).map_err(io_error)?;
+    let attempt_payload = document
+        .events
+        .iter()
+        .map(|event| serde_json::to_vec(event).map_err(io_error))
+        .collect::<Result<Vec<_>, _>>()?;
+    let artifact_payload = document
+        .artifacts
+        .iter()
+        .map(|artifact| serde_json::to_vec(artifact).map_err(io_error))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(EvidenceGate {
+        checker_version: checker_version.into(),
+        plan_sha256: hash(&encoded_plan),
+        attempt_sha256: hash(&serde_json::to_vec(&attempt_payload).map_err(io_error)?),
+        artifact_sha256: hash(&serde_json::to_vec(&artifact_payload).map_err(io_error)?),
+        generated_at_ms: SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as u64,
+        worker_passed,
+        reviewer_passed,
+    })
 }
 fn encoded_record(document: &Document) -> Result<Vec<u8>, String> {
     let encoded = serde_json::to_vec(document).map_err(io_error)?;
@@ -2136,6 +2235,7 @@ mod tests {
             assignments: Vec::new(),
             reply: None,
             session_hash: Some(session_hash()),
+            input_sha256: None,
         }
     }
     fn reply_record(reply: &str) -> TeamRecord {
@@ -2143,7 +2243,96 @@ mod tests {
             assignments: Vec::new(),
             reply: Some(reply.into()),
             session_hash: None,
+            input_sha256: None,
         }
+    }
+    fn team_result_event(
+        revision: u64,
+        step: &str,
+        state: AttemptState,
+        team: TeamRecord,
+    ) -> AttemptEvent {
+        let mut event = team_event(revision, step, state, team);
+        event.stop = Some(StopEvidence {
+            requested: false,
+            confirmed: true,
+            reason: "进程正常退出".into(),
+        });
+        event
+    }
+    fn record_team_prefix(store: &DocumentStore) -> (Document, u64) {
+        store
+            .record(team_event(
+                2,
+                "planner",
+                AttemptState::Running,
+                TeamRecord::default(),
+            ))
+            .unwrap();
+        store
+            .record(team_result_event(
+                2,
+                "planner",
+                AttemptState::Reported,
+                TeamRecord {
+                    assignments: vec![assignment("唯一分工")],
+                    session_hash: Some(session_hash()),
+                    ..Default::default()
+                },
+            ))
+            .unwrap();
+        store
+            .record(team_event(
+                3,
+                "agent-1",
+                AttemptState::Running,
+                TeamRecord::default(),
+            ))
+            .unwrap();
+        store
+            .record(team_result_event(
+                3,
+                "agent-1",
+                AttemptState::Reported,
+                TeamRecord {
+                    session_hash: Some("1".repeat(64)),
+                    ..Default::default()
+                },
+            ))
+            .unwrap();
+        (store.snapshot().unwrap(), 8)
+    }
+    fn record_complete_team_document(store: &DocumentStore) -> Document {
+        let (prefix, start_sequence) = record_team_prefix(store);
+        let bound = team_review_input_sha256(&prefix, start_sequence, None).unwrap();
+        store
+            .record(team_event(
+                4,
+                "team-reviewer",
+                AttemptState::Running,
+                TeamRecord {
+                    input_sha256: Some(bound),
+                    ..Default::default()
+                },
+            ))
+            .unwrap();
+        let passed = team_result_event(
+            4,
+            "team-reviewer",
+            AttemptState::Reported,
+            TeamRecord {
+                session_hash: Some("2".repeat(64)),
+                ..Default::default()
+            },
+        );
+        let mut rejected = passed.clone();
+        rejected.state = AttemptState::Unknown;
+        rejected.team = Some(TeamRecord::default());
+        let (document, accepted) = store
+            .record_team_review_result(passed, rejected, start_sequence)
+            .unwrap();
+        assert!(accepted);
+        document
     }
 
     #[test]
@@ -2198,6 +2387,7 @@ mod tests {
             assignments: vec![assignment("分工一")],
             reply: Some("请继续".into()),
             session_hash: Some(session_hash()),
+            input_sha256: Some(session_hash()),
         };
         let json = serde_json::to_value(&full).unwrap();
         assert_eq!(json["assignments"][0]["title"].as_str(), Some("分工一"));
@@ -2208,7 +2398,9 @@ mod tests {
         );
         assert_eq!(json["sessionHash"].as_str(), Some(session_hash().as_str()));
         assert_eq!(json["reply"].as_str(), Some("请继续"));
+        assert_eq!(json["inputSha256"].as_str(), Some(session_hash().as_str()));
         assert!(json.get("session_hash").is_none());
+        assert!(json.get("input_sha256").is_none());
         assert_eq!(serde_json::from_value::<TeamRecord>(json).unwrap(), full);
         assert!(serde_json::from_str::<TeamRecord>(r#"{"unknown":1}"#).is_err());
 
@@ -2260,6 +2452,7 @@ mod tests {
                 assignments: vec![assignment("分工一"), assignment("分工二")],
                 reply: None,
                 session_hash: Some(session_hash()),
+                input_sha256: None,
             },
         );
         validate_event(&planned, &plan).unwrap();
@@ -2569,6 +2762,7 @@ mod tests {
             assignments: vec![assignment("分工二"), assignment("分工一")],
             reply: None,
             session_hash: Some(session_hash()),
+            input_sha256: None,
         };
         let reported = team_event(2, "planner", AttemptState::Reported, team.clone());
         let saved = store.record(reported).unwrap();
@@ -2579,6 +2773,505 @@ mod tests {
             .unwrap();
         assert_eq!(stored.team.as_ref(), Some(&team));
         assert_eq!(store.snapshot().unwrap(), saved);
+    }
+
+    #[test]
+    fn complete_team_review_records_team_evidence_idempotently_and_rejects_conflicts() {
+        let (store, plan) = fixture();
+        store.create(plan).unwrap();
+        let document = record_complete_team_document(&store);
+        assert!(team_chain_valid(&document));
+        assert_eq!(
+            document
+                .evidence
+                .as_ref()
+                .map(|evidence| evidence.checker_version.as_str()),
+            Some(TEAM_EVIDENCE_CHECKER_VERSION)
+        );
+        assert!(store.evidence_valid_for_document(&document));
+
+        let passed = document.events.last().unwrap().clone();
+        let mut rejected = passed.clone();
+        rejected.state = AttemptState::Unknown;
+        rejected.team = Some(TeamRecord::default());
+        let (again, accepted) = store
+            .record_team_review_result(passed.clone(), rejected.clone(), 8)
+            .unwrap();
+        assert!(accepted);
+        assert_eq!(again, document);
+
+        let mut conflict = passed.clone();
+        conflict.summary = "冲突的审查结论".into();
+        let mut rejected_conflict = conflict.clone();
+        rejected_conflict.state = AttemptState::Unknown;
+        rejected_conflict.team = Some(TeamRecord::default());
+        assert!(
+            store
+                .record_team_review_result(conflict, rejected_conflict, 8)
+                .is_err()
+        );
+        assert_eq!(store.snapshot().unwrap(), document);
+    }
+
+    #[test]
+    fn legacy_two_role_documents_keep_the_legacy_evidence_checker() {
+        let (store, plan) = fixture();
+        store.create(plan).unwrap();
+        store.record(event(false)).unwrap();
+        store.record(event(true)).unwrap();
+        let legacy = store
+            .record_evidence(EVIDENCE_CHECKER_VERSION, true, true)
+            .unwrap();
+        assert_eq!(
+            legacy.evidence.as_ref().unwrap().checker_version,
+            EVIDENCE_CHECKER_VERSION
+        );
+        assert!(store.evidence_valid_for_document(&legacy));
+        assert!(!team_chain_valid(&legacy));
+
+        let wrong_checker = store
+            .record_evidence(TEAM_EVIDENCE_CHECKER_VERSION, true, true)
+            .unwrap();
+        assert!(!store.evidence_valid_for_document(&wrong_checker));
+    }
+
+    #[test]
+    fn team_review_digest_covers_plan_events_artifacts_and_reply() {
+        let (store, plan) = fixture();
+        store.create(plan.clone()).unwrap();
+        store.record(event(false)).unwrap();
+        let name = format!("{}-digest.sql", plan.task_id);
+        let document = store
+            .write_text_artifact(&name, "摘要产物", "SELECT 1;")
+            .unwrap();
+        let base = team_review_input_sha256(&document, 100, None).unwrap();
+
+        let mut changed_plan = document.clone();
+        changed_plan.plan.goal.push_str("（变更）");
+        assert_ne!(
+            team_review_input_sha256(&changed_plan, 100, None).unwrap(),
+            base
+        );
+
+        let mut changed_event = document.clone();
+        changed_event.events[0].summary.push_str("（变更）");
+        assert_ne!(
+            team_review_input_sha256(&changed_event, 100, None).unwrap(),
+            base
+        );
+
+        let mut changed_artifact = document.clone();
+        changed_artifact.artifacts[0].label.push_str("（变更）");
+        assert_ne!(
+            team_review_input_sha256(&changed_artifact, 100, None).unwrap(),
+            base
+        );
+
+        assert_ne!(
+            team_review_input_sha256(&document, 100, Some("补充答复")).unwrap(),
+            base
+        );
+    }
+
+    #[test]
+    fn team_chain_rejects_missing_ordered_session_stop_and_late_events() {
+        let (store, plan) = fixture();
+        store.create(plan).unwrap();
+        let valid = record_complete_team_document(&store);
+        assert!(team_chain_valid(&valid));
+
+        let mut missing_start = valid.clone();
+        missing_start.events.remove(0);
+        assert!(!team_chain_valid(&missing_start));
+
+        let mut missing_agent = valid.clone();
+        missing_agent.events.drain(2..4);
+        assert!(!team_chain_valid(&missing_agent));
+
+        let mut out_of_order = valid.clone();
+        out_of_order.events.swap(2, 3);
+        assert!(!team_chain_valid(&out_of_order));
+
+        let mut duplicate_session = valid.clone();
+        duplicate_session.events[3]
+            .team
+            .as_mut()
+            .unwrap()
+            .session_hash = Some(session_hash());
+        assert!(!team_chain_valid(&duplicate_session));
+
+        let mut unconfirmed_exit = valid.clone();
+        unconfirmed_exit.events[3].stop.as_mut().unwrap().confirmed = false;
+        assert!(!team_chain_valid(&unconfirmed_exit));
+
+        let mut requested_stop = valid.clone();
+        requested_stop.events[4].stop = Some(StopEvidence {
+            requested: true,
+            confirmed: false,
+            reason: "用户请求停止".into(),
+        });
+        assert!(!team_chain_valid(&requested_stop));
+
+        let mut missing_input = valid.clone();
+        missing_input.events[4].team.as_mut().unwrap().input_sha256 = None;
+        assert!(!team_chain_valid(&missing_input));
+
+        let mut changed_prefix = valid.clone();
+        changed_prefix.events[0].summary.push_str("（变更）");
+        assert!(!team_chain_valid(&changed_prefix));
+
+        let mut mixed = valid.clone();
+        mixed.events.insert(0, event(false));
+        assert!(!team_chain_valid(&mixed));
+
+        let mut late = valid.clone();
+        late.events.push(team_event(
+            5,
+            "planner",
+            AttemptState::Running,
+            TeamRecord::default(),
+        ));
+        late.events.push(team_result_event(
+            5,
+            "planner",
+            AttemptState::Reported,
+            TeamRecord {
+                assignments: vec![assignment("迟到分工")],
+                session_hash: Some("3".repeat(64)),
+                ..Default::default()
+            },
+        ));
+        assert!(!team_chain_valid(&late));
+    }
+
+    #[test]
+    fn team_chain_rejects_a_blocked_round_with_stop_requested() {
+        let (store, plan) = fixture();
+        store.create(plan.clone()).unwrap();
+        let first = format!("{}-blocked.txt", plan.task_id);
+        store
+            .write_text_artifact(&first, "阻塞产物", "content")
+            .unwrap();
+        let blocked_start = team_event(2, "planner", AttemptState::Running, TeamRecord::default());
+        let mut document = store.snapshot().unwrap();
+        document.events.push(blocked_start);
+        document.events.push(team_result_event(
+            2,
+            "planner",
+            AttemptState::Blocked,
+            TeamRecord {
+                session_hash: Some(session_hash()),
+                ..Default::default()
+            },
+        ));
+        document.events.push(team_event(
+            3,
+            "planner",
+            AttemptState::Running,
+            reply_record("继续"),
+        ));
+        document.events.push(team_result_event(
+            3,
+            "planner",
+            AttemptState::Reported,
+            TeamRecord {
+                assignments: vec![assignment("唯一分工")],
+                session_hash: Some("1".repeat(64)),
+                ..Default::default()
+            },
+        ));
+        document.events.push(team_event(
+            4,
+            "agent-1",
+            AttemptState::Running,
+            TeamRecord::default(),
+        ));
+        document.events.push(team_result_event(
+            4,
+            "agent-1",
+            AttemptState::Reported,
+            TeamRecord {
+                session_hash: Some("2".repeat(64)),
+                ..Default::default()
+            },
+        ));
+        let bound = team_review_input_sha256(&document, 10, None).unwrap();
+        document.events.push(team_event(
+            5,
+            "team-reviewer",
+            AttemptState::Running,
+            TeamRecord {
+                input_sha256: Some(bound),
+                ..Default::default()
+            },
+        ));
+        document.events.push(team_result_event(
+            5,
+            "team-reviewer",
+            AttemptState::Reported,
+            TeamRecord {
+                session_hash: Some("3".repeat(64)),
+                ..Default::default()
+            },
+        ));
+        assert!(team_chain_valid(&document));
+
+        document.events[0].stop = Some(StopEvidence {
+            requested: true,
+            confirmed: false,
+            reason: "用户曾请求停止".into(),
+        });
+        let rebound = team_review_input_sha256(&document, 10, None).unwrap();
+        document.events[6].team.as_mut().unwrap().input_sha256 = Some(rebound);
+        assert!(!team_chain_valid(&document));
+    }
+
+    #[test]
+    fn team_review_rejects_changed_artifact_manifest_without_writing_evidence() {
+        let (store, plan) = fixture();
+        store.create(plan.clone()).unwrap();
+        let original = format!("{}-review.txt", plan.task_id);
+        store
+            .write_text_artifact(&original, "审查产物", "original")
+            .unwrap();
+        let (prefix, start_sequence) = record_team_prefix(&store);
+        let bound = team_review_input_sha256(&prefix, start_sequence, None).unwrap();
+        store
+            .record(team_event(
+                4,
+                "team-reviewer",
+                AttemptState::Running,
+                TeamRecord {
+                    input_sha256: Some(bound),
+                    ..Default::default()
+                },
+            ))
+            .unwrap();
+        let passed = team_result_event(
+            4,
+            "team-reviewer",
+            AttemptState::Reported,
+            TeamRecord {
+                session_hash: Some("2".repeat(64)),
+                ..Default::default()
+            },
+        );
+        let mut rejected = passed.clone();
+        rejected.state = AttemptState::Unknown;
+        rejected.team = Some(TeamRecord::default());
+
+        store
+            .write_text_artifact(
+                &format!("{}-appended.txt", plan.task_id),
+                "追加产物",
+                "late",
+            )
+            .unwrap();
+        let (document, accepted) = store
+            .record_team_review_result(passed, rejected, start_sequence)
+            .unwrap();
+        assert!(!accepted);
+        let last = document.events.last().unwrap();
+        assert_eq!(last.step_id, "team-reviewer");
+        assert_eq!(last.state, AttemptState::Unknown);
+        assert!(document.evidence.is_none());
+        assert!(!store.evidence_valid_for_document(&document));
+    }
+
+    #[test]
+    fn team_review_rejects_real_file_change_without_writing_evidence() {
+        let (store, plan) = fixture();
+        store.create(plan.clone()).unwrap();
+        let original = format!("{}-file.txt", plan.task_id);
+        let document = store
+            .write_text_artifact(&original, "审查产物", "original")
+            .unwrap();
+        let (prefix, start_sequence) = record_team_prefix(&store);
+        assert_eq!(prefix.artifacts.len(), 1);
+        let bound = team_review_input_sha256(&prefix, start_sequence, None).unwrap();
+        store
+            .record(team_event(
+                4,
+                "team-reviewer",
+                AttemptState::Running,
+                TeamRecord {
+                    input_sha256: Some(bound),
+                    ..Default::default()
+                },
+            ))
+            .unwrap();
+        let passed = team_result_event(
+            4,
+            "team-reviewer",
+            AttemptState::Reported,
+            TeamRecord {
+                session_hash: Some("2".repeat(64)),
+                ..Default::default()
+            },
+        );
+        let mut rejected = passed.clone();
+        rejected.state = AttemptState::Unknown;
+        rejected.team = Some(TeamRecord::default());
+
+        fs::write(
+            Path::new(&document.plan.output_dir).join(&original),
+            "changed",
+        )
+        .unwrap();
+        let (updated, accepted) = store
+            .record_team_review_result(passed, rejected, start_sequence)
+            .unwrap();
+        assert!(!accepted);
+        let last = updated.events.last().unwrap();
+        assert_eq!(last.step_id, "team-reviewer");
+        assert_eq!(last.state, AttemptState::Unknown);
+        assert!(updated.evidence.is_none());
+        assert!(!store.evidence_valid_for_document(&updated));
+    }
+
+    #[test]
+    fn team_review_accepts_latest_registered_version_of_a_changed_path() {
+        let (store, plan) = fixture();
+        store.create(plan.clone()).unwrap();
+        let original = format!("{}-versioned.txt", plan.task_id);
+        let path = Path::new(&plan.output_dir).join(&original);
+        fs::write(&path, "version one").unwrap();
+        store.reference(&original, "第一版").unwrap();
+        fs::write(&path, "version two").unwrap();
+        let document = store.reference(&original, "第二版").unwrap();
+        assert_eq!(document.artifacts.len(), 2);
+        assert_eq!(document.artifacts[0].version, 1);
+        assert_eq!(document.artifacts[1].version, 2);
+        assert!(store.artifacts_verified(&document));
+
+        let (prefix, start_sequence) = record_team_prefix(&store);
+        assert_eq!(prefix.artifacts.len(), 2);
+        let bound = team_review_input_sha256(&prefix, start_sequence, None).unwrap();
+        store
+            .record(team_event(
+                4,
+                "team-reviewer",
+                AttemptState::Running,
+                TeamRecord {
+                    input_sha256: Some(bound),
+                    ..Default::default()
+                },
+            ))
+            .unwrap();
+        let passed = team_result_event(
+            4,
+            "team-reviewer",
+            AttemptState::Reported,
+            TeamRecord {
+                session_hash: Some("2".repeat(64)),
+                ..Default::default()
+            },
+        );
+        let mut rejected = passed.clone();
+        rejected.state = AttemptState::Unknown;
+        rejected.team = Some(TeamRecord::default());
+        let (completed, accepted) = store
+            .record_team_review_result(passed, rejected, start_sequence)
+            .unwrap();
+        assert!(accepted);
+        assert!(store.evidence_valid_for_document(&completed));
+
+        fs::write(&path, "unregistered version three").unwrap();
+        assert!(!store.artifacts_verified(&completed));
+        assert!(!store.evidence_valid_for_document(&completed));
+    }
+
+    #[test]
+    fn team_review_rejects_unregistered_version_three_without_writing_evidence() {
+        let (store, plan) = fixture();
+        store.create(plan.clone()).unwrap();
+        let original = format!("{}-versioned-review.txt", plan.task_id);
+        let path = Path::new(&plan.output_dir).join(&original);
+        fs::write(&path, "version one").unwrap();
+        store.reference(&original, "第一版").unwrap();
+        fs::write(&path, "version two").unwrap();
+        let document = store.reference(&original, "第二版").unwrap();
+        assert_eq!(document.artifacts.len(), 2);
+        let (prefix, start_sequence) = record_team_prefix(&store);
+        let bound = team_review_input_sha256(&prefix, start_sequence, None).unwrap();
+        store
+            .record(team_event(
+                4,
+                "team-reviewer",
+                AttemptState::Running,
+                TeamRecord {
+                    input_sha256: Some(bound),
+                    ..Default::default()
+                },
+            ))
+            .unwrap();
+        let passed = team_result_event(
+            4,
+            "team-reviewer",
+            AttemptState::Reported,
+            TeamRecord {
+                session_hash: Some("2".repeat(64)),
+                ..Default::default()
+            },
+        );
+        let mut rejected = passed.clone();
+        rejected.state = AttemptState::Unknown;
+        rejected.team = Some(TeamRecord::default());
+        fs::write(&path, "unregistered version three").unwrap();
+        let (updated, accepted) = store
+            .record_team_review_result(passed, rejected, start_sequence)
+            .unwrap();
+        assert!(!accepted);
+        assert_eq!(updated.events.last().unwrap().state, AttemptState::Unknown);
+        assert!(updated.evidence.is_none());
+        assert!(!store.evidence_valid_for_document(&updated));
+    }
+
+    #[test]
+    fn team_review_rejects_an_unrelated_path_change_during_review() {
+        let (store, plan) = fixture();
+        store.create(plan.clone()).unwrap();
+        let first = format!("{}-first.txt", plan.task_id);
+        let second = format!("{}-second.txt", plan.task_id);
+        store
+            .write_text_artifact(&first, "第一产物", "first")
+            .unwrap();
+        store
+            .write_text_artifact(&second, "第二产物", "before")
+            .unwrap();
+        let (prefix, start_sequence) = record_team_prefix(&store);
+        let bound = team_review_input_sha256(&prefix, start_sequence, None).unwrap();
+        store
+            .record(team_event(
+                4,
+                "team-reviewer",
+                AttemptState::Running,
+                TeamRecord {
+                    input_sha256: Some(bound),
+                    ..Default::default()
+                },
+            ))
+            .unwrap();
+        let passed = team_result_event(
+            4,
+            "team-reviewer",
+            AttemptState::Reported,
+            TeamRecord {
+                session_hash: Some("2".repeat(64)),
+                ..Default::default()
+            },
+        );
+        let mut rejected = passed.clone();
+        rejected.state = AttemptState::Unknown;
+        rejected.team = Some(TeamRecord::default());
+        fs::write(Path::new(&plan.output_dir).join(&second), "after").unwrap();
+        let (updated, accepted) = store
+            .record_team_review_result(passed, rejected, start_sequence)
+            .unwrap();
+        assert!(!accepted);
+        assert_eq!(updated.events.last().unwrap().state, AttemptState::Unknown);
+        assert!(updated.evidence.is_none());
+        assert!(!store.evidence_valid_for_document(&updated));
     }
 
     #[test]
