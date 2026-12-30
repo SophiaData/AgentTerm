@@ -44,15 +44,7 @@ impl SqliteBoardRepository {
             .connection
             .lock()
             .map_err(|_| RepositoryError::Invalid("SQLite 连接不可用".into()))?;
-        Ok(connection
-            .query_row(
-                "SELECT value FROM repository_meta WHERE key = ?1",
-                params![BOARD_REVISION_KEY],
-                |row| row.get::<_, i64>(0),
-            )
-            .optional()?
-            .unwrap_or(0)
-            .max(0) as u64)
+        Ok(read_board_revision(&connection)?.unwrap_or(0))
     }
 
     /// Reads the optional project role files without ever following a link or
@@ -66,6 +58,33 @@ impl SqliteBoardRepository {
             soul: read_role_file(&root, "SOUL.md")?,
             memory: read_role_file(&root, "MEMORY.md")?,
         })
+    }
+}
+
+pub(super) fn read_board_revision(
+    connection: &rusqlite::Connection,
+) -> Result<Option<u64>, RepositoryError> {
+    let has_meta: bool = connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'repository_meta')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !has_meta {
+        return Ok(None);
+    }
+    let value: Option<i64> = connection
+        .query_row(
+            "SELECT value FROM repository_meta WHERE key = ?1",
+            params![BOARD_REVISION_KEY],
+            |row| row.get(0),
+        )
+        .optional()?;
+    match value {
+        None => Ok(None),
+        Some(value) if value < 0 => Err(RepositoryError::Invalid(
+            "看板 revision 为负数，数据库已损坏".into(),
+        )),
+        Some(value) => Ok(Some(value as u64)),
     }
 }
 

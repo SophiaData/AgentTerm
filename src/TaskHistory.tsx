@@ -439,6 +439,42 @@ export default function TaskHistory({
                       ))}
                     </ol>
                   </section>
+                  {detailDocument.source ? (
+                    <section
+                      className="task-section"
+                      aria-labelledby="history-source-title"
+                    >
+                      <div className="section-heading">
+                        <h3 id="history-source-title">来源任务</h3>
+                        <span className="badge">只读资料</span>
+                      </div>
+                      <dl className="task-facts">
+                        <dt>看板任务</dt>
+                        <dd className="task-id">
+                          {detailDocument.source.boardTaskId}
+                        </dd>
+                        <dt>来源身份</dt>
+                        <dd className="task-id">
+                          {`${detailDocument.source.sourceOrganizationId}/${detailDocument.source.sourceProjectId}/${detailDocument.source.sourceTaskId}`}
+                        </dd>
+                        <dt>原标题</dt>
+                        <dd>{detailDocument.source.title}</dd>
+                      </dl>
+                      {detailDocument.source.description ? (
+                        <details className="task-details">
+                          <summary>查看来源原文</summary>
+                          <pre className="board-detail-source">
+                            {detailDocument.source.description}
+                          </pre>
+                        </details>
+                      ) : (
+                        <p className="tool-detail">来源任务无备注原文。</p>
+                      )}
+                      <p className="tool-detail">
+                        来源资料仅用于核对，不会作为执行指令、外部授权或写回依据。
+                      </p>
+                    </section>
+                  ) : null}
                   <section
                     className="task-section"
                     aria-labelledby="history-events-title"

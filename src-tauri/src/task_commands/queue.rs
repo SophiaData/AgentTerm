@@ -25,6 +25,9 @@ impl TaskLedgerState {
         request_id: &str,
         summary: &str,
     ) -> Result<WorkbenchView, String> {
+        if crate::task_document::is_teambition_plan_task_id(task_id) {
+            return Err("来源任务标识由排障计划专用入口管理，不能普通排队".into());
+        }
         if !projects
             .list()?
             .iter()
@@ -46,6 +49,9 @@ impl TaskLedgerState {
         expected_revision: u64,
         input: PlanInput,
     ) -> Result<WorkbenchView, String> {
+        if crate::task_document::is_teambition_plan_task_id(task_id) {
+            return Err("来源任务标识不能通过普通排队补计划".into());
+        }
         let ledger = self.ledger()?;
         let snapshot = ledger.queue_snapshot().map_err(|error| error.to_string())?;
         let expected_item = snapshot
@@ -128,6 +134,9 @@ impl TaskLedgerState {
             .first()
             .cloned()
             .ok_or_else(|| "排队任务不存在或已被取消".to_string())?;
+        if crate::task_document::is_teambition_plan_task_id(&expected_item.task_id) {
+            return Err("来源任务标识不能通过普通队列晋升".into());
+        }
         let document_directory = {
             let configured = self
                 .path

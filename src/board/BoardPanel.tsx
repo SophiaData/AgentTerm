@@ -90,6 +90,8 @@ export default function BoardPanel({
   defaultExpanded = false,
   onHandoffPlan,
   handoffPending = false,
+  onStartTeambitionPlan,
+  boundTeambitionTaskId = null,
   onSelectedTaskChange,
   onOpenWorktreeReview,
 }: {
@@ -99,6 +101,8 @@ export default function BoardPanel({
   defaultExpanded?: boolean;
   onHandoffPlan?: () => Promise<boolean | undefined>;
   handoffPending?: boolean;
+  onStartTeambitionPlan?: (task: BoardTask, revision: number) => void;
+  boundTeambitionTaskId?: string | null;
   onSelectedTaskChange?: (taskId: string | null) => void;
   onOpenWorktreeReview: (request: WorktreeReviewRequest) => void;
 }) {
@@ -779,6 +783,7 @@ export default function BoardPanel({
               attempts={selectedAttempts}
               comments={selectedComments}
               events={selectedEvents}
+              workflowAdmission={snapshot?.workflowAdmission ?? null}
               parallelActive={
                 snapshot?.parallelGroups?.some(
                   (group) =>
@@ -787,6 +792,8 @@ export default function BoardPanel({
               }
               busy={busy}
               mutate={mutate}
+              onStartTeambitionPlan={onStartTeambitionPlan}
+              boundTeambitionTaskId={boundTeambitionTaskId}
               onOpenWorktree={openSelectedWorktree}
               onClose={closeDetail}
             />

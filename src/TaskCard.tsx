@@ -231,6 +231,37 @@ export function TaskCardView({
         <span>{projectName ?? displayPath(active.projectId)}</span>
         {document && <span>负责人 · {document.plan.owner}</span>}
       </div>
+      {document?.source ? (
+        <section className="task-section" aria-label="来源任务资料">
+          <div className="section-heading">
+            <h3>来源任务</h3>
+            <span className="badge">只读资料</span>
+          </div>
+          <dl className="task-facts">
+            <dt>看板任务</dt>
+            <dd className="task-id">{document.source.boardTaskId}</dd>
+            <dt>来源身份</dt>
+            <dd className="task-id">
+              {`${document.source.sourceOrganizationId}/${document.source.sourceProjectId}/${document.source.sourceTaskId}`}
+            </dd>
+            <dt>原标题</dt>
+            <dd>{document.source.title}</dd>
+          </dl>
+          {document.source.description ? (
+            <details className="task-details">
+              <summary>查看来源原文</summary>
+              <pre className="board-detail-source">
+                {document.source.description}
+              </pre>
+            </details>
+          ) : (
+            <p className="tool-detail">来源任务无备注原文。</p>
+          )}
+          <p className="tool-detail">
+            来源资料仅用于核对，不会作为执行指令、外部授权或写回依据。
+          </p>
+        </section>
+      ) : null}
       {document ? (
         <section className="session-link-card" aria-label="关联 CLI 会话">
           <div>

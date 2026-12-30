@@ -336,11 +336,42 @@ impl Ledger {
         owner_id: &str,
         check_other_occupancy: impl FnOnce() -> Result<(), LedgerError>,
     ) -> Result<Snapshot, LedgerError> {
+        self.claim_checked_with_revision(task_id, project_id, owner_id, None, check_other_occupancy)
+    }
+
+    pub fn claim_checked_at_revision(
+        &self,
+        task_id: &str,
+        project_id: &str,
+        owner_id: &str,
+        expected_revision: u64,
+        check_other_occupancy: impl FnOnce() -> Result<(), LedgerError>,
+    ) -> Result<Snapshot, LedgerError> {
+        self.claim_checked_with_revision(
+            task_id,
+            project_id,
+            owner_id,
+            Some(expected_revision),
+            check_other_occupancy,
+        )
+    }
+
+    fn claim_checked_with_revision(
+        &self,
+        task_id: &str,
+        project_id: &str,
+        owner_id: &str,
+        expected_revision: Option<u64>,
+        check_other_occupancy: impl FnOnce() -> Result<(), LedgerError>,
+    ) -> Result<Snapshot, LedgerError> {
         validate_field(task_id)?;
         validate_field(project_id)?;
         validate_field(owner_id)?;
         self.with_locked_change(|file| {
             let before = read_state(file)?;
+            if expected_revision.is_some_and(|expected| before.revision != expected) {
+                return Err(LedgerError::Stale);
+            }
             if before.active.is_some() {
                 return Err(LedgerError::Occupied);
             }

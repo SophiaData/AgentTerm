@@ -12,6 +12,7 @@ mod dependencies;
 mod migration;
 mod review;
 mod snapshot;
+mod source;
 mod store;
 mod workflow;
 
@@ -208,6 +209,17 @@ pub struct BoardTask {
     pub updated_at: u64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TeambitionPlanSource {
+    pub board_task_id: String,
+    pub project_id: String,
+    pub source_organization_id: String,
+    pub source_project_id: String,
+    pub source_task_id: String,
+    pub title: String,
+    pub description: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct WorktreeRecord {
@@ -281,6 +293,14 @@ pub struct ReviewComment {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "camelCase")]
+pub struct WorkflowAdmissionView {
+    pub managed_occupied: bool,
+    pub parallel_occupied: bool,
+    pub queue_pending: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
 pub struct BoardSnapshot {
     #[serde(default)]
     pub revision: u64,
@@ -294,6 +314,8 @@ pub struct BoardSnapshot {
     pub task_dependencies: std::collections::BTreeMap<String, Vec<String>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub parallel_groups: Vec<ParallelWorkflowGroupView>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workflow_admission: Option<WorkflowAdmissionView>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

@@ -944,7 +944,7 @@ impl SqliteBoardRepository {
         let connection =
             Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         connection.busy_timeout(std::time::Duration::from_secs(5))?;
-        Ok(occupied_runs(&connection)? > 0)
+        has_occupied_workflow(&connection)
     }
 
     /// Count every active operation, including pending approvals and retained
@@ -959,6 +959,35 @@ impl SqliteBoardRepository {
         let already_active = read_active_run_for_issue(&connection, issue_id)?.is_some();
         Ok((occupied, already_active))
     }
+}
+
+fn has_occupied_workflow(connection: &Connection) -> Result<bool, RepositoryError> {
+    Ok(occupied_runs(connection)? > 0)
+}
+
+/// Derive the global managed-workflow admission state from one read-only
+/// connection so board entry points and final reservation checks agree.
+pub(crate) fn workflow_admission(
+    connection: &Connection,
+) -> Result<crate::repository::WorkflowAdmissionView, RepositoryError> {
+    let occupied = occupied_workflows(connection)?;
+    let has_queue: bool = connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'workflow_queue')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !has_queue {
+        return Err(RepositoryError::Invalid("工作流队列无法核实".into()));
+    }
+    let queue_pending: bool =
+        connection.query_row("SELECT EXISTS(SELECT 1 FROM workflow_queue)", [], |row| {
+            row.get(0)
+        })?;
+    Ok(crate::repository::WorkflowAdmissionView {
+        managed_occupied: occupied.managed > 0,
+        parallel_occupied: occupied.parallel > 0,
+        queue_pending,
+    })
 }
 
 fn update_dispatched_task(
@@ -1003,30 +1032,56 @@ fn ensure_capacity(connection: &Connection, max_workers: usize) -> Result<(), Re
     Ok(())
 }
 
-fn occupied_runs(connection: &Connection) -> Result<usize, RepositoryError> {
+struct OccupiedWorkflows {
+    managed: usize,
+    parallel: usize,
+}
+
+fn occupied_workflows(connection: &Connection) -> Result<OccupiedWorkflows, RepositoryError> {
     // Legacy admission opens the database read-only, sometimes before migration.
     let has_groups: bool = connection.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'workflow_parallel_groups')",
         [],
         |row| row.get(0),
     )?;
-    let sql = if has_groups {
-        "SELECT COUNT(*) FROM (
-            SELECT run.id FROM workflow_runs run
+    let managed: i64 = if has_groups {
+        connection.query_row(
+            "SELECT COUNT(*) FROM workflow_runs run
             WHERE (run.status IN ('QUEUED', 'RUNNING', 'WAITING_APPROVAL')
                 OR EXISTS (SELECT 1 FROM worktree_leases lease WHERE lease.run_id = run.id))
             AND NOT EXISTS (SELECT 1 FROM workflow_parallel_groups group_row
                 WHERE group_row.released_at IS NULL
-                    AND run.id IN (group_row.first_run_id, group_row.second_run_id))
-            UNION ALL SELECT id FROM workflow_parallel_groups WHERE released_at IS NULL
-        )"
+                    AND run.id IN (group_row.first_run_id, group_row.second_run_id))",
+            [],
+            |row| row.get(0),
+        )?
     } else {
-        "SELECT COUNT(*) FROM workflow_runs run
-         WHERE run.status IN ('QUEUED', 'RUNNING', 'WAITING_APPROVAL')
-         OR EXISTS (SELECT 1 FROM worktree_leases lease WHERE lease.run_id = run.id)"
+        connection.query_row(
+            "SELECT COUNT(*) FROM workflow_runs run
+             WHERE run.status IN ('QUEUED', 'RUNNING', 'WAITING_APPROVAL')
+             OR EXISTS (SELECT 1 FROM worktree_leases lease WHERE lease.run_id = run.id)",
+            [],
+            |row| row.get(0),
+        )?
     };
-    let count: i64 = connection.query_row(sql, [], |row| row.get(0))?;
-    Ok(usize::try_from(count).unwrap_or(usize::MAX))
+    let parallel: i64 = if has_groups {
+        connection.query_row(
+            "SELECT COUNT(*) FROM workflow_parallel_groups WHERE released_at IS NULL",
+            [],
+            |row| row.get(0),
+        )?
+    } else {
+        0
+    };
+    Ok(OccupiedWorkflows {
+        managed: usize::try_from(managed).unwrap_or(usize::MAX),
+        parallel: usize::try_from(parallel).unwrap_or(usize::MAX),
+    })
+}
+
+fn occupied_runs(connection: &Connection) -> Result<usize, RepositoryError> {
+    let occupied = occupied_workflows(connection)?;
+    Ok(occupied.managed.saturating_add(occupied.parallel))
 }
 
 fn read_workflow_queue(

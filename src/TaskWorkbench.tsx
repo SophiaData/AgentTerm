@@ -8,6 +8,7 @@ import {
 } from "react";
 import type { Project } from "./projects/types";
 import BoardPanel from "./board/BoardPanel";
+import type { BoardTask } from "./board/types";
 import type { WorktreeReviewRequest } from "./worktree/types";
 import type { SessionInfo } from "./terminal/types";
 import {
@@ -16,7 +17,9 @@ import {
   emptyPlan,
   hasTeamEvents,
   hasUnresolvedExternalReceipt,
+  isTeambitionPlanTaskId,
   isReservation,
+  parseTeambitionSourceId,
   requestOrder,
   STATUS_POLL_INTERVAL_MS,
   STATUS_POLL_LIMIT_MS,
@@ -24,6 +27,7 @@ import {
   type Preview,
   type QueueItem,
   type ManualReconciliationResult,
+  type TeambitionPlanSource,
   type WorkbenchView,
 } from "./workbenchState";
 import { TaskCard } from "./TaskCard";
@@ -93,6 +97,10 @@ export default function TaskWorkbench({
   const [notice, setNotice] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
+  const [sourcePlan, setSourcePlan] = useState<TeambitionPlanSource | null>(
+    null,
+  );
+  const [sourceDraft, setSourceDraft] = useState<PlanInput | null>(null);
   const [preview, setPreview] = useState<PreviewBinding | null>(null);
   const [updated, setUpdated] = useState<string | null>(null);
   const [pollExpired, setPollExpired] = useState(false);
@@ -114,6 +122,12 @@ export default function TaskWorkbench({
   useLayoutEffect(() => {
     draftRef.current = draft;
   }, [draft]);
+  useEffect(() => {
+    if (!sourcePlan) return;
+    document
+      .getElementById("teambition-plan-form")
+      ?.scrollIntoView?.({ block: "start" });
+  }, [sourcePlan]);
   const statusPoll = useRef<ReturnType<typeof setInterval> | null>(null);
   const statusPollInFlight = useRef(false);
   const flushQueuedRefresh = useCallback(() => {
@@ -588,9 +602,146 @@ export default function TaskWorkbench({
     };
   }, [view, currentSession, act, showPreview, load, ticket]);
 
+  const missingSourcedDocument = Boolean(
+    view &&
+    active &&
+    !view.document &&
+    isReservation(active.phase) &&
+    isTeambitionPlanTaskId(active.taskId),
+  );
+  let sourcePlanBlocker: string | null = null;
+  if (sourcePlan) {
+    if (readError) {
+      sourcePlanBlocker = "当前任务状态无法确认，请重新读取后再操作。";
+    } else if (!view) {
+      sourcePlanBlocker = "正在读取任务状态，请稍后再操作。";
+    } else if (active) {
+      sourcePlanBlocker =
+        !view.document &&
+        isReservation(active.phase) &&
+        isTeambitionPlanTaskId(active.taskId)
+          ? "来源计划预留已占用但尚未落档；请先在当前任务卡取消占用，再重新从看板进入。"
+          : "工作台已有当前任务，不能为新来源计划排队或覆盖。";
+    } else if ((view.queue?.length ?? 0) > 0) {
+      sourcePlanBlocker = "已有排队任务，不会自动排队；请先处理或取消排队。";
+    } else if (view.ledger.revision !== sourcePlan.ledgerRevision) {
+      sourcePlanBlocker =
+        "工作台状态已变化，请取消来源计划后重新从看板任务进入。";
+    } else if (
+      !projects.some((project) => project.id === sourcePlan.projectId)
+    ) {
+      sourcePlanBlocker = "来源看板任务所属项目尚未在本机登记。";
+    }
+  }
+  const planBlocker = sourcePlan
+    ? sourcePlanBlocker
+    : missingSourcedDocument
+      ? "来源任务计划尚未落档，请先取消当前预留，再重新从看板任务进入。"
+      : null;
+
+  const startTeambitionPlan = useCallback(
+    (task: BoardTask, boardRevision: number) => {
+      if (sourcePlan?.boardTaskId === task.id) return;
+      if (mutation.current || blockingRead.current || busy) return;
+      if (readError || !view || loading) {
+        setActionError("任务状态尚未确认，请先重新读取后再进入排障计划。");
+        return;
+      }
+      const parsed = parseTeambitionSourceId(task.sourceTaskId);
+      if (
+        task.sourceSystem !== "teambition" ||
+        !parsed ||
+        task.status !== "Todo" ||
+        task.activeAttemptId ||
+        task.writerLeaseId
+      ) {
+        setActionError(
+          "仅 Todo、无占用且来源身份完整的 Teambition 看板任务可进入排障计划。",
+        );
+        return;
+      }
+      if (sourcePlan) {
+        setActionError("请先取消当前来源计划，再选择其他看板任务。");
+        return;
+      }
+      if (active) {
+        setActionError(
+          !view.document && isTeambitionPlanTaskId(active.taskId)
+            ? "来源计划预留已占用但尚未落档；请先取消当前预留后再重新进入。"
+            : "工作台已有当前任务，不能为新来源计划排队或覆盖。",
+        );
+        return;
+      }
+      if ((view.queue?.length ?? 0) > 0) {
+        setActionError("已有排队任务，不会自动排队；请先处理或取消排队。");
+        return;
+      }
+      if (!projects.some((project) => project.id === task.projectId)) {
+        setActionError("来源看板任务所属项目尚未在本机登记。");
+        return;
+      }
+      setSourceDraft({
+        ...emptyPlan(),
+        projectId: task.projectId,
+        goal: task.title,
+        owner: "主 Agent",
+        scope: "",
+        outputDir: ".",
+      });
+      setSourcePlan({
+        boardTaskId: task.id,
+        projectId: task.projectId,
+        sourceSystem: "teambition",
+        sourceOrganizationId: parsed.sourceOrganizationId,
+        sourceProjectId: parsed.sourceProjectId,
+        sourceTaskId: parsed.sourceTaskId,
+        title: task.title,
+        description: task.sourceDescription ?? null,
+        boardRevision,
+        ledgerRevision: view.ledger.revision,
+      });
+      setActionError(null);
+      setNotice(
+        "来源资料已带入，请确认本地目标、工作范围、负责人和已有交付目录。",
+      );
+    },
+    [active, busy, loading, projects, readError, sourcePlan, view],
+  );
+
+  const cancelSourcePlan = useCallback(() => {
+    if (mutation.current) return;
+    setSourcePlan(null);
+    setSourceDraft(null);
+    setActionError(null);
+    setNotice(null);
+  }, []);
+
   const planSubmit = useCallback(
     (input: PlanInput) => {
       if (mutation.current || blockingRead.current) return;
+      if (sourcePlan) {
+        if (planBlocker) {
+          setActionError(planBlocker);
+          return;
+        }
+        setSourceDraft({ ...input });
+        void act(
+          "reserve_teambition_plan",
+          {
+            boardTaskId: sourcePlan.boardTaskId,
+            expectedBoardRevision: sourcePlan.boardRevision,
+            expectedLedgerRevision: sourcePlan.ledgerRevision,
+            input,
+          },
+          "已按来源任务预留本地排障计划；尚未派发、未写回看板。",
+        ).then((saved) => {
+          if (saved && mounted.current) {
+            setSourcePlan(null);
+            setSourceDraft(null);
+          }
+        });
+        return;
+      }
       onDraftChange({ ...input });
       void act(
         active ? "attach_task_plan" : "create_workbench_task",
@@ -600,8 +751,9 @@ export default function TaskWorkbench({
         if (saved && mounted.current) onDraftChange(emptyPlan());
       });
     },
-    [act, active, onDraftChange, ticket],
+    [act, active, onDraftChange, planBlocker, sourcePlan, ticket],
   );
+  const planDraft = sourcePlan ? (sourceDraft ?? emptyPlan()) : draft;
   return (
     <section
       className="workbench"
@@ -654,6 +806,7 @@ export default function TaskWorkbench({
           view &&
           !view.dispatchActive &&
           view?.document &&
+          view.document.source == null &&
           view.document.events.length === 0 &&
           !hasUnresolvedExternalReceipt(view.document)
             ? () =>
@@ -665,6 +818,10 @@ export default function TaskWorkbench({
             : undefined
         }
         handoffPending={blocked}
+        onStartTeambitionPlan={startTeambitionPlan}
+        boundTeambitionTaskId={
+          sourcePlan?.boardTaskId ?? view?.document?.source?.boardTaskId ?? null
+        }
         initialSelectedTaskId={initialBoardTaskId}
         defaultExpanded={boardExpanded}
         onSelectedTaskChange={onBoardTaskSelected}
@@ -806,13 +963,24 @@ export default function TaskWorkbench({
         )}
       {canPlan && (
         <PlanForm
+          key={
+            sourcePlan
+              ? `${sourcePlan.boardTaskId}:${sourcePlan.boardRevision}:${sourcePlan.ledgerRevision}`
+              : "manual"
+          }
           projects={projects}
           busy={blocked}
           projectBusy={projectBusy}
           activeProject={active?.projectId}
-          draft={draft}
-          onDraftChange={onDraftChange}
+          source={sourcePlan}
+          blocker={planBlocker}
+          draft={planDraft}
+          onDraftChange={(input) => {
+            if (sourcePlan) setSourceDraft({ ...input });
+            else onDraftChange(input);
+          }}
           onAddProject={onAddProject}
+          onCancelSource={cancelSourcePlan}
           onSubmit={planSubmit}
         />
       )}

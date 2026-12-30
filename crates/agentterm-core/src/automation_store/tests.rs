@@ -199,6 +199,87 @@ fn parallel_admission_rolls_back_on_second_failure_and_respects_fifo() {
 }
 
 #[test]
+fn board_snapshot_derives_workflow_and_queue_admission() {
+    let fixture = Fixture::new("workflow-admission");
+    let initial = fixture
+        .repository
+        .snapshot()
+        .unwrap()
+        .workflow_admission
+        .unwrap();
+    assert!(!initial.managed_occupied && !initial.parallel_occupied && !initial.queue_pending);
+
+    let queued = fixture
+        .repository
+        .enqueue_workflow(&capped_dispatch("queued", 1_000))
+        .unwrap();
+    let sequence = queued[0].sequence;
+    let admission = fixture
+        .repository
+        .snapshot()
+        .unwrap()
+        .workflow_admission
+        .unwrap();
+    assert!(admission.queue_pending);
+    assert!(!admission.managed_occupied);
+    assert!(!admission.parallel_occupied);
+
+    fixture
+        .repository
+        .cancel_queued_workflow("task-1", sequence)
+        .unwrap();
+    let cleared = fixture
+        .repository
+        .snapshot()
+        .unwrap()
+        .workflow_admission
+        .unwrap();
+    assert!(!cleared.queue_pending);
+
+    fixture
+        .repository
+        .dispatch_workflow(&capped_dispatch("managed", 1_010))
+        .unwrap();
+    let managed = fixture
+        .repository
+        .snapshot()
+        .unwrap()
+        .workflow_admission
+        .unwrap();
+    assert!(managed.managed_occupied);
+    assert!(!managed.parallel_occupied);
+    assert!(!managed.queue_pending);
+}
+
+#[test]
+fn board_snapshot_marks_parallel_groups_globally_without_double_counting() {
+    let fixture = Fixture::new("workflow-admission-parallel");
+    attach_second_worktree(&fixture);
+    let repo = &fixture.repository;
+    repo.dispatch_parallel_workflow(&parallel_request(), 1, "daemon", 1_000)
+        .unwrap();
+    let admission = repo.snapshot().unwrap().workflow_admission.unwrap();
+    assert!(admission.parallel_occupied);
+    assert!(!admission.managed_occupied);
+    assert!(!admission.queue_pending);
+    assert_eq!(repo.workflow_dispatch_counts("other").unwrap().0, 1);
+
+    let leases = repo
+        .list_bot_comms(&BotCommsQuery::default())
+        .unwrap()
+        .leases;
+    for lease in leases {
+        repo.pause_workflow(&lease.run_id, lease.lease_epoch, "manual", 1_010)
+            .unwrap();
+    }
+    repo.abandon_parallel_workflow("group-1", "task-1", 1_020)
+        .unwrap();
+    let cleared = repo.snapshot().unwrap().workflow_admission.unwrap();
+    assert!(!cleared.managed_occupied);
+    assert!(!cleared.parallel_occupied);
+}
+
+#[test]
 fn parallel_retry_after_reopen_cannot_replace_or_restart_a_partition() {
     let fixture = Fixture::new("parallel-retry");
     attach_second_worktree(&fixture);

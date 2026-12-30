@@ -25,6 +25,7 @@ mod workflow_results;
 mod workflow_runs;
 
 pub(crate) use schema::create_automation_schema;
+pub(crate) use workflow_runs::workflow_admission;
 
 /// A configured command must have passed on this checkpoint with the bound arguments.
 pub(crate) fn require_project_check(

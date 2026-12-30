@@ -993,3 +993,17 @@ fn source_columns_upgrade_version_two_without_losing_tasks() {
         "imported"
     );
 }
+
+#[test]
+fn board_snapshot_accepts_legacy_json_without_workflow_admission() {
+    let (_dir, repo) = repo("legacy-workflow-admission");
+    let mut value = serde_json::to_value(repo.snapshot().unwrap()).unwrap();
+    value
+        .as_object_mut()
+        .unwrap()
+        .remove("workflowAdmission")
+        .unwrap();
+
+    let legacy: BoardSnapshot = serde_json::from_value(value).unwrap();
+    assert_eq!(legacy.workflow_admission, None);
+}

@@ -14,6 +14,11 @@ use crate::task_document::{
 };
 use crate::task_ledger::{ActiveTask, Phase, Snapshot};
 use crate::task_relay::Cli;
+use agentterm_core::automation::{
+    ManagedCli, ParallelWorkflowAssignment, ParallelWorkflowDispatch, WorkflowBudgets,
+    WorkflowDispatch,
+};
+use agentterm_core::repository::{BoardStatus, BoardTask, SqliteBoardRepository, WorktreeRecord};
 use std::io::Write;
 
 #[test]
@@ -102,6 +107,45 @@ fn input(project: String) -> PlanInput {
         output_dir: ".".into(),
     }
 }
+fn source_task(project_id: &str, task_id: &str) -> BoardTask {
+    BoardTask {
+        id: task_id.into(),
+        project_id: project_id.into(),
+        title: "排查昨日订单下降".into(),
+        source_system: Some("teambition".into()),
+        source_task_id: Some("org1/project1/task1".into()),
+        source_description: Some("来源原文，仅作为只读资料".into()),
+        source_url: None,
+        priority: Default::default(),
+        assignee: None,
+        status: BoardStatus::Todo,
+        max_review_rounds: 3,
+        review_round: 0,
+        human_approved: false,
+        active_attempt_id: None,
+        writer_lease_id: None,
+        created_at: 1,
+        updated_at: 1,
+    }
+}
+fn configured_with_source() -> (
+    WorkbenchFixture,
+    TaskLedgerState,
+    ProjectStore,
+    String,
+    std::path::PathBuf,
+    u64,
+) {
+    let (fixture, state, projects, project) = configured();
+    let database = fixture.0.join("agentterm-board.sqlite3");
+    let repository = SqliteBoardRepository::open(&database).unwrap();
+    repository
+        .create_task(&source_task(&project, "board-task-1"))
+        .unwrap();
+    let revision = repository.board_revision().unwrap();
+    state.configure_workflow_database(database.clone()).unwrap();
+    (fixture, state, projects, project, database, revision)
+}
 fn history_plan(project_id: &str, output_dir: &str, task_id: &str, generation: u64) -> TaskPlan {
     TaskPlan {
         task_id: task_id.into(),
@@ -137,6 +181,516 @@ fn create_task_saves_plan_and_refuses_another_task() {
     assert_eq!(
         state.workbench().unwrap().document.unwrap(),
         view.document.unwrap()
+    );
+}
+
+#[test]
+fn teambition_reservation_persists_source_and_blocks_replay() {
+    let (_fixture, state, projects, project, _database, board_revision) = configured_with_source();
+    let mut request = input(project.clone());
+    request.goal = "本地确认目标".into();
+    request.owner = "数据工程师".into();
+    request.scope = "仅核对本地资料".into();
+    let view = state
+        .reserve_teambition_plan(&projects, "board-task-1", board_revision, 0, request)
+        .unwrap();
+    let active = view.ledger.active.as_ref().unwrap();
+    assert_eq!(active.phase, "reserved");
+    assert!(crate::task_document::is_teambition_plan_task_id(
+        &active.task_id
+    ));
+    let document = view.document.clone().unwrap();
+    assert_eq!(document.plan.goal, "本地确认目标");
+    assert_eq!(document.plan.scope, "仅核对本地资料");
+    let source = document.source.clone().unwrap();
+    assert_eq!(source.board_task_id, "board-task-1");
+    assert_eq!(source.source_system, "teambition");
+    assert_eq!(source.source_organization_id, "org1");
+    assert_eq!(source.source_project_id, "project1");
+    assert_eq!(source.source_task_id, "task1");
+    assert_eq!(source.title, "排查昨日订单下降");
+    assert_eq!(
+        source.description.as_deref(),
+        Some("来源原文，仅作为只读资料")
+    );
+    assert_eq!(
+        state
+            .history_detail(&active.task_id, view.ledger.generation)
+            .unwrap()
+            .document
+            .source
+            .unwrap(),
+        source
+    );
+
+    let occupied = state
+        .reserve_teambition_plan(
+            &projects,
+            "board-task-1",
+            board_revision,
+            view.ledger.revision,
+            input(project.clone()),
+        )
+        .unwrap_err();
+    assert!(occupied.contains("已有主任务占用"));
+    assert_eq!(
+        state.workbench().unwrap().ledger.active.unwrap().task_id,
+        active.task_id
+    );
+
+    let cancelled = state
+        .cancel_reservation(
+            &active.task_id,
+            view.ledger.generation,
+            view.ledger.revision,
+        )
+        .unwrap();
+    assert!(cancelled.active.is_none());
+    let stale = state
+        .reserve_teambition_plan(
+            &projects,
+            "board-task-1",
+            board_revision,
+            view.ledger.revision,
+            input(project),
+        )
+        .unwrap_err();
+    assert!(stale.contains("版本已变化"));
+    assert!(state.workbench().unwrap().ledger.active.is_none());
+}
+
+#[test]
+fn teambition_reservation_checks_board_revision_project_and_private_task_ids() {
+    let (fixture, state, projects, project, _database, board_revision) = configured_with_source();
+    let stale = state
+        .reserve_teambition_plan(
+            &projects,
+            "board-task-1",
+            board_revision - 1,
+            0,
+            input(project.clone()),
+        )
+        .unwrap_err();
+    assert!(stale.contains("版本已变化"));
+    assert!(state.workbench().unwrap().ledger.active.is_none());
+
+    let other_directory = fixture.0.join("other-project");
+    std::fs::create_dir(&other_directory).unwrap();
+    let other = projects.add(&other_directory.to_string_lossy()).unwrap();
+    let mut wrong_project = input(project.clone());
+    wrong_project.project_id = other.id;
+    let mismatch = state
+        .reserve_teambition_plan(&projects, "board-task-1", board_revision, 0, wrong_project)
+        .unwrap_err();
+    assert!(mismatch.contains("不属于所选本地项目"));
+    assert!(state.workbench().unwrap().ledger.active.is_none());
+
+    let reserved_id = crate::task_document::teambition_plan_task_id("board-task-1");
+    assert!(
+        state
+            .claim(&projects, &reserved_id, &project)
+            .unwrap_err()
+            .contains("专用入口")
+    );
+    assert!(
+        state
+            .enqueue(
+                &projects,
+                &reserved_id,
+                &project,
+                "request-private",
+                "不能排队",
+            )
+            .unwrap_err()
+            .contains("专用入口")
+    );
+    assert!(!crate::task_document::is_teambition_plan_task_id(
+        "teambition-plan:legacy"
+    ));
+}
+
+#[test]
+fn missing_sourced_document_requires_cancel_before_reentry() {
+    let (_fixture, state, projects, project, _database, board_revision) = configured_with_source();
+    let task_id = crate::task_document::teambition_plan_task_id("board-task-1");
+    let snapshot = state
+        .ledger()
+        .unwrap()
+        .claim_checked_at_revision(&task_id, &project, &state.owner_id, 0, || Ok(()))
+        .unwrap();
+    let blocked = state
+        .attach_plan(
+            &projects,
+            &task_id,
+            snapshot.generation,
+            snapshot.revision,
+            input(project.clone()),
+        )
+        .unwrap_err();
+    assert!(blocked.contains("取消当前预留"));
+    let cancelled = state
+        .cancel_reservation(&task_id, snapshot.generation, snapshot.revision)
+        .unwrap();
+    assert!(cancelled.active.is_none());
+    let view = state
+        .reserve_teambition_plan(
+            &projects,
+            "board-task-1",
+            board_revision,
+            cancelled.revision,
+            input(project),
+        )
+        .unwrap();
+    assert!(view.document.unwrap().source.is_some());
+}
+
+#[test]
+fn teambition_reservation_rejects_ineligible_board_sources() {
+    let (_fixture, state, projects, project, database, _) = configured_with_source();
+    let repository = SqliteBoardRepository::open(&database).unwrap();
+    let mut dependent = source_task(&project, "board-task-dep");
+    dependent.source_task_id = Some("org1/project1/dep".into());
+    repository.create_task(&dependent).unwrap();
+    let mut prerequisite = source_task(&project, "board-prereq");
+    prerequisite.source_task_id = Some("org1/project1/prereq".into());
+    repository.create_task(&prerequisite).unwrap();
+    repository
+        .update_task_assignment(
+            "board-task-dep",
+            &project,
+            Default::default(),
+            None,
+            Some(&["board-prereq".to_string()]),
+        )
+        .unwrap();
+    let mut running = source_task(&project, "board-task-running");
+    running.status = BoardStatus::InProgress;
+    running.source_task_id = Some("org1/project1/task2".into());
+    repository.create_task(&running).unwrap();
+    let mut claimed = source_task(&project, "board-task-claimed");
+    claimed.active_attempt_id = Some("attempt-1".into());
+    claimed.source_task_id = Some("org1/project1/task3".into());
+    repository.create_task(&claimed).unwrap();
+    let mut malformed = source_task(&project, "board-task-malformed");
+    malformed.source_task_id = Some("org1/project1".into());
+    repository.create_task(&malformed).unwrap();
+    let mut foreign = source_task(&project, "board-task-other-system");
+    foreign.source_system = Some("github".into());
+    foreign.source_task_id = Some("org1/project1/task5".into());
+    repository.create_task(&foreign).unwrap();
+    let board_revision = repository.board_revision().unwrap();
+
+    for (board_task_id, expected) in [
+        ("board-task-dep", "前置任务尚未人工终审"),
+        ("board-task-running", "只有 Todo"),
+        ("board-task-claimed", "执行占用"),
+        ("board-task-malformed", "三段"),
+        ("board-task-other-system", "仅 Teambition"),
+        ("board-task-missing", "不存在"),
+    ] {
+        let error = state
+            .reserve_teambition_plan(
+                &projects,
+                board_task_id,
+                board_revision,
+                0,
+                input(project.clone()),
+            )
+            .unwrap_err();
+        assert!(
+            error.contains(expected),
+            "{board_task_id} should fail with {expected}, got {error}"
+        );
+        assert!(state.workbench().unwrap().ledger.active.is_none());
+    }
+}
+
+#[test]
+fn teambition_reservation_checks_workflow_queue_and_ledger_revision() {
+    let (_fixture, state, projects, project, _database, board_revision) = configured_with_source();
+    let mismatch = state
+        .reserve_teambition_plan(
+            &projects,
+            "board-task-1",
+            board_revision,
+            7,
+            input(project.clone()),
+        )
+        .unwrap_err();
+    assert!(mismatch.contains("版本已变化"), "{mismatch}");
+    assert!(state.workbench().unwrap().ledger.active.is_none());
+
+    let queued = state
+        .enqueue(
+            &projects,
+            "queued-task",
+            &project,
+            "request-queued",
+            "等待执行",
+        )
+        .unwrap();
+    let queue_blocked = state
+        .reserve_teambition_plan(
+            &projects,
+            "board-task-1",
+            board_revision,
+            queued.ledger.revision,
+            input(project),
+        )
+        .unwrap_err();
+    assert!(queue_blocked.contains("排队"), "{queue_blocked}");
+    let view = state.workbench().unwrap();
+    assert!(view.ledger.active.is_none());
+    assert_eq!(view.queue.len(), 1);
+}
+
+#[test]
+fn teambition_reservation_rejects_occupied_workflow_slot() {
+    let (fixture, state, projects, project, database, _) = configured_with_source();
+    let repository = SqliteBoardRepository::open(&database).unwrap();
+    let mut workflow_task = source_task(&project, "board-task-workflow");
+    workflow_task.source_task_id = Some("org1/project1/workflow".into());
+    repository.create_task(&workflow_task).unwrap();
+    repository
+        .attach_worktree(&WorktreeRecord {
+            id: "worktree-workflow".into(),
+            task_id: "board-task-workflow".into(),
+            path: fixture
+                .0
+                .join("worktree-workflow")
+                .to_string_lossy()
+                .into_owned(),
+            branch: "agentterm/workflow-test".into(),
+            writer_lease_id: None,
+            archived: false,
+        })
+        .unwrap();
+    repository
+        .dispatch_workflow(&WorkflowDispatch {
+            run_id: String::new(),
+            issue_id: "issue-workflow".into(),
+            task_id: "board-task-workflow".into(),
+            worktree_id: "worktree-workflow".into(),
+            daemon_instance_id: "daemon-test".into(),
+            budgets: WorkflowBudgets::default(),
+            initial_instruction: None,
+            verification_argv: Vec::new(),
+            coder_cli: None,
+            reviewer_cli: None,
+            child_pid: None,
+            child_start_ts: None,
+            now: 1_000,
+        })
+        .unwrap();
+    let blocked = state
+        .reserve_teambition_plan(
+            &projects,
+            "board-task-1",
+            repository.board_revision().unwrap(),
+            0,
+            input(project),
+        )
+        .unwrap_err();
+    assert!(blocked.contains("工作流占用"), "{blocked}");
+    assert!(state.workbench().unwrap().ledger.active.is_none());
+}
+
+#[test]
+fn teambition_reservation_rejects_worktree_writer_lease_until_released() {
+    let (fixture, state, projects, project, database, _) = configured_with_source();
+    let repository = SqliteBoardRepository::open(&database).unwrap();
+    repository
+        .attach_worktree(&WorktreeRecord {
+            id: "worktree-lease".into(),
+            task_id: "board-task-1".into(),
+            path: fixture
+                .0
+                .join("worktree-lease")
+                .to_string_lossy()
+                .into_owned(),
+            branch: "agentterm/lease-test".into(),
+            writer_lease_id: None,
+            archived: false,
+        })
+        .unwrap();
+    repository
+        .acquire_writer_lease("worktree-lease", "lease-1")
+        .unwrap();
+    let occupied = state
+        .reserve_teambition_plan(
+            &projects,
+            "board-task-1",
+            repository.board_revision().unwrap(),
+            0,
+            input(project.clone()),
+        )
+        .unwrap_err();
+    assert!(occupied.contains("写者租约"), "{occupied}");
+    assert!(state.workbench().unwrap().ledger.active.is_none());
+
+    repository
+        .release_writer_lease("worktree-lease", "lease-1")
+        .unwrap();
+    let view = state
+        .reserve_teambition_plan(
+            &projects,
+            "board-task-1",
+            repository.board_revision().unwrap(),
+            0,
+            input(project),
+        )
+        .unwrap();
+    assert!(view.ledger.active.is_some());
+    assert!(view.document.unwrap().source.is_some());
+}
+
+#[test]
+fn teambition_reservation_rejects_other_task_parallel_group() {
+    let (fixture, state, projects, project, database, _) = configured_with_source();
+    let repository = SqliteBoardRepository::open(&database).unwrap();
+    let mut other_task = source_task(&project, "board-task-parallel");
+    other_task.source_task_id = Some("org1/project1/parallel".into());
+    repository.create_task(&other_task).unwrap();
+    for worktree_id in ["worktree-p1", "worktree-p2"] {
+        repository
+            .attach_worktree(&WorktreeRecord {
+                id: worktree_id.into(),
+                task_id: "board-task-parallel".into(),
+                path: fixture.0.join(worktree_id).to_string_lossy().into_owned(),
+                branch: format!("agentterm/{worktree_id}"),
+                writer_lease_id: None,
+                archived: false,
+            })
+            .unwrap();
+    }
+    let assignment = |worktree_id: &str| ParallelWorkflowAssignment {
+        worktree_id: worktree_id.into(),
+        instruction: "核对来源任务".into(),
+        verification_argv: vec!["check".into()],
+        coder_cli: ManagedCli::Codex,
+        reviewer_cli: ManagedCli::Claude,
+        budgets: WorkflowBudgets::default(),
+    };
+    repository
+        .dispatch_parallel_workflow(
+            &ParallelWorkflowDispatch {
+                group_id: "group-parallel".into(),
+                task_id: "board-task-parallel".into(),
+                assignments: [assignment("worktree-p1"), assignment("worktree-p2")],
+            },
+            1,
+            "daemon-test",
+            2_000,
+        )
+        .unwrap();
+    let blocked = state
+        .reserve_teambition_plan(
+            &projects,
+            "board-task-1",
+            repository.board_revision().unwrap(),
+            0,
+            input(project),
+        )
+        .unwrap_err();
+    assert!(blocked.contains("并行工作流占用主任务槽"), "{blocked}");
+    assert!(state.workbench().unwrap().ledger.active.is_none());
+}
+
+#[test]
+fn teambition_reservation_rejects_pending_workflow_queue() {
+    let (fixture, state, projects, project, database, _) = configured_with_source();
+    let repository = SqliteBoardRepository::open(&database).unwrap();
+    let mut queued_task = source_task(&project, "board-task-queued");
+    queued_task.source_task_id = Some("org1/project1/queued".into());
+    repository.create_task(&queued_task).unwrap();
+    repository
+        .attach_worktree(&WorktreeRecord {
+            id: "worktree-queued".into(),
+            task_id: "board-task-queued".into(),
+            path: fixture
+                .0
+                .join("worktree-queued")
+                .to_string_lossy()
+                .into_owned(),
+            branch: "agentterm/queued".into(),
+            writer_lease_id: None,
+            archived: false,
+        })
+        .unwrap();
+    repository
+        .enqueue_workflow(&WorkflowDispatch {
+            run_id: String::new(),
+            issue_id: "issue-queued".into(),
+            task_id: "board-task-queued".into(),
+            worktree_id: "worktree-queued".into(),
+            daemon_instance_id: "daemon-test".into(),
+            budgets: WorkflowBudgets::default(),
+            initial_instruction: None,
+            verification_argv: Vec::new(),
+            coder_cli: None,
+            reviewer_cli: None,
+            child_pid: None,
+            child_start_ts: None,
+            now: 3_000,
+        })
+        .unwrap();
+    let blocked = state
+        .reserve_teambition_plan(
+            &projects,
+            "board-task-1",
+            repository.board_revision().unwrap(),
+            0,
+            input(project),
+        )
+        .unwrap_err();
+    assert!(blocked.contains("排队工作流"), "{blocked}");
+    assert!(state.workbench().unwrap().ledger.active.is_none());
+}
+
+#[test]
+fn leftover_partial_document_temp_does_not_block_cancel_or_recreate() {
+    let (_fixture, state, projects, project, _database, board_revision) = configured_with_source();
+    let task_id = crate::task_document::teambition_plan_task_id("board-task-1");
+    let store = state.document_store(&task_id, 1).unwrap();
+    let partial = store
+        .path_for_test()
+        .with_file_name(".journal-new-first.tmp");
+    std::fs::write(&partial, b"partial first document").unwrap();
+    let snapshot = state
+        .ledger()
+        .unwrap()
+        .claim_checked_at_revision(&task_id, &project, &state.owner_id, 0, || Ok(()))
+        .unwrap();
+    assert!(!store.exists());
+    let cancelled = state
+        .cancel_reservation(&task_id, snapshot.generation, snapshot.revision)
+        .unwrap();
+    assert!(cancelled.active.is_none());
+    let retry_store = state
+        .document_store(&task_id, cancelled.generation + 1)
+        .unwrap();
+    let retry_partial = retry_store
+        .path_for_test()
+        .with_file_name(".journal-new-retry.tmp");
+    std::fs::write(&retry_partial, b"partial retry document").unwrap();
+
+    let view = state
+        .reserve_teambition_plan(
+            &projects,
+            "board-task-1",
+            board_revision,
+            cancelled.revision,
+            input(project),
+        )
+        .unwrap();
+    let document = view.document.unwrap();
+    assert_eq!(document.revision, 1);
+    assert!(document.source.is_some());
+    assert!(retry_store.exists());
+    assert_eq!(std::fs::read(&partial).unwrap(), b"partial first document");
+    assert_eq!(
+        std::fs::read(&retry_partial).unwrap(),
+        b"partial retry document"
     );
 }
 
@@ -1531,6 +2085,7 @@ fn controlled_dispatch_fixture(link: Option<SessionLink>) -> (Snapshot, Document
                 output_dir: project_path.clone(),
                 steps: vec![],
             },
+            source: None,
             events: vec![],
             artifacts: vec![],
             evidence: None,

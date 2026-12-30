@@ -3194,4 +3194,356 @@ describe("task workbench", () => {
       }),
     );
   });
+
+  it("shows read-only source identity on the task card only when the document has a source", () => {
+    const current = view();
+    const legacy = renderToStaticMarkup(
+      <TaskCard view={current} busy={false} preview={null} {...callbacks} />,
+    );
+    expect(legacy).not.toContain("来源任务");
+    current.document!.source = {
+      boardTaskId: "board-task-1",
+      sourceSystem: "teambition",
+      sourceOrganizationId: "org1",
+      sourceProjectId: "project1",
+      sourceTaskId: "task1",
+      title: "排查昨日订单下降",
+      description: "来源原文，只读",
+    };
+    const sourced = renderToStaticMarkup(
+      <TaskCard view={current} busy={false} preview={null} {...callbacks} />,
+    );
+    expect(sourced).toContain("来源任务");
+    expect(sourced).toContain("org1/project1/task1");
+    expect(sourced).toContain("排查昨日订单下降");
+    expect(sourced).toContain("来源原文，只读");
+    expect(sourced).toContain("只读资料");
+  });
+
+  it("locks the source project and shows read-only source material in the plan form", () => {
+    render(
+      <PlanForm
+        projects={[
+          { id: "/one", name: "数据项目", path: "/one" },
+          { id: "/two", name: "其他项目", path: "/two" },
+        ]}
+        busy={false}
+        projectBusy={false}
+        source={{
+          boardTaskId: "board-task-1",
+          projectId: "/one",
+          sourceSystem: "teambition",
+          sourceOrganizationId: "org1",
+          sourceProjectId: "project1",
+          sourceTaskId: "task1",
+          title: "排查昨日订单下降",
+          description: "来源原文，只读",
+          boardRevision: 7,
+          ledgerRevision: 4,
+        }}
+        blocker={null}
+        draft={{
+          ...emptyPlan(),
+          projectId: "/one",
+          goal: "排查昨日订单下降",
+          owner: "主 Agent",
+        }}
+        onDraftChange={() => {}}
+        onAddProject={() => {}}
+        onCancelSource={() => {}}
+        onSubmit={() => {}}
+      />,
+    );
+    const projectSelect = screen.getByLabelText(
+      "所属项目",
+    ) as HTMLSelectElement;
+    expect(projectSelect.disabled).toBe(true);
+    expect(projectSelect.value).toBe("/one");
+    expect(screen.getByText("来源任务资料（只读）")).toBeTruthy();
+    expect(screen.getByText("org1/project1/task1")).toBeTruthy();
+    expect(screen.getByText("来源原文，只读")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "取消来源计划" })).toBeTruthy();
+    expect(
+      (
+        screen.getByRole("button", {
+          name: "确认并预留排障计划",
+        }) as HTMLButtonElement
+      ).disabled,
+    ).toBe(true);
+  });
+
+  it("reserves a Teambition source plan only after explicit local confirmation and keeps the shared draft untouched", async () => {
+    const project = { id: "/project", name: "数据项目", path: "/project" };
+    const draft = {
+      ...emptyPlan(),
+      projectId: "/project",
+      goal: "保留的普通草稿",
+    };
+    const onDraftChange = vi.fn();
+    const board = {
+      revision: 7,
+      schemaVersion: 6,
+      tasks: [
+        {
+          id: "board-task-1",
+          projectId: "/project",
+          title: "排查昨日订单下降",
+          sourceSystem: "teambition",
+          sourceTaskId: "org1/project1/task1",
+          sourceDescription: "来源原文，只读",
+          status: "Todo",
+          maxReviewRounds: 3,
+          reviewRound: 0,
+          humanApproved: false,
+          activeAttemptId: null,
+          writerLeaseId: null,
+          createdAt: 1,
+          updatedAt: 1,
+        },
+      ],
+      worktrees: [],
+      attempts: [],
+      taskEvents: [],
+      reviewComments: [],
+      taskDependencies: {},
+      workflowAdmission: {
+        managedOccupied: false,
+        parallelOccupied: false,
+        queuePending: false,
+      },
+    };
+    const idle: WorkbenchView = {
+      ledger: { revision: 4, generation: 0, active: null },
+      document: null,
+      dispatchActive: false,
+      queue: [],
+    };
+    const taskId = `teambition-plan:${"a".repeat(64)}`;
+    const reserved: WorkbenchView = {
+      ledger: {
+        revision: 5,
+        generation: 1,
+        active: {
+          taskId,
+          projectId: "/project",
+          phase: "reserved",
+          recoveryRequired: false,
+        },
+      },
+      document: {
+        revision: 1,
+        plan: {
+          taskId,
+          generation: 1,
+          projectId: "/project",
+          goal: "再次修改后的目标",
+          owner: "主 Agent",
+          scope: "只核对本地资料",
+          outputDir: "/project",
+          steps: [],
+        },
+        source: {
+          boardTaskId: "board-task-1",
+          sourceSystem: "teambition",
+          sourceOrganizationId: "org1",
+          sourceProjectId: "project1",
+          sourceTaskId: "task1",
+          title: "排查昨日订单下降",
+          description: "来源原文，只读",
+        },
+        events: [],
+        artifacts: [],
+      },
+      dispatchActive: false,
+      queue: [],
+    };
+    let current = idle;
+    invoke.mockImplementation(async (command: string) => {
+      if (command === "workbench_snapshot") return current;
+      if (command === "board_snapshot") return board;
+      if (command === "reserve_teambition_plan") {
+        current = reserved;
+        return reserved;
+      }
+      return {};
+    });
+    await act(async () => {
+      render(
+        <TaskWorkbench
+          projects={[project]}
+          projectBusy={false}
+          projectError={null}
+          draft={draft}
+          onDraftChange={onDraftChange}
+          onAddProject={() => {}}
+          onRefreshProjects={() => {}}
+          currentSession={null}
+          boardExpanded
+          initialBoardTaskId="board-task-1"
+          onOpenWorktreeReview={() => {}}
+        />,
+      );
+    });
+    const entry = await screen.findByRole("button", {
+      name: "进入工作台排障计划",
+    });
+    await waitFor(() => expect(screen.queryByText("正在读取任务…")).toBeNull());
+    fireEvent.click(entry);
+    expect(
+      await screen.findByRole("heading", { name: "确认本地排障计划" }),
+    ).toBeTruthy();
+    expect(screen.getByText("来源任务资料（只读）")).toBeTruthy();
+
+    const goal = screen.getByLabelText(
+      "本地任务目标（可修改）",
+    ) as HTMLTextAreaElement;
+    fireEvent.change(goal, { target: { value: "确认后的目标" } });
+    fireEvent.change(screen.getByLabelText("工作范围"), {
+      target: { value: "只核对本地资料" },
+    });
+    fireEvent.click(screen.getByRole("checkbox"));
+    const submit = () =>
+      screen.getByRole("button", {
+        name: "确认并预留排障计划",
+      }) as HTMLButtonElement;
+    expect(submit().disabled).toBe(false);
+
+    // 任一字段修改都会重置确认，避免沿用上一次确认。
+    fireEvent.change(goal, { target: { value: "再次修改后的目标" } });
+    expect(submit().disabled).toBe(true);
+    fireEvent.click(screen.getByRole("checkbox"));
+    expect(submit().disabled).toBe(false);
+    fireEvent.click(submit());
+
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("reserve_teambition_plan", {
+        boardTaskId: "board-task-1",
+        expectedBoardRevision: 7,
+        expectedLedgerRevision: 4,
+        input: {
+          projectId: "/project",
+          goal: "再次修改后的目标",
+          owner: "主 Agent",
+          scope: "只核对本地资料",
+          outputDir: ".",
+        },
+      }),
+    );
+    expect(onDraftChange).not.toHaveBeenCalled();
+    expect(
+      await screen.findByText(
+        "已按来源任务预留本地排障计划；尚未派发、未写回看板。",
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByText("来源任务资料（只读）")).toBeNull();
+  });
+
+  it("discards the Teambition draft on cancel and blocks stale revisions on focus refresh", async () => {
+    const project = { id: "/project", name: "数据项目", path: "/project" };
+    const draft = {
+      ...emptyPlan(),
+      projectId: "/project",
+      goal: "普通草稿目标",
+    };
+    const onDraftChange = vi.fn();
+    const board = {
+      revision: 7,
+      schemaVersion: 6,
+      tasks: [
+        {
+          id: "board-task-1",
+          projectId: "/project",
+          title: "排查昨日订单下降",
+          sourceSystem: "teambition",
+          sourceTaskId: "org1/project1/task1",
+          sourceDescription: "来源原文，只读",
+          status: "Todo",
+          maxReviewRounds: 3,
+          reviewRound: 0,
+          humanApproved: false,
+          activeAttemptId: null,
+          writerLeaseId: null,
+          createdAt: 1,
+          updatedAt: 1,
+        },
+      ],
+      worktrees: [],
+      attempts: [],
+      taskEvents: [],
+      reviewComments: [],
+      taskDependencies: {},
+      workflowAdmission: {
+        managedOccupied: false,
+        parallelOccupied: false,
+        queuePending: false,
+      },
+    };
+    const idle: WorkbenchView = {
+      ledger: { revision: 4, generation: 0, active: null },
+      document: null,
+      dispatchActive: false,
+      queue: [],
+    };
+    let current = idle;
+    invoke.mockImplementation(async (command: string) => {
+      if (command === "workbench_snapshot") return current;
+      if (command === "board_snapshot") return board;
+      return {};
+    });
+    await act(async () => {
+      render(
+        <TaskWorkbench
+          projects={[project]}
+          projectBusy={false}
+          projectError={null}
+          draft={draft}
+          onDraftChange={onDraftChange}
+          onAddProject={() => {}}
+          onRefreshProjects={() => {}}
+          currentSession={null}
+          boardExpanded
+          initialBoardTaskId="board-task-1"
+          onOpenWorktreeReview={() => {}}
+        />,
+      );
+    });
+    const entry = await screen.findByRole("button", {
+      name: "进入工作台排障计划",
+    });
+    await waitFor(() => expect(screen.queryByText("正在读取任务…")).toBeNull());
+    fireEvent.click(entry);
+    const sourceGoal = (await screen.findByLabelText(
+      "本地任务目标（可修改）",
+    )) as HTMLTextAreaElement;
+    expect(sourceGoal.value).toBe("排查昨日订单下降");
+    fireEvent.change(sourceGoal, { target: { value: "来源草稿修改" } });
+    fireEvent.click(screen.getByRole("button", { name: "取消来源计划" }));
+
+    const manualGoal = screen.getByLabelText("任务目标") as HTMLTextAreaElement;
+    expect(manualGoal.value).toBe("普通草稿目标");
+    expect(screen.queryByText("来源任务资料（只读）")).toBeNull();
+    expect(onDraftChange).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "进入工作台排障计划" }));
+    expect(await screen.findByText("来源任务资料（只读）")).toBeTruthy();
+    current = {
+      ...idle,
+      ledger: { ...idle.ledger, revision: 5 },
+    };
+    await act(async () => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    expect(
+      await screen.findByText(
+        "工作台状态已变化，请取消来源计划后重新从看板任务进入。",
+      ),
+    ).toBeTruthy();
+    expect(
+      (
+        screen.getByRole("button", {
+          name: "确认并预留排障计划",
+        }) as HTMLButtonElement
+      ).disabled,
+    ).toBe(true);
+  });
 });
