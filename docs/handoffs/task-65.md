@@ -1,6 +1,6 @@
 # 手动新建会话的本次模型选择（任务 65）
 
-- 状态：PR #248 已创建，等待主代理审核与合并决策；实现 head `a936f14848e742858a98b82c4d39cca3162d068e` 与文档回填 head `85495b770e0b8ff95a709c400c6883e9c15589d6` 的 Project quality 均已通过，本任务不自行合并。
+- 状态：PR #248 已合入 `main`（`cb1ee5d2bfeb340b0e2f440695c49f4440aad904`），主线 Project quality `52758745392` 通过；实现 head `a936f14848e742858a98b82c4d39cca3162d068e` 与文档回填 head `85495b770e0b8ff95a709c400c6883e9c15589d6` 的 Project quality 均已通过。
 - 负责人：DeepSeek Flash 为执行者；主会话负责规划、代码审核与合并决策。
 - 分支与基线：`feat/task65-session-model-20261230`，基线 `origin/main` `18035f2`，独立工作树 `E:/AgentTerm-task65-session-model-20261230-codex`。
 - 修改范围：`src/WorkspaceStartView.tsx`、`src/WorkspaceStartView.test.tsx`、`src/terminal/sessionModel.ts`、`src/terminal/sessionModel.test.ts`、`src/terminal/useLauncher.ts`、`src/terminal/useLauncher.test.ts`、`src/App.tsx`、`src/styles.css`、`src-tauri/src/sessions/mod.rs`、`src-tauri/src/sessions/native_claude_tests.rs`，以及 README、CHANGELOG、PRD、架构、测试、任务台账、任务日志和本交接。
@@ -24,7 +24,7 @@
 - `src/terminal/useLauncher.test.ts`：`modelOverride` 只随单次新建 `start_session` 传递，默认启动、历史接续和空值不携带该字段。
 - `src-tauri/src/sessions/mod.rs`：`normalize_model_override` 与 `build_tool_launch_args` 覆盖参数顺序、默认/空值不变、历史接续与不支持工具拒绝、接受值与拒绝字符集合、长度边界；现有参数与恢复测试继续覆盖旧路径。
 
-## 待验证
+## 验证结果
 
 - PR #248 的 [Project quality 52745064342](https://github.com/SophiaData/AgentTerm/actions/runs/52745064342) 在实现 head `a936f14848e742858a98b82c4d39cca3162d068e` 上通过，[Project quality 52746470157](https://github.com/SophiaData/AgentTerm/actions/runs/52746470157) 在文档回填 head `85495b770e0b8ff95a709c400c6883e9c15589d6` 上通过：两轮均 `changes`、`frontend` 与 `rust-windows` 成功，`quality (macos-latest)` 按暂停策略跳过；前端格式门、TypeScript、lint、测试、构建与 Rust fmt/clippy/test 均由这些 GitHub Actions 作业验证。
-- 合并需主代理精确批准，本任务不自行合并、推送或发布。
+- 合入后主线 [Project quality 52758745392](https://github.com/SophiaData/AgentTerm/actions/runs/52758745392) 通过；PR #248 已合入 `main`（`cb1ee5d2bfeb340b0e2f440695c49f4440aad904`）。

@@ -1,11 +1,11 @@
 # Windows 安装态 Claude Code 与 Codex 自动团队验收（任务 62）
 
-- 状态：脚本、工作流和文档已完成，独立 PR [#246](https://github.com/SophiaData/AgentTerm/pull/246) 已创建；已同步最新 `main`，完整验证待 GitHub Actions。
+- 状态：[PR #246](https://github.com/SophiaData/AgentTerm/pull/246) 已合入 `main`（`4e05ab7cbfcf5cff54850605b5bcef8e357c2131`）；最终 head `002afa0a214058feefccd4a3d4e834b91030ce3c` 的 Project quality `52795011976` 与仅 Windows 完整 Build packages `52795071996` 均通过。
 - 负责人：DeepSeek Flash 为执行者；主代理负责审核、PR 安排和合并决策。
 - 分支与基线：`feat/task62-windows-team-e2e-20261230`，基线 `main` `42055d8d944b79c25e2650c28896700bb9d2cbd0`（包含任务 59 / PR #243、任务 61 / PR #244、任务 63 / PR #245 与任务 64 / PR #247）。
 - 工作树：独立 `E:\AgentTerm-task62-windows-team-e2e-20261230-codex`。
 - 修改前备份：`backups/task62-before/`，`backups/` 不提交。
-- 修改范围：`.github/workflows/packages.yml`、`scripts/check-native-codex.py`、`scripts/check-native-file-reference.ps1` 与任务 62 文档；不修改生产代码。
+- 最终修改范围：`.github/workflows/packages.yml`、`scripts/check-native-codex.py`、`scripts/check-native-file-reference.ps1`、任务 62 文档，以及验收收敛的 `src-tauri/src/task_commands/commands.rs`、`task_dispatch.rs`、`task_relay/mod.rs`、`task_relay/model.rs`、`task_relay/tests.rs` 与 `task_team.rs`。
 - 共享资源：不操作其他 worktree、全局配置、真实账号、凭据、线上模型、业务数据、生产环境或 npm 发布；macOS 保持暂停。
 - 验证方式：本机不运行测试、构建、lint、格式、检查、安装或打包；完整验收只走 GitHub Actions。
 
@@ -28,4 +28,4 @@
 - Project quality `52750821970` 与前置 Windows 作业全绿；补建标准 Temp 后，Codex 场景可完成来源、会话关联、查询、建模、排障报告并触发自动团队派发。官方 `codex exec` 在非 Git 临时项目中于发出模型请求前因 `--skip-git-repo-check` 退出；按任务范围不改生产代码，已在 Codex 隔离临时项目内执行本地 `git init`，不访问真实仓库、网络或凭据，待重新验证。
 - `ff7ba72c222c4025358e703f8330876b05d629cb` 的 Project quality 全绿，Build packages 前置作业均通过；Codex 场景完成本地 `git init`、会话关联、查询、建模、排障报告并触发自动派发，但 180 秒内未出现后端阻塞文案。已增加 Codex fixture 对称响应日志与失败时安全团队事件诊断，待重新验证。
 - `522fa169f264b43a8505da8b07bbb9bacd429bf8` 对“自动拆解并派发”使用 UIA `InvokePattern` 后返回成功，但 WebView 未进入 busy、无 actionError，ledger 保持 `reserved`、团队事件数为 0、fixture 调用为空；确认该自动化调用未触发 WebView `onClick`，不是后端派发失败。改为关键按钮一次坐标单击（ScrollIntoView、等待布局稳定、重新取可点击点，点击成功后不补点），保留 20 秒受理/actionError 核验与合成日志，待与最新 `main` 一次同步后验证。
-- PR 创建后运行 Project quality 与仅 Windows 的 `Build packages`（`platform=windows`、`include_tui=false`、`publish_npm=false`、`publish_prerelease=false`），最终结果待回填；macOS 保持暂停。
+- 最终结果：Project quality `52795011976` 与仅 Windows 的完整 `Build packages`（`platform=windows`、`include_tui=false`、`publish_npm=false`、`publish_prerelease=false`）`52795071996` 均成功；Project quality 的 `changes`、`frontend`、`rust-windows` 通过，Build packages 的 `desktop (windows-latest)`、`windows-codex-reference`、`windows-data-workbench` 全部通过，TUI、发布与 macOS 作业按当前配置跳过。[PR #246](https://github.com/SophiaData/AgentTerm/pull/246) 已合入 `main`（`4e05ab7cbfcf5cff54850605b5bcef8e357c2131`），macOS 保持暂停。

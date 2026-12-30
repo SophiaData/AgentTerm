@@ -1,6 +1,6 @@
 # 普通手动会话之间的草稿交接（任务 66）
 
-- 状态：实现、定向回归、同步 `main` 与文档完成；[PR #249](https://github.com/SophiaData/AgentTerm/pull/249) 当前合并提交的 `Project quality` 已通过，待主代理按最终 head 审查，本任务不自行合并。
+- 状态：实现、定向回归、同步 `main` 与文档完成；[PR #249](https://github.com/SophiaData/AgentTerm/pull/249) 已合入 `main`（`73c39eb8ce7e796d332d04c868502f849670cffd`），最终文档 head 与主线 `Project quality` 均通过。
 - 负责人：任务 66 执行者实现与自检；主代理负责范围确认、审查和合并决策。
 - 分支与基线：`feat/task66-manual-session-handoff-20261230`，基线 `origin/main` `42055d8`；独立工作树 `E:/AgentTerm-task66-manual-session-handoff-20261230-codex`。
 - 修改前备份：`backups/task66-manual-session-handoff-20261230/`，不提交。
@@ -26,11 +26,11 @@
 - `ManualHandoffDialog.test.tsx`：显式选择、仅同工作区候选、禁用原因、预览与确认、空白说明、目标退出后失效、空状态和 Escape。
 - `AcpComposer.test.tsx` / `AcpRawSessionView.test.tsx`：已有草稿追加、连接中就绪等待、校验或目标不匹配失败、忙时 Raw 可编辑但不可发送，不调用发送命令。
 - `SessionPanel.test.tsx` / `useLauncher.test.ts` / `App.dom.test.tsx`：交接入口与禁用态、连接阶段、显式目标预览确认、只切换并传递 pending 请求、完成后提示、离开空间取消和目标退出禁用。
-- 本机未运行测试、构建、lint、格式、检查、安装或打包；不请求真实账号或生产环境。完整验证交由独立 PR 的 GitHub Actions，macOS 按当前安排暂停。沉淀：无。
+- 本机未运行测试、构建、lint、格式、检查、安装或打包；不请求真实账号或生产环境。验证由独立 PR 的 GitHub Actions 完成，结果见下；macOS 按当前安排暂停。沉淀：无。
 
 ## 验证结果
 
 - PR 源码提交 `c9803fa0369e7cd09e06eead766558c268531a73` 的 [Project quality `52746977525`](https://github.com/SophiaData/AgentTerm/actions/runs/52746977525) 通过：`changes`、`frontend`、`rust-windows` 成功，macOS 按策略跳过。
 - 同步任务 65 合入后的 `main` 的合并提交 `db717e6819edce912fab65cd6b418861ac2b5b01` 的 [Project quality `52759413811`](https://github.com/SophiaData/AgentTerm/actions/runs/52759413811) 通过：`changes`、`frontend`、`rust-windows` 成功，macOS 按策略跳过。
 - 前端完成 Prettier、ESLint、TypeScript、Vitest 与构建验收：70 个测试文件、791 项测试通过；Rust workspace 回归通过（`agentterm_lib` 520 passed / 7 ignored，其余 workspace 套件均无失败），既有真实 CLI、HTTPS、远程工作流和前端验收步骤通过。
-- 回填上述结果后的最终文档提交将再次触发 `Project quality`；本任务不自行合并，等待主代理按精确 head 审查。
+- 最终文档 head `907017b092892db26f0462d8b42640bcb50be61c` 的 [Project quality `52760874693`](https://github.com/SophiaData/AgentTerm/actions/runs/52760874693) 通过；PR #249 已合入 `main`（`73c39eb8ce7e796d332d04c868502f849670cffd`），主线 [Project quality `52762415400`](https://github.com/SophiaData/AgentTerm/actions/runs/52762415400) 通过，macOS 保持暂停。
