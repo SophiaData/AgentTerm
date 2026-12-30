@@ -168,6 +168,13 @@ struct DaemonOutputBuffer {
     end_offset: u64,
 }
 
+struct RecoveredStop {
+    output: Option<SessionOutput>,
+    exit_reason: String,
+    final_offset: u64,
+    ended_at_ms: u64,
+}
+
 #[derive(Clone)]
 enum LocalStatus {
     Running,
@@ -980,7 +987,7 @@ impl DaemonPtySessions {
         state.local_status =
             LocalStatus::Failed("后台会话停止未确认，输入已封锁；后台状态待核实".to_string());
         state.input_blocked = true;
-        state.snapshot_trusted = true;
+        state.snapshot_trusted = false;
         Ok(Arc::new(DaemonSession {
             shared: Arc::new(SharedDaemonState {
                 state: Mutex::new(state),
@@ -1163,7 +1170,7 @@ impl DaemonPtySessions {
                         })
                         .and_then(|snapshot| {
                             validate_exited_snapshot(&item, &daemon, &snapshot)
-                                .map(|offset| (snapshot, offset))
+                                .map(|(offset, _)| (snapshot, offset))
                         });
                     match snapshot {
                         Ok((snapshot, final_offset)) => {
@@ -1232,11 +1239,27 @@ impl DaemonPtySessions {
                             .state
                             .lock()
                             .map_err(|_| "无法读取停止未确认会话的快照".to_string())?;
+                        let replay_gap = item.output_offset < snapshot.session.replay_start_offset;
                         let display = skip_leading_continuation(&bytes);
                         let text = state.decoder.push(display);
                         append_output(&mut state, &text);
                         state.raw_offset = snapshot.session.offset;
                         state.checkpoint.output_offset = state.raw_offset;
+                        state.info.replay_gap = Some(replay_gap);
+                        state.snapshot_trusted = true;
+                        state.info.reattach_notice = Some(if replay_gap {
+                            format!(
+                                "后台会话停止未确认，且回放窗口已裁剪并丢失前缀；当前仅恢复尾部窗口 {}..{}，输入持续封锁，请核对缺失输出",
+                                snapshot.session.replay_start_offset,
+                                snapshot.session.offset
+                            )
+                        } else {
+                            format!(
+                                "后台会话停止未确认，输入持续封锁；当前恢复尾部窗口 {}..{}，仍需等待停止确认",
+                                snapshot.session.replay_start_offset,
+                                snapshot.session.offset
+                            )
+                        });
                     }
                     installed.push((item.session_id.clone(), session, None));
                     next.push(checkpoint);
@@ -1431,9 +1454,7 @@ impl DaemonPtySessions {
                 }
             }
         }
-        if spawn_failed
-            && let Err(error) = self.persist_checkpoint()
-        {
+        if spawn_failed && let Err(error) = self.persist_checkpoint() {
             eprintln!("AgentTerm could not persist failed reattach checkpoint: {error}");
         }
         Ok(next)
@@ -1659,6 +1680,181 @@ impl DaemonPtySessions {
         Ok(())
     }
 
+    fn recover_unsubscribed_stop(
+        &self,
+        session: &Arc<DaemonSession>,
+        session_id: &str,
+        stopped: BackgroundPtySession,
+    ) -> Result<RecoveredStop, String> {
+        let checkpoint = {
+            let state = session
+                .shared
+                .state
+                .lock()
+                .map_err(|_| "无法读取待停止后台 PTY 会话状态".to_string())?;
+            if matches!(&state.local_status, LocalStatus::Exited) {
+                return Err("会话已退出，不能重复确认停止".to_string());
+            }
+            state.checkpoint.clone()
+        };
+        validate_stopped_identity(&checkpoint, &stopped)?;
+
+        let snapshot = self
+            .backend
+            .rpc(
+                protocol::BACKGROUND_PTY_SNAPSHOT,
+                json!({ "sessionId": session_id }),
+            )
+            .and_then(|value| {
+                decode_rpc_result::<BackgroundPtySnapshot>(value, "BackgroundPtySnapshot")
+            })
+            .map_err(|error| format!("读取停止后最终快照失败：{error}"))?;
+        let daemon_id = self
+            .backend
+            .ensure_capability()
+            .map_err(|error| format!("无法复核停止后 daemonId：{error}"))?;
+        if !daemon_ids_equal(&checkpoint.daemon_id, &daemon_id) {
+            return Err("停止后 daemonId 与 checkpoint 不一致".to_string());
+        }
+        let (final_offset, bytes) = validate_exited_snapshot(&checkpoint, &stopped, &snapshot)?;
+
+        let mut state = session
+            .shared
+            .state
+            .lock()
+            .map_err(|_| "无法写入后台 PTY 最终停止状态".to_string())?;
+        if matches!(&state.local_status, LocalStatus::Exited) {
+            return Err("会话在停止快照校验期间已完成退出".to_string());
+        }
+        if state.checkpoint.daemon_session_id != checkpoint.daemon_session_id
+            || state.checkpoint.daemon_id != checkpoint.daemon_id
+            || state.checkpoint.daemon_pid != checkpoint.daemon_pid
+            || state.checkpoint.created_at_ms != checkpoint.created_at_ms
+        {
+            return Err("停止快照校验期间会话身份发生变化".to_string());
+        }
+        if state.raw_offset > final_offset {
+            return Err(format!(
+                "本地输出偏移 {} 超过停止快照最终偏移 {final_offset}",
+                state.raw_offset
+            ));
+        }
+
+        let window_start = snapshot.session.replay_start_offset;
+        let covered_offset = state.raw_offset.max(state.checkpoint.output_offset);
+        let replay_gap = state.info.replay_gap.unwrap_or(false) || covered_offset < window_start;
+        let boundary_gap = state.raw_offset < window_start;
+        let delta_start = state.raw_offset.max(window_start);
+        let delta_index = usize::try_from(delta_start - window_start)
+            .map_err(|_| "停止快照窗口偏移超出可寻址范围".to_string())?;
+        let delta_bytes = bytes
+            .get(delta_index..)
+            .ok_or_else(|| "停止快照窗口与最终偏移不一致".to_string())?;
+
+        let mut text = String::new();
+        if boundary_gap {
+            text.push_str(&state.decoder.finish());
+            state.decoder = Utf8Stream::default();
+        }
+        let display = if boundary_gap {
+            skip_leading_continuation(delta_bytes)
+        } else {
+            delta_bytes
+        };
+        text.push_str(&state.decoder.push(display));
+        text.push_str(&state.decoder.finish());
+        append_output(&mut state, &text);
+
+        let ended_at_ms =
+            crate::session_history::now_ms().max(state.checkpoint.lifecycle_started_at_ms);
+        let exit_reason = daemon_exit_reason(&snapshot.session);
+        let notice = if replay_gap {
+            format!(
+                "后台会话已确认停止，但回放窗口已裁剪并丢失前缀；当前仅恢复有界尾部窗口 {window_start}..{final_offset}，请核对缺失输出"
+            )
+        } else {
+            format!("后台会话已确认停止，并恢复有界尾部输出窗口 {window_start}..{final_offset}")
+        };
+        state.raw_offset = final_offset;
+        state.daemon_state = BackgroundPtyState::Exited;
+        state.local_status = LocalStatus::Exited;
+        state.input_blocked = true;
+        state.exit_emitted = true;
+        state.snapshot_trusted = true;
+        state.info.daemon_failure_reason = None;
+        state.info.replay_gap = Some(replay_gap);
+        state.info.reattach_notice = Some(notice);
+        state.checkpoint.daemon_pid = snapshot.session.pid;
+        state.checkpoint.created_at_ms = snapshot.session.created_at_ms;
+        state.checkpoint.lifecycle_state = DaemonCheckpointLifecycle::Exited;
+        state.checkpoint.lifecycle_ended_at_ms = Some(ended_at_ms);
+        state.checkpoint.error_summary = None;
+        state.checkpoint.output_offset = final_offset;
+        let output = if text.is_empty() {
+            None
+        } else {
+            Some(SessionOutput {
+                data: text,
+                end_offset: state.output.end_offset,
+            })
+        };
+        session.shared.changed.notify_all();
+
+        Ok(RecoveredStop {
+            output,
+            exit_reason,
+            final_offset,
+            ended_at_ms,
+        })
+    }
+
+    fn finish_unsubscribed_stop(
+        &self,
+        session: &Arc<DaemonSession>,
+        session_id: &str,
+        stopped: BackgroundPtySession,
+    ) -> Result<(), String> {
+        let recovered = match self.recover_unsubscribed_stop(session, session_id, stopped) {
+            Ok(recovered) => recovered,
+            Err(reason) => {
+                let message = format!("后台 PTY 停止已确认，但无法恢复最终尾部输出：{reason}");
+                mark_unresolved_stop(session, &message);
+                if let Err(error) = self.persist_checkpoint() {
+                    eprintln!(
+                        "AgentTerm could not persist unresolved stopped daemon checkpoint: {error}"
+                    );
+                }
+                return Err(message);
+            }
+        };
+        let sink = self
+            .event_sink
+            .lock()
+            .ok()
+            .and_then(|slot| slot.clone())
+            .unwrap_or_else(|| Arc::new(NullSessionEventSink));
+        if let Some(event) = recovered.output {
+            sink.emit_output(session_id, event);
+        }
+        sink.emit_exit(
+            session_id,
+            SessionExit {
+                id: session_id.to_string(),
+                reason: recovered.exit_reason.clone(),
+            },
+        );
+        sink.record_history_end(
+            session_id,
+            &recovered.exit_reason,
+            Some(recovered.final_offset),
+            Some(recovered.ended_at_ms),
+        );
+        if let Err(error) = self.persist_checkpoint() {
+            eprintln!("AgentTerm could not persist stopped daemon checkpoint: {error}");
+        }
+        Ok(())
+    }
+
     pub(super) fn stop(&self, session_id: &str) -> Result<(), String> {
         let Some(session) = self.get(session_id)? else {
             return Err("会话不存在或已结束".to_string());
@@ -1683,42 +1879,36 @@ impl DaemonPtySessions {
             json!({ "sessionId": session_id }),
         ) {
             Ok(value) => {
-                let stopped =
-                    decode_rpc_result::<BackgroundPtySession>(value, "BackgroundPtySession").ok();
                 if let Ok(mut state) = session.shared.state.lock() {
                     state.input_blocked = true;
                     session.shared.changed.notify_all();
                 }
                 if !has_thread {
-                    if let Ok(mut state) = session.shared.state.lock() {
-                        if let Some(stopped) = stopped {
-                            state.raw_offset = state.raw_offset.max(stopped.offset);
-                            state.checkpoint.output_offset = state.raw_offset;
+                    let stopped = match decode_rpc_result::<BackgroundPtySession>(
+                        value,
+                        "BackgroundPtySession",
+                    ) {
+                        Ok(stopped) => stopped,
+                        Err(error) => {
+                            let message =
+                                format!("后台 PTY 停止响应无效，无法确认最终输出：{error}");
+                            mark_unresolved_stop(&session, &message);
+                            if let Err(persist_error) = self.persist_checkpoint() {
+                                eprintln!(
+                                    "AgentTerm could not persist unresolved stopped daemon checkpoint: {persist_error}"
+                                );
+                            }
+                            return Err(message);
                         }
-                        state.daemon_state = BackgroundPtyState::Exited;
-                        state.local_status = LocalStatus::Exited;
-                        state.input_blocked = true;
-                        state.checkpoint.lifecycle_state = DaemonCheckpointLifecycle::Exited;
-                        state.checkpoint.lifecycle_ended_at_ms = Some(
-                            crate::session_history::now_ms()
-                                .max(state.checkpoint.lifecycle_started_at_ms),
-                        );
-                        state.checkpoint.error_summary = None;
-                        session.shared.changed.notify_all();
-                    }
-                    if let Err(error) = self.persist_checkpoint() {
-                        eprintln!("AgentTerm could not persist stopped daemon checkpoint: {error}");
-                    }
-                    return Ok(());
+                    };
+                    return self.finish_unsubscribed_stop(&session, session_id, stopped);
                 }
                 if let Err(error) = wait_for_subscription_finish(&session) {
                     let should_persist =
                         session.shared.state.lock().is_ok_and(|state| {
                             matches!(&state.local_status, LocalStatus::Failed(_))
                         });
-                    if should_persist
-                        && let Err(persist_error) = self.persist_checkpoint()
-                    {
+                    if should_persist && let Err(persist_error) = self.persist_checkpoint() {
                         eprintln!(
                             "AgentTerm could not persist failed stopped daemon checkpoint: {persist_error}"
                         );
@@ -1751,9 +1941,7 @@ impl DaemonPtySessions {
                     } else {
                         false
                     };
-                    if should_persist
-                        && let Err(error) = self.persist_checkpoint()
-                    {
+                    if should_persist && let Err(error) = self.persist_checkpoint() {
                         eprintln!(
                             "AgentTerm could not persist failed stopped daemon checkpoint: {error}"
                         );
@@ -1948,6 +2136,29 @@ fn mark_failed_state(state: &mut DaemonSessionState, reason: &str) {
     state.snapshot_trusted = false;
 }
 
+fn mark_unresolved_stop(session: &Arc<DaemonSession>, reason: &str) {
+    let Ok(mut state) = session.shared.state.lock() else {
+        return;
+    };
+    if matches!(&state.local_status, LocalStatus::Exited) {
+        return;
+    }
+    state.local_status = LocalStatus::Failed(reason.to_string());
+    state.daemon_state = BackgroundPtyState::StopFailed;
+    state.input_blocked = true;
+    state.snapshot_trusted = false;
+    state.info.daemon_failure_reason = Some(reason.to_string());
+    state.info.replay_gap = Some(true);
+    state.info.reattach_notice = Some(format!(
+        "后台停止已确认，但最终快照身份或回放窗口不可信；未伪造退出，尾部输出完整性未知（{reason}）"
+    ));
+    state.checkpoint.lifecycle_state = DaemonCheckpointLifecycle::Unknown;
+    state.checkpoint.lifecycle_ended_at_ms = None;
+    state.checkpoint.error_summary = Some(safe_error_summary(reason));
+    state.checkpoint.output_offset = state.checkpoint.output_offset.max(state.raw_offset);
+    session.shared.changed.notify_all();
+}
+
 fn apply_checkpoint_identity(
     state: &mut DaemonSessionState,
     daemon: Option<&BackgroundPtySession>,
@@ -1996,11 +2207,33 @@ fn daemon_ids_equal(left: &str, right: &str) -> bool {
     difference == 0
 }
 
+fn validate_stopped_identity(
+    item: &DaemonSessionCheckpoint,
+    stopped: &BackgroundPtySession,
+) -> Result<(), String> {
+    let Some(pid) = stopped.pid else {
+        return Err("停止响应缺少 PID".to_string());
+    };
+    if stopped.session_id != item.daemon_session_id {
+        return Err("停止响应 sessionId 与 checkpoint 不一致".to_string());
+    }
+    if stopped.state != BackgroundPtyState::Exited {
+        return Err("停止响应未确认退出状态".to_string());
+    }
+    if item.daemon_pid != Some(pid) {
+        return Err("停止响应 PID 与 checkpoint 不一致".to_string());
+    }
+    if stopped.created_at_ms != item.created_at_ms {
+        return Err("停止响应 createdAtMs 与 checkpoint 不一致".to_string());
+    }
+    Ok(())
+}
+
 fn validate_exited_snapshot(
     item: &DaemonSessionCheckpoint,
     daemon: &BackgroundPtySession,
     snapshot: &BackgroundPtySnapshot,
-) -> Result<u64, String> {
+) -> Result<(u64, Vec<u8>), String> {
     let session = &snapshot.session;
     if session.session_id != item.daemon_session_id
         || session.state != BackgroundPtyState::Exited
@@ -2023,7 +2256,7 @@ fn validate_exited_snapshot(
     if session.replay_start_offset.checked_add(bytes.len() as u64) != Some(session.offset) {
         return Err("回放窗口与最终偏移不一致".to_string());
     }
-    Ok(session.offset)
+    Ok((session.offset, bytes))
 }
 
 fn skip_leading_continuation(bytes: &[u8]) -> &[u8] {
@@ -2157,13 +2390,8 @@ fn run_subscription(
                 owner.schedule_checkpoint();
             }
             Ok(Some(event)) if event.method == protocol::BACKGROUND_PTY_EXIT => {
-                match apply_exit_event(
-                    &session,
-                    &sink,
-                    &session_id,
-                    &subscription_id,
-                    event.params,
-                ) {
+                match apply_exit_event(&session, &sink, &session_id, &subscription_id, event.params)
+                {
                     Ok(()) => {
                         if let Err(error) = owner.persist_checkpoint() {
                             eprintln!(
@@ -2564,7 +2792,7 @@ mod tests {
         capability_calls: AtomicU64,
         subsequent_capability: Mutex<Option<Result<String, String>>>,
         subscribe_daemon_id: String,
-        initial_output: Vec<u8>,
+        initial_output: Mutex<Vec<u8>>,
         reset_required: bool,
         subscribe_error: Mutex<Option<DaemonPtyStreamError>>,
         start_response_session_id: Mutex<Option<String>>,
@@ -2584,7 +2812,7 @@ mod tests {
                 capability_calls: AtomicU64::new(0),
                 subsequent_capability: Mutex::new(None),
                 subscribe_daemon_id: "daemon-test".to_string(),
-                initial_output,
+                initial_output: Mutex::new(initial_output),
                 reset_required: false,
                 subscribe_error: Mutex::new(None),
                 start_response_session_id: Mutex::new(None),
@@ -2697,9 +2925,10 @@ mod tests {
                     {
                         session.session_id = session_id;
                     }
+                    let output = self.initial_output.lock().unwrap();
                     let snapshot = BackgroundPtySnapshot {
                         session,
-                        output_base64: BASE64.encode(&self.initial_output),
+                        output_base64: BASE64.encode(output.as_slice()),
                     };
                     Ok(RpcResult::BackgroundPtySnapshot(snapshot).into_value())
                 }
@@ -2748,11 +2977,12 @@ mod tests {
             session.session_id = session_id.to_string();
             let replay_start = session.replay_start_offset;
             let reset_required = self.reset_required || after_offset < replay_start;
+            let initial_output = self.initial_output.lock().unwrap();
             let bytes = if reset_required {
-                self.initial_output.clone()
+                initial_output.clone()
             } else {
                 let start = after_offset.saturating_sub(replay_start) as usize;
-                self.initial_output.get(start..).unwrap_or(&[]).to_vec()
+                initial_output.get(start..).unwrap_or(&[]).to_vec()
             };
             let output_end_offset = if self.corrupt_subscription_length {
                 session.offset.saturating_add(1)
@@ -3468,6 +3698,205 @@ mod tests {
         );
         assert_ne!(saved[0].lifecycle_state, DaemonCheckpointLifecycle::Exited);
         assert!(saved[0].error_summary.is_some());
+    }
+
+    #[test]
+    fn stop_after_reattached_stop_failed_restores_continued_tail_and_history() {
+        let (store, _) = checkpoint_store("stop-failed-tail");
+        store
+            .replace(
+                0,
+                vec![checkpoint_for(
+                    "session-stop-failed-tail",
+                    Some(42),
+                    4_000,
+                    4,
+                )],
+            )
+            .unwrap();
+        let backend = FakeBackend::new(b"part".to_vec());
+        backend.configure_session(SessionFixture {
+            session_id: "session-stop-failed-tail",
+            state: BackgroundPtyState::StopFailed,
+            pid: 42,
+            created_at_ms: 4_000,
+            output_offset: 4,
+            replay_start_offset: 0,
+            replay: b"part",
+        });
+        backend.snapshot_state.lock().unwrap().stop_error =
+            Some("STOP_UNCONFIRMED".to_string());
+        let sessions = DaemonPtySessions::with_backend(backend.clone());
+        sessions.configure_checkpoint(store.clone()).unwrap();
+        let sink = RecordingSink::new();
+        sessions.configure_event_sink(sink.clone()).unwrap();
+
+        sessions.reattach(&store, |_| Ok(launch_path())).unwrap();
+        assert_eq!(backend.subscribe_count(), 0);
+        backend
+            .initial_output
+            .lock()
+            .unwrap()
+            .extend_from_slice(b"-tail");
+        {
+            let mut snapshot = backend.snapshot_state.lock().unwrap();
+            snapshot.state = BackgroundPtyState::Exited;
+            snapshot.offset = 9;
+            snapshot.replay_start_offset = 0;
+            snapshot.replay_bytes = 9;
+            snapshot.exit_code = Some(0);
+            snapshot.exit_reason = Some("stopped".to_string());
+            snapshot.stop_error = None;
+        }
+
+        sessions.stop("session-stop-failed-tail").unwrap();
+        assert_eq!(sink.outputs().last().unwrap().data, "-tail");
+        assert_eq!(sink.exits().remove(0).reason, "已停止");
+        let ends = sink.history_ends();
+        assert_eq!(ends.len(), 1);
+        assert_eq!(ends[0].output_bytes, Some(9));
+        let snapshot = sessions
+            .snapshot("session-stop-failed-tail")
+            .unwrap()
+            .unwrap();
+        assert!(!snapshot.running);
+        assert_eq!(snapshot.data, "part-tail");
+        assert_eq!(snapshot.offset, 9);
+        assert_eq!(snapshot.replay_gap, Some(false));
+        assert!(snapshot.reattach_notice.unwrap().contains("0..9"));
+        let (_, saved) = store.snapshot().unwrap();
+        assert_eq!(saved[0].lifecycle_state, DaemonCheckpointLifecycle::Exited);
+        assert_eq!(saved[0].output_offset, 9);
+        sessions.forget("session-stop-failed-tail").unwrap();
+    }
+
+    #[test]
+    fn stop_after_reattached_stop_failed_marks_trimmed_tail_window_as_gap() {
+        let (store, _) = checkpoint_store("stop-failed-trimmed");
+        store
+            .replace(
+                0,
+                vec![checkpoint_for(
+                    "session-stop-failed-trimmed",
+                    Some(42),
+                    4_100,
+                    4,
+                )],
+            )
+            .unwrap();
+        let backend = FakeBackend::new(b"part".to_vec());
+        backend.configure_session(SessionFixture {
+            session_id: "session-stop-failed-trimmed",
+            state: BackgroundPtyState::StopFailed,
+            pid: 42,
+            created_at_ms: 4_100,
+            output_offset: 4,
+            replay_start_offset: 0,
+            replay: b"part",
+        });
+        backend.snapshot_state.lock().unwrap().stop_error =
+            Some("STOP_UNCONFIRMED".to_string());
+        let sessions = DaemonPtySessions::with_backend(backend.clone());
+        sessions.configure_checkpoint(store.clone()).unwrap();
+        let sink = RecordingSink::new();
+        sessions.configure_event_sink(sink.clone()).unwrap();
+
+        sessions.reattach(&store, |_| Ok(launch_path())).unwrap();
+        *backend.initial_output.lock().unwrap() = b"ail".to_vec();
+        {
+            let mut snapshot = backend.snapshot_state.lock().unwrap();
+            snapshot.state = BackgroundPtyState::Exited;
+            snapshot.offset = 9;
+            snapshot.replay_start_offset = 6;
+            snapshot.replay_bytes = 3;
+            snapshot.exit_code = Some(0);
+            snapshot.exit_reason = Some("stopped".to_string());
+            snapshot.stop_error = None;
+        }
+
+        sessions.stop("session-stop-failed-trimmed").unwrap();
+        let snapshot = sessions
+            .snapshot("session-stop-failed-trimmed")
+            .unwrap()
+            .unwrap();
+        assert_eq!(snapshot.data, "partail");
+        assert_eq!(snapshot.offset, 7);
+        assert_eq!(snapshot.replay_gap, Some(true));
+        let notice = snapshot.reattach_notice.unwrap();
+        assert!(notice.contains("裁剪"), "{notice}");
+        assert!(notice.contains("6..9"), "{notice}");
+        let ends = sink.history_ends();
+        assert_eq!(ends.len(), 1);
+        assert_eq!(ends[0].output_bytes, Some(9));
+        let (_, saved) = store.snapshot().unwrap();
+        assert_eq!(saved[0].output_offset, 9);
+        sessions.forget("session-stop-failed-trimmed").unwrap();
+    }
+
+    #[test]
+    fn stop_after_reattached_stop_failed_keeps_unknown_when_snapshot_is_untrusted() {
+        let (store, _) = checkpoint_store("stop-failed-untrusted");
+        store
+            .replace(
+                0,
+                vec![checkpoint_for(
+                    "session-stop-failed-untrusted",
+                    Some(42),
+                    4_200,
+                    4,
+                )],
+            )
+            .unwrap();
+        let backend = FakeBackend::new(b"part".to_vec());
+        backend.configure_session(SessionFixture {
+            session_id: "session-stop-failed-untrusted",
+            state: BackgroundPtyState::StopFailed,
+            pid: 42,
+            created_at_ms: 4_200,
+            output_offset: 4,
+            replay_start_offset: 0,
+            replay: b"part",
+        });
+        backend.snapshot_state.lock().unwrap().stop_error =
+            Some("STOP_UNCONFIRMED".to_string());
+        let sessions = DaemonPtySessions::with_backend(backend.clone());
+        sessions.configure_checkpoint(store.clone()).unwrap();
+        let sink = RecordingSink::new();
+        sessions.configure_event_sink(sink.clone()).unwrap();
+
+        sessions.reattach(&store, |_| Ok(launch_path())).unwrap();
+        {
+            let mut snapshot = backend.snapshot_state.lock().unwrap();
+            snapshot.state = BackgroundPtyState::Exited;
+            snapshot.offset = 4;
+            snapshot.replay_start_offset = 0;
+            snapshot.replay_bytes = 4;
+            snapshot.exit_code = Some(0);
+            snapshot.exit_reason = Some("stopped".to_string());
+            snapshot.stop_error = None;
+        }
+        *backend.snapshot_response_session_id.lock().unwrap() =
+            Some("other-session".to_string());
+
+        let error = sessions
+            .stop("session-stop-failed-untrusted")
+            .unwrap_err();
+        assert!(error.contains("无法恢复最终尾部输出"), "{error}");
+        assert!(sink.exits().is_empty());
+        assert!(sink.history_ends().is_empty());
+        let info = sessions
+            .info("session-stop-failed-untrusted")
+            .unwrap()
+            .unwrap();
+        assert_eq!(info.replay_gap, Some(true));
+        assert!(info.reattach_notice.unwrap().contains("完整性未知"));
+        assert!(sessions.snapshot("session-stop-failed-untrusted").is_err());
+        let (_, saved) = store.snapshot().unwrap();
+        assert_eq!(saved[0].lifecycle_state, DaemonCheckpointLifecycle::Unknown);
+        assert_eq!(saved[0].output_offset, 4);
+        assert!(saved[0].lifecycle_ended_at_ms.is_none());
+        assert!(saved[0].error_summary.is_some());
+        sessions.forget("session-stop-failed-untrusted").unwrap();
     }
 
     #[test]
