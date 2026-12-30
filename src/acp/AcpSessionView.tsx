@@ -1534,7 +1534,8 @@ export default function AcpSessionView({
                 </>
               ) : policyError ? (
                 <span>
-                  审批策略影子状态读取失败：{policyError}。当前不会发送任何自动批准或拒绝，请人工确认。
+                  审批策略影子状态读取失败：{policyError}
+                  。当前不会发送任何自动批准或拒绝，请人工确认。
                 </span>
               ) : (
                 <span>正在读取审批策略影子状态…</span>

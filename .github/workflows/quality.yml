@@ -71,9 +71,6 @@ jobs:
       - name: Install frontend dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Diagnose Prettier diff
-        run: pnpm exec prettier src/acp/AcpSessionView.tsx | diff -u src/acp/AcpSessionView.tsx - || true
-
       - name: Run frontend and contract checks
         run: pnpm check:frontend
 

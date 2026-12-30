@@ -605,25 +605,23 @@ fn pending_permission_generation_advances_for_each_foreground_request() {
 
 #[test]
 fn permission_observation_excludes_display_text_and_raw_input() {
-    let make_request = |title: &str, description: &str, option_name: &str| {
-        AcpPermissionRequest {
-            request_id: "observation-1".to_string(),
-            title: title.to_string(),
-            description: Some(description.to_string()),
-            tool_call_id: Some("call-read".to_string()),
-            options: vec![
-                AcpPermissionOption {
-                    option_id: "allow-once".to_string(),
-                    name: option_name.to_string(),
-                    kind: Some("allow_once".to_string()),
-                },
-                AcpPermissionOption {
-                    option_id: "reject-once".to_string(),
-                    name: "与允许无关".to_string(),
-                    kind: Some("reject_once".to_string()),
-                },
-            ],
-        }
+    let make_request = |title: &str, description: &str, option_name: &str| AcpPermissionRequest {
+        request_id: "observation-1".to_string(),
+        title: title.to_string(),
+        description: Some(description.to_string()),
+        tool_call_id: Some("call-read".to_string()),
+        options: vec![
+            AcpPermissionOption {
+                option_id: "allow-once".to_string(),
+                name: option_name.to_string(),
+                kind: Some("allow_once".to_string()),
+            },
+            AcpPermissionOption {
+                option_id: "reject-once".to_string(),
+                name: "与允许无关".to_string(),
+                kind: Some("reject_once".to_string()),
+            },
+        ],
     };
     let left = AcpPermissionObservation::from_request(
         "E:\\AgentTerm",
@@ -655,12 +653,7 @@ fn permission_observation_excludes_display_text_and_raw_input() {
 
 #[test]
 fn permission_observation_never_answers_and_ignores_tool_display_metadata() {
-    let mut state = AcpState::new(
-        "dsh",
-        "E:\\AgentTerm",
-        Some("sess_scope".to_string()),
-        None,
-    );
+    let mut state = AcpState::new("dsh", "E:\\AgentTerm", Some("sess_scope".to_string()), None);
     apply_server_message(
         &mut state,
         &json!({

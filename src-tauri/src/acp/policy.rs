@@ -355,7 +355,9 @@ impl AcpPolicyStore {
         let mut state = read_existing(&path)?;
         require_revision(&state, expected_revision)?;
         let before = state.policies.len();
-        state.policies.retain(|policy| policy.policy_id != policy_id);
+        state
+            .policies
+            .retain(|policy| policy.policy_id != policy_id);
         if state.policies.len() == before {
             return Err("审批策略不存在".to_string());
         }
@@ -582,7 +584,9 @@ fn normalize_relative_file(
     {
         return Err("范围文件不能包含空段、当前目录或上级目录".to_string());
     }
-    let candidate = parts.iter().fold(project_dir.to_path_buf(), |path, part| path.join(part));
+    let candidate = parts
+        .iter()
+        .fold(project_dir.to_path_buf(), |path, part| path.join(part));
     let canonical_file = candidate
         .canonicalize()
         .map_err(|_| "审批策略的精确目标文件必须存在".to_string())?;
@@ -597,9 +601,7 @@ fn validate_identifier(value: &str, label: &str) -> Result<(), String> {
 }
 
 fn validate_bounded_text(value: &str, label: &str, max_chars: usize) -> Result<(), String> {
-    if value.is_empty()
-        || value.chars().count() > max_chars
-        || value.chars().any(char::is_control)
+    if value.is_empty() || value.chars().count() > max_chars || value.chars().any(char::is_control)
     {
         return Err(format!("{label}无效"));
     }
@@ -635,9 +637,7 @@ fn lock_store(path: &Path) -> Result<journal::JournalLock, String> {
 }
 
 fn read_existing(path: &Path) -> Result<PolicyState, String> {
-    if !journal::regular_or_missing(path)
-        .map_err(|_| "审批策略存储必须是普通文件".to_string())?
-    {
+    if !journal::regular_or_missing(path).map_err(|_| "审批策略存储必须是普通文件".to_string())? {
         return Ok(PolicyState::default());
     }
     let bytes = journal::read_bytes(path, POLICY_STORE_BYTES)
@@ -645,8 +645,7 @@ fn read_existing(path: &Path) -> Result<PolicyState, String> {
     if bytes.is_empty() {
         return Err("审批策略存储校验失败".to_string());
     }
-    let text = std::str::from_utf8(&bytes)
-        .map_err(|_| "审批策略存储不是有效文本".to_string())?;
+    let text = std::str::from_utf8(&bytes).map_err(|_| "审批策略存储不是有效文本".to_string())?;
     if !bytes.ends_with(b"\n") {
         return Err("审批策略存储校验失败".to_string());
     }
@@ -704,14 +703,13 @@ fn persist_locked(path: &Path, state: &PolicyState) -> Result<(), String> {
         sha256: String::new(),
     };
     record.sha256 = record_fingerprint(&record)?;
-    let mut line =
-        serde_json::to_vec(&record).map_err(|_| "审批策略存储无法编码".to_string())?;
+    let mut line = serde_json::to_vec(&record).map_err(|_| "审批策略存储无法编码".to_string())?;
     line.push(b'\n');
     if line.len() as u64 > POLICY_STORE_BYTES {
         return Err("审批策略与审计内容超过 1 MiB，请先清理旧策略".to_string());
     }
-    let exists = journal::regular_or_missing(path)
-        .map_err(|_| "审批策略存储必须是普通文件".to_string())?;
+    let exists =
+        journal::regular_or_missing(path).map_err(|_| "审批策略存储必须是普通文件".to_string())?;
     let existing_len = if exists {
         path.metadata()
             .map_err(|_| "审批策略存储无法读取元数据".to_string())?
@@ -724,8 +722,7 @@ fn persist_locked(path: &Path, state: &PolicyState) -> Result<(), String> {
             .map_err(|_| "审批策略存储无法压缩保存".to_string())?;
         Ok(())
     } else {
-        journal::append(path, &line, !exists)
-            .map_err(|_| "审批策略存储无法保存".to_string())
+        journal::append(path, &line, !exists).map_err(|_| "审批策略存储无法保存".to_string())
     }
 }
 
@@ -825,12 +822,14 @@ mod tests {
         bytes[0] ^= 1;
         std::fs::write(&path, bytes).unwrap();
         assert!(store.snapshot().is_err());
-        assert!(store
-            .record_shadow(
-                "app-1",
-                &observation(vec![("allow", AcpObservedPermissionOptionKind::AllowOnce)]),
-            )
-            .is_err());
+        assert!(
+            store
+                .record_shadow(
+                    "app-1",
+                    &observation(vec![("allow", AcpObservedPermissionOptionKind::AllowOnce)]),
+                )
+                .is_err()
+        );
         let _ = std::fs::remove_file(journal::companion(&path, ".lock"));
         std::fs::remove_file(path).unwrap();
     }
@@ -940,10 +939,7 @@ mod tests {
             fingerprint: String::new(),
         };
         first.fingerprint = policy_fingerprint(&first).unwrap();
-        let mut facts = observation(vec![(
-            "allow",
-            AcpObservedPermissionOptionKind::AllowOnce,
-        )]);
+        let mut facts = observation(vec![("allow", AcpObservedPermissionOptionKind::AllowOnce)]);
         facts.trusted_tool_kind = Some(AcpApprovalToolKind::Read);
         facts.trusted_target_scope = Some(scope);
         assert!(matches!(
