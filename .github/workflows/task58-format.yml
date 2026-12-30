@@ -2,7 +2,9 @@ name: Task 58 format patch
 
 on:
   push:
-    branches: [ci/task58-format-20261230]
+    branches:
+      - ci/task58-format-20261230
+      - ci/task58-format-20261230-v2
   workflow_dispatch:
 
 permissions:
