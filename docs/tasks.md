@@ -83,4 +83,4 @@
 
 <!-- 任务 71 保持独立编号。 -->
 
-71. **Daemon 后台 PTY 契约扩展（待创建独立 PR）**。在默认关闭的后台 PTY 服务上增加可选客户端 `sessionId`、持久 `pty/blockInput`、仅限 `Exited` 的 `pty/forget`，以及 WebSocket 独占的 `pty/subscribe`/`pty/unsubscribe` 和 `pty/output`/`pty/exit` 事件。订阅返回 128 KiB 有界回放、偏移区间和 reset 标志，输出按最多 8 KiB 原始字节块和连续偏移发送，保留跨事件 UTF-8 字节；每会话 8 个订阅、每连接 16 个订阅、每订阅 16 个事件队列，队列满或偏移缺口时明确溢出并以 WebSocket `1013` 失败关闭。退出事件在全部输出后发送一次，断连取消连接自有订阅；默认关闭和桌面默认 PTY、Scheduler、ACP、远程/移动权限边界保持不变。验证由独立 PR 的 GitHub Actions 完成。
+71. **Daemon 后台 PTY 契约扩展（待创建独立 PR）**。在默认关闭的后台 PTY 服务上增加可选客户端 `sessionId`、持久 `pty/blockInput`、仅限 `Exited` 的 `pty/forget`，以及 WebSocket 独占的 `pty/subscribe`/`pty/unsubscribe` 和 `pty/output`/`pty/exit` 事件。订阅返回 128 KiB 有界回放、偏移区间和 reset 标志，输出按最多 8 KiB 原始字节块和连续偏移发送，保留跨事件 UTF-8 字节；每会话 8 个订阅、每连接 16 个订阅、每订阅 32 个事件队列（256 KiB 原始输出上限），队列满或偏移缺口时明确溢出并以 WebSocket `1013` 失败关闭。退出事件在全部输出后发送一次，断连取消连接自有订阅；默认关闭和桌面默认 PTY、Scheduler、ACP、远程/移动权限边界保持不变。验证由独立 PR 的 GitHub Actions 完成。
