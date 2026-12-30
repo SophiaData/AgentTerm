@@ -11,8 +11,8 @@ Windows 首次运行时可能出现 SmartScreen 提示。
 真实 CLI 回环、会话恢复和运行中资源采样已由 GitHub Actions 验证。任务 57 的 Windows
 安装态 Teambition 来源导入、显式确认、只读查询与续查、六份建模产物验收已在 Build packages
 通过并随 [PR #240](https://github.com/SophiaData/AgentTerm/pull/240) 合入 `main`；任务 58 的统一只读排障报告
-也已通过 [PR #241](https://github.com/SophiaData/AgentTerm/pull/241) 合入。任务 60 的 Windows 安装态排障报告验收由独立
-PR 和 Build packages 继续跟踪。macOS 验证按当前项目安排暂停。
+也已通过 [PR #241](https://github.com/SophiaData/AgentTerm/pull/241) 合入。任务 66 的手动会话草稿交接正在
+[PR #249](https://github.com/SophiaData/AgentTerm/pull/249) 等待主代理审查；macOS 验证按当前项目安排暂停。
 
 [下载最新测试版](https://github.com/SophiaData/AgentTerm/releases) ·
 [查看当前开发状态](docs/tasks.md) ·
