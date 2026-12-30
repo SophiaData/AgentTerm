@@ -6,7 +6,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use crate::sessions::SessionInfo;
 use crate::task_commands::{TaskLedgerState, WorkbenchView};
 use crate::task_document::{AttemptState, Document, DocumentStore};
-use crate::task_ledger::{Phase, Snapshot};
+use crate::task_ledger::{ActiveTask, Ledger, LedgerError, Phase, Snapshot};
 use crate::task_relay::{Cli, Plan as RelayPlan, Ticket};
 
 pub(crate) struct ActiveDispatch {
@@ -51,13 +51,23 @@ impl DispatchRuntime {
         }
     }
 
+    fn activate_holding(
+        &self,
+        active: &mut Option<ActiveDispatch>,
+        dispatch: ActiveDispatch,
+    ) -> Result<(), String> {
+        if active.is_some() {
+            return Err("已有受控派发正在运行，请先核对当前状态".into());
+        }
+        *active = Some(dispatch);
+        Ok(())
+    }
+
+    #[cfg(test)]
     fn activate(&self, dispatch: ActiveDispatch) -> Result<(), String> {
         {
             let mut active = self.lock_active();
-            if active.is_some() {
-                return Err("已有受控派发正在运行，请先核对当前状态".into());
-            }
-            *active = Some(dispatch);
+            self.activate_holding(&mut active, dispatch)?;
         }
         self.notify_change();
         Ok(())
@@ -121,15 +131,16 @@ impl TaskLedgerState {
         Err("无法确认受控派发进程树已经停止，应用继续保持运行".into())
     }
 
-    pub(crate) fn prepare_controlled_dispatch(
+    pub(crate) fn prepare_controlled_dispatch_holding_runtime(
         &self,
+        runtime: &std::sync::MutexGuard<'_, Option<ActiveDispatch>>,
         sessions: &crate::sessions::SessionManager,
         task_id: &str,
         generation: u64,
         revision: u64,
         session_id: &str,
     ) -> Result<(Ticket, RelayPlan, DocumentStore), String> {
-        if self.runtime.lock_active().is_some() {
+        if runtime.is_some() {
             return Err("已有受控派发正在运行，请先核对当前状态".into());
         }
         let (snapshot, store) = self.current_store(task_id, generation, revision, true)?;
@@ -165,26 +176,88 @@ impl TaskLedgerState {
         Ok((ticket, plan, store))
     }
 
-    pub(crate) fn start_controlled_dispatch(
+    fn activate_dispatch_holding_runtime<F>(
         &self,
-        ticket: Ticket,
-        plan: RelayPlan,
-        store: DocumentStore,
-    ) -> Result<(), String> {
+        mut runtime: std::sync::MutexGuard<'_, Option<ActiveDispatch>>,
+        ticket: &Ticket,
+        store: &DocumentStore,
+        validate: F,
+    ) -> Result<(Ledger, u128, crate::task_process::ProcessControl), String>
+    where
+        F: FnOnce(&ActiveTask, &Document) -> Result<(), String>,
+    {
+        if runtime.is_some() {
+            return Err("已有受控派发正在运行，请先核对当前状态".into());
+        }
         let ledger = self.ledger()?;
+        let mut failure = None;
+        let checked = ledger.with_owned_active_task(
+            &self.owner_id,
+            &ticket.task_id,
+            ticket.generation,
+            ticket.revision,
+            |active| {
+                let document = match store.snapshot() {
+                    Ok(document) => document,
+                    Err(message) => {
+                        failure = Some(message);
+                        return Err(LedgerError::DocumentGate);
+                    }
+                };
+                match validate(active, &document) {
+                    Ok(()) => Ok(()),
+                    Err(message) => {
+                        failure = Some(message);
+                        Err(LedgerError::DocumentGate)
+                    }
+                }
+            },
+        );
+        if let Err(error) = checked {
+            return Err(failure.unwrap_or_else(|| error.to_string()));
+        }
         let control = crate::task_process::ProcessControl::new();
         let token = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_nanos();
-        self.runtime.activate(ActiveDispatch {
-            token,
-            task_id: ticket.task_id.clone(),
-            generation: ticket.generation,
-            control: control.clone(),
-        })?;
+        self.runtime.activate_holding(
+            &mut runtime,
+            ActiveDispatch {
+                token,
+                task_id: ticket.task_id.clone(),
+                generation: ticket.generation,
+                control: control.clone(),
+            },
+        )?;
+        drop(runtime);
+        self.runtime.notify_change();
+        Ok((ledger, token, control))
+    }
+
+    pub(crate) fn start_controlled_dispatch_holding_runtime(
+        &self,
+        runtime: std::sync::MutexGuard<'_, Option<ActiveDispatch>>,
+        ticket: Ticket,
+        plan: RelayPlan,
+        store: DocumentStore,
+    ) -> Result<(), String> {
         let task_id = ticket.task_id.clone();
         let generation = ticket.generation;
+        let (ledger, token, control) = self.activate_dispatch_holding_runtime(
+            runtime,
+            &ticket,
+            &store,
+            |active, document| {
+                if !active.phase.is_reserved() {
+                    return Err("任务阶段已变化，不能启动旧式受控接力".into());
+                }
+                if !document.events.is_empty() {
+                    return Err("任务已有执行记录，不能启动旧式受控接力".into());
+                }
+                ensure_dispatch_document(active, document, &task_id, generation)
+            },
+        )?;
         let lease = DispatchLease {
             runtime: self.runtime.clone(),
             token,
@@ -210,27 +283,30 @@ impl TaskLedgerState {
         Ok(())
     }
 
-    pub(crate) fn start_team_dispatch(
+    pub(crate) fn start_team_dispatch_holding_runtime(
         &self,
+        runtime: std::sync::MutexGuard<'_, Option<ActiveDispatch>>,
         ticket: Ticket,
         plan: RelayPlan,
         store: DocumentStore,
         reply: Option<String>,
     ) -> Result<(), String> {
-        let ledger = self.ledger()?;
-        let control = crate::task_process::ProcessControl::new();
-        let token = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
-        self.runtime.activate(ActiveDispatch {
-            token,
-            task_id: ticket.task_id.clone(),
-            generation: ticket.generation,
-            control: control.clone(),
-        })?;
         let task_id = ticket.task_id.clone();
         let generation = ticket.generation;
+        let (ledger, token, control) = self.activate_dispatch_holding_runtime(
+            runtime,
+            &ticket,
+            &store,
+            |active, document| {
+                if !matches!(
+                    active.phase,
+                    Phase::Reserved | Phase::RecoveredReserved | Phase::WaitingInput
+                ) {
+                    return Err("当前任务阶段不能继续派发团队步骤".into());
+                }
+                ensure_dispatch_document(active, document, &task_id, generation)
+            },
+        )?;
         let lease = DispatchLease {
             runtime: self.runtime.clone(),
             token,
@@ -365,6 +441,7 @@ pub(crate) fn validate_controlled_dispatch(
     {
         return Err("任务计划与当前账本不匹配，不能受控派发".into());
     }
+    ensure_no_unresolved_dispatch_receipt(document)?;
     if active.project_id != info.project_path {
         return Err("只能在任务所属项目的 CLI 会话中受控派发".into());
     }
@@ -381,6 +458,35 @@ pub(crate) fn validate_controlled_dispatch(
         return Err("当前 CLI 会话不是任务记录已关联的会话".into());
     }
     controlled_cli(&info.tool_id)
+}
+
+fn ensure_dispatch_document(
+    active: &ActiveTask,
+    document: &Document,
+    task_id: &str,
+    generation: u64,
+) -> Result<(), String> {
+    if document.plan.task_id != task_id
+        || document.plan.generation != generation
+        || document.plan.project_id != active.project_id
+    {
+        return Err("任务计划或账本版本已变化，不能派发".into());
+    }
+    ensure_no_unresolved_dispatch_receipt(document)
+}
+
+fn ensure_no_unresolved_dispatch_receipt(document: &Document) -> Result<(), String> {
+    if let Some(receipt) = document
+        .external_receipts
+        .iter()
+        .find(|receipt| receipt.is_unresolved())
+    {
+        return Err(format!(
+            "外部回执 {} 尚未人工核实，不能派发；请先核对并登记结果",
+            receipt.receipt_id
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(test)]

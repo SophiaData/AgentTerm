@@ -665,6 +665,37 @@ impl Ledger {
         })
     }
 
+    /// Holds the ledger lock while a human-reconciled receipt is checked and
+    /// written. This accepts recovery phases and both the current backend and
+    /// an old backend only when its OS process is proven exited. It never
+    /// mutates the ledger.
+    pub fn with_reconcilable_active_task<T>(
+        &self,
+        current_owner: &str,
+        task_id: &str,
+        generation: u64,
+        expected_revision: u64,
+        operation: impl FnOnce(&ActiveTask, bool) -> Result<T, LedgerError>,
+    ) -> Result<T, LedgerError> {
+        validate_field(current_owner)?;
+        validate_field(task_id)?;
+        self.with_locked(|file| {
+            let state = read_state(file)?;
+            let task = state.active.as_ref().ok_or(LedgerError::Stale)?;
+            if state.generation != generation
+                || state.revision != expected_revision
+                || task.task_id != task_id
+            {
+                return Err(LedgerError::Stale);
+            }
+            let same_owner = task.owner_id == current_owner;
+            if !same_owner && !owner_has_exited(&task.owner_id) {
+                return Err(LedgerError::RecoveryRequired);
+            }
+            operation(task, same_owner)
+        })
+    }
+
     /// Only the current process may cancel an untouched reservation. Once
     /// dispatch intent has been recorded, this API cannot free the slot.
     /// Verified stopping/completion is deliberately deferred to runtime work.
@@ -984,7 +1015,7 @@ impl Ledger {
 
 /// PID reuse is conservative: any live process at that PID blocks recovery,
 /// regardless of the embedded lifetime timestamp. Only absence/exit is proof.
-fn owner_has_exited(owner: &str) -> bool {
+pub fn owner_has_exited(owner: &str) -> bool {
     let Some((pid, lifetime)) = owner.split_once('-') else {
         return false;
     };

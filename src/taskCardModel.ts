@@ -1,6 +1,7 @@
 import type { SessionInfo } from "./terminal/types";
 import {
   hasTeamEvents,
+  hasUnresolvedExternalReceipt,
   isReservation,
   latestAttempts,
   latestTeamAttempt,
@@ -29,10 +30,7 @@ export function taskCardModel(
   const editable = !active.recoveryRequired;
   const reserved = isReservation(active.phase);
   const recovery = view.recovery;
-  const pendingExternalReceipt = (document?.externalReceipts ?? []).some(
-    (receipt) =>
-      receipt.awaitingResult === true || receipt.status === "UNKNOWN",
-  );
+  const pendingExternalReceipt = hasUnresolvedExternalReceipt(document);
   const dispatchActive = view.dispatchActive === true;
   const hasExecutionEvents = allEvents.length > 0;
   const cancelReservationBlocker =
@@ -108,6 +106,7 @@ export function taskCardModel(
     !active.recoveryRequired &&
     !view.dispatchActive &&
     !hasTeamEvents(document.events) &&
+    !pendingExternalReceipt &&
     !!sessionLink &&
     !!currentSession &&
     currentSession.id === sessionLink.id &&
@@ -221,6 +220,7 @@ export function taskCardModel(
     evidenceValid,
     allProcessesExited,
     pendingExternalReceipt,
+    externalReceiptReconciliation: view.externalReceiptReconciliation ?? [],
     canCompleteTask,
     canManuallyEndTask,
     canTeamDispatch,

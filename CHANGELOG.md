@@ -2,11 +2,19 @@
 
 > 给老板看的白话流水账：每完成一个功能记一条，新条目在最上面。
 
-## 未发布：外部操作与任务释放/取消/恢复竞争修复（任务 54）
+## 未发布：待核实外部回执人工核实与解锁（任务 55）
+
+- 外部回执新增可选人工核实记录，明确区分 `MANUAL_VERIFIED_SUCCEEDED` / `MANUAL_VERIFIED_FAILED`、有界核实依据与后端时间；旧文档缺少字段时省略序列化并保持哈希兼容。人工核实不修改原回执状态、`awaiting_result`、详情、对象、授权、幂等键或 `verified_execution`，也不代表系统验证执行、任务验收或完成。
+- 有效未决统一为 `manual_reconciliation` 缺失且 `awaiting_result || status == "UNKNOWN"`；取消、恢复、接回、人工结束、确认完成、看板交接与受管/团队派发的后端和前端门禁统一复用它。逐回执快照资格只允许当前后端不在途的 `UNKNOWN` 或已证明退出的旧后端遗留回执；弹窗前后分别预检和锁内重验，runtime 忙、原 owner 存活/身份不明、版本变化与畸形输入均无写入。
+- 人工核实写入保持 `runtime → 账本 → 文档` 锁序与账本 revision 不变，相同结果和依据幂等且不刷新时间，不同结论或依据拒绝覆盖；全锁释放后仅对真实变更通知。原 `UNKNOWN` 同请求仍不自动或隐式重放。受管与团队派发从预检到激活保持同一 runtime 锁，并在激活前持账本重读文档；共享激活 helper 返回已取得账本与租约信息，线程失败可清理占用。
+- 前端在原回执下逐条展示人工记录、资格原因与显式结果选择，草稿按任意回执 ID 安全绑定并在版本或资格变化后失效；系统验证执行与人工核实分开显示。补齐 Rust/前端回归与隔离文档验证；本机未运行测试、构建、lint、格式、检查、安装或打包，完整验证交由 GitHub Actions，macOS 保持暂停。
+
+## 外部操作与任务释放/取消/恢复竞争修复（任务 54，PR #237 已合入）
 
 - `execute_authorized_external_operation` 确认后不再先读账本和文档再单独预占回执：`runtime → 账本 → 文档` 锁内重新核对任务、项目、owner、代次、账本与文档 revision、授权对象/动作/有效期、产物绑定和幂等键，先写入待核实执行意图再释放锁执行外部系统；取消、恢复或释放先发生时不会产生外部副作用，重复请求不重复执行，过期授权和持锁失败失败关闭。
 - `cancel_main_task_reservation`、`recover_main_task_reservation`（含 release）与看板交接均改为账本锁内复核文档；存在派发/执行事件的任务不能走取消预留或未派发恢复释放，`awaiting_result` 或 `UNKNOWN` 外部回执阻断全部释放路径，文档缺失的确实未执行预留仍可取消，`RecoveredReserved` 已有执行记录时保留真正接回与人工结束路径。手工 `record_external_receipt` 同样在锁内校验文档 revision，网络与对话框不持账本锁，通知在全部锁释放后按真实变更发送。
 - 回归覆盖取消先于意图、意图先于取消/恢复两种时序、持锁失败无副作用、重复与过期请求、运行中/已有执行事件任务、跨重启未决回执、正常释放与通知；前端覆盖取消、未派发恢复释放、已接回任务接回与人工结束的禁用与原因，以及看板交接入口在运行中、执行记录或未决回执下隐藏。本机未运行测试、构建、lint、格式、检查、安装或打包；完整验证交由独立 PR 的 GitHub Actions，macOS 保持暂停。
+- 最终结果：[PR #237](https://github.com/SophiaData/AgentTerm/pull/237) head `6236a23135f2f2b150a6a071021b3a0926bf0959` 的 [Project quality 52681996831](https://github.com/SophiaData/AgentTerm/actions/runs/52681996831) 通过，已合入 `main`（`1c023484c6cfc30ea56540ccc6481a5f3a1d04aa`）；主线 [Project quality 52682975830](https://github.com/SophiaData/AgentTerm/actions/runs/52682975830) 的 `changes`、`frontend`、`rust-windows`（含 CLI 与 HTTPS）通过，macOS 暂停。
 
 ## 2026-12-30：自动团队审查证据与显式释放闸门（PR #236 已合入）
 

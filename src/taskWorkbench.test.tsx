@@ -2842,7 +2842,7 @@ describe("task workbench", () => {
     );
     expect(html).not.toContain("人工结束并释放任务");
     expect(html).toContain("重新核对");
-    expect(html).toContain("存在尚未核实的 UNKNOWN 外部回执");
+    expect(html).toContain("存在尚未人工核实的外部回执");
   });
   it("keeps the backend reason when manual end is refused", async () => {
     const initial = blockedTeamView();
@@ -2974,5 +2974,224 @@ describe("task workbench", () => {
       cleanup();
       invoke.mockReset();
     }
+  });
+
+  it("requires an explicit manual reconciliation result and keeps arbitrary receipt ids safe", () => {
+    const onReconcileExternalReceipt = vi.fn();
+    const current = view();
+    current.document!.externalReceipts = [
+      {
+        receiptId: "constructor",
+        operationKind: "teambition_create",
+        externalSystem: "teambition",
+        externalObject: "project-1",
+        action: "teambition_create",
+        authorizationId: "auth-1",
+        idempotencyKey: "request-1",
+        status: "UNKNOWN",
+        detail: "等待人工核对",
+        artifactBindingSha256: "a".repeat(64),
+        recordedAtMs: 1,
+        awaitingResult: false,
+      },
+    ];
+    current.externalReceiptReconciliation = [
+      { receiptId: "constructor", eligible: true, blocker: null },
+    ];
+    render(
+      <TaskCard
+        {...callbacks}
+        busy={false}
+        preview={null}
+        view={current}
+        onReconcileExternalReceipt={onReconcileExternalReceipt}
+      />,
+    );
+    const submit = screen.getByRole("button", { name: "登记人工核实" });
+    const result = screen.getByLabelText("人工核实结论");
+    expect((submit as HTMLButtonElement).disabled).toBe(true);
+    expect((result as HTMLSelectElement).value).toBe("");
+    fireEvent.change(result, {
+      target: { value: "MANUAL_VERIFIED_SUCCEEDED" },
+    });
+    fireEvent.change(screen.getByLabelText("人工核实依据"), {
+      target: { value: "已人工核对外部最终状态" },
+    });
+    expect((submit as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(submit);
+    expect(onReconcileExternalReceipt).toHaveBeenCalledWith(
+      "constructor",
+      "MANUAL_VERIFIED_SUCCEEDED",
+      "已人工核对外部最终状态",
+    );
+  });
+
+  it("shows backend eligibility reasons and keeps manual reconciliation separate from execution verification", () => {
+    const current = view();
+    current.document!.externalReceipts = [
+      {
+        receiptId: "receipt-done",
+        operationKind: "teambition_create",
+        externalSystem: "teambition",
+        externalObject: "project-1",
+        action: "teambition_create",
+        authorizationId: "auth-1",
+        idempotencyKey: "request-1",
+        status: "UNKNOWN",
+        detail: "等待人工核对",
+        artifactBindingSha256: "a".repeat(64),
+        recordedAtMs: 1,
+        awaitingResult: false,
+        verifiedExecution: false,
+        manualReconciliation: {
+          result: "MANUAL_VERIFIED_SUCCEEDED",
+          basis: "已人工核对成功",
+          recordedAtMs: 2,
+        },
+      },
+    ];
+    current.externalReceiptReconciliation = [
+      {
+        receiptId: "receipt-done",
+        eligible: false,
+        blocker: "该回执已完成人工核实；任务占用仍需另行接回、结束或取消",
+      },
+    ];
+    const html = renderToStaticMarkup(
+      <TaskCard {...callbacks} busy={false} preview={null} view={current} />,
+    );
+    expect(html).toContain("人工核实结果：人工核实已成功");
+    expect(html).toContain("系统验证执行：否");
+    expect(html).toContain("后端记录时间：2（Unix 毫秒）");
+    expect(html).toContain("不代表系统已验证执行、任务验收通过或任务完成");
+    expect(html).not.toContain("登记人工核实");
+  });
+
+  it("drops an old reconciliation draft when revision or eligibility changes", () => {
+    const current = view();
+    current.document!.externalReceipts = [
+      {
+        receiptId: "receipt-draft",
+        operationKind: "teambition_create",
+        externalSystem: "teambition",
+        externalObject: "project-1",
+        action: "teambition_create",
+        authorizationId: "auth-1",
+        idempotencyKey: "request-draft",
+        status: "UNKNOWN",
+        detail: "等待人工核对",
+        artifactBindingSha256: "a".repeat(64),
+        recordedAtMs: 1,
+        awaitingResult: false,
+      },
+    ];
+    current.externalReceiptReconciliation = [
+      { receiptId: "receipt-draft", eligible: true, blocker: null },
+    ];
+    const props = {
+      ...callbacks,
+      busy: false,
+      preview: null,
+      onReconcileExternalReceipt: () => {},
+    };
+    const { rerender } = render(<TaskCard view={current} {...props} />);
+    fireEvent.change(screen.getByLabelText("人工核实结论"), {
+      target: { value: "MANUAL_VERIFIED_SUCCEEDED" },
+    });
+    fireEvent.change(screen.getByLabelText("人工核实依据"), {
+      target: { value: "旧版本依据" },
+    });
+    const changedRevision: WorkbenchView = {
+      ...current,
+      ledger: { ...current.ledger, revision: current.ledger.revision + 1 },
+    };
+    rerender(<TaskCard view={changedRevision} {...props} />);
+    expect(
+      (screen.getByLabelText("人工核实结论") as HTMLSelectElement).value,
+    ).toBe("");
+    expect(
+      (screen.getByLabelText("人工核实依据") as HTMLTextAreaElement).value,
+    ).toBe("");
+    const changedEligibility: WorkbenchView = {
+      ...changedRevision,
+      externalReceiptReconciliation: [
+        {
+          receiptId: "receipt-draft",
+          eligible: false,
+          blocker: "原执行后端仍存活或无法证明已经退出，暂不能人工核实",
+        },
+      ],
+    };
+    rerender(<TaskCard view={changedEligibility} {...props} />);
+    expect(
+      (screen.getByLabelText("人工核实结论") as HTMLSelectElement).disabled,
+    ).toBe(true);
+    expect(
+      screen.getByText("原执行后端仍存活或无法证明已经退出，暂不能人工核实"),
+    ).toBeTruthy();
+  });
+
+  it("passes ledger, document revision and receipt input to the reconciliation command", async () => {
+    const current = view();
+    const boardSnapshot = {
+      revision: 1,
+      schemaVersion: 1,
+      tasks: [],
+      worktrees: [],
+      attempts: [],
+      taskEvents: [],
+      reviewComments: [],
+    };
+    current.document!.externalReceipts = [
+      {
+        receiptId: "receipt-1",
+        operationKind: "teambition_create",
+        externalSystem: "teambition",
+        externalObject: "project-1",
+        action: "teambition_create",
+        authorizationId: "auth-1",
+        idempotencyKey: "request-1",
+        status: "UNKNOWN",
+        detail: "等待人工核对",
+        artifactBindingSha256: "a".repeat(64),
+        recordedAtMs: 1,
+        awaitingResult: false,
+      },
+    ];
+    current.externalReceiptReconciliation = [
+      { receiptId: "receipt-1", eligible: true, blocker: null },
+    ];
+    invoke.mockImplementation(async (command: string) => {
+      if (command === "workbench_snapshot") return current;
+      if (command === "board_snapshot") return boardSnapshot;
+      if (command === "reconcile_external_receipt") return current;
+      throw new Error(`unexpected command: ${command}`);
+    });
+    await act(async () => {
+      render(workbenchElement());
+    });
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "登记人工核实" })).toBeTruthy(),
+    );
+    fireEvent.change(screen.getByLabelText("人工核实结论"), {
+      target: { value: "MANUAL_VERIFIED_FAILED" },
+    });
+    fireEvent.change(screen.getByLabelText("人工核实依据"), {
+      target: { value: "已人工核对外部失败" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "登记人工核实" }));
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("reconcile_external_receipt", {
+        taskId: "task-1",
+        generation: 1,
+        expectedRevision: 5,
+        expectedDocumentRevision: 4,
+        input: {
+          receiptId: "receipt-1",
+          result: "MANUAL_VERIFIED_FAILED",
+          basis: "已人工核对外部失败",
+        },
+      }),
+    );
   });
 });
