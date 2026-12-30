@@ -1,6 +1,6 @@
 # 本地版本化 Playbook 与定时任务来源绑定（任务 67）
 
-- 状态：实现、回归测试和文档已完成；独立 PR 与 GitHub Actions 待创建/回填，等待主代理审核精确 head 后决定合并，本任务不自行合并。
+- 状态：实现、回归测试和文档已完成；PR #250 已创建；实现 head `a70f67f569d5cedbdceb759fea03c02955bc49eb` 的 Project quality `52768215401` 通过，等待主代理审核精确 head 后决定合并，本任务不自行合并。
 - 负责人：执行代理负责本工作树开发与文档；主会话负责规划、代码审核和合并决策。
 - 分支与基线：`feat/task67-playbooks-20261230`，基线 `main` `cb1ee5d`，独立工作树 `E:/AgentTerm-task67-playbooks-20261230-codex`。
 - 修改范围：`src-tauri/src/scheduled_tasks/`、`src-tauri/src/schedule_mcp.rs`、`src-tauri/src/lib.rs`、`src-tauri/src/autopilot.rs`、`src/schedule/`、`src/playbooks/`、`src/AutoWorkspace.tsx`、`src/AutoWorkspace.test.tsx`、`src/styles.css`，以及 README、CHANGELOG、PRD、架构、测试、任务台账、12 月任务日志和本交接。
@@ -28,5 +28,5 @@
 
 ## 待验证
 
-- 待创建独立 PR；Project quality 的格式、lint、TypeScript、前端测试、构建与 Rust fmt/clippy/test 结果以 GitHub Actions 为准，macOS 按暂停策略跳过。
+- PR #250 的实现 head `a70f67f569d5cedbdceb759fea03c02955bc49eb` 的 [Project quality `52768215401`](https://github.com/SophiaData/AgentTerm/actions/runs/52768215401) 已通过：`changes`、`frontend`（格式、ESLint、TypeScript、前端测试、构建与契约检查）和 `rust-windows`（Rust fmt、clippy、测试及既有真实 CLI/HTTPS 验收）成功；`quality (macos-latest)` 按暂停策略跳过。文档回填后的最终 head 以同一质量门再次核对。
 - 当前未在本地运行任何测试、构建、lint、格式、检查、安装或打包，也未合并、发布或操作生产环境。
