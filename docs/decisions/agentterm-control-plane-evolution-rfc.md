@@ -231,6 +231,8 @@ DoD：路径逃逸、Worktree 状态、行号批注、切换不杀会话进程�
 
 当前 PR #131 切片先由 `agenttermd` 承担控制面元数据、审批中继、Bearer/RPC、受限 CORS 和已登记远程 Host 接入；现有 Tauri `SessionManager` 继续托管 PTY/ACP 子进程，手机审批通过有界轮询送回 ACP。PTY/ACP 进程托管迁移、完整会话/Worktree RPC 与桌面进程关闭后的真实无损接管放在后续 **Phase 2b**，避免把快照登记误称为进程接管。关闭桌面窗口仍只隐藏窗口；重开时读取 daemon snapshot。
 
+2026-12-30 的任务 70 只交付 Phase 2b 的第一阶段候选：`agenttermd` 新增显式开关 `AGENTTERM_BACKGROUND_PTY=1`/`true` 下的本机内存后台 PTY 与 `pty/*` 管理接口，覆盖有界回放、受控输入、整棵树停止确认和重启不复活旧会话；默认关闭，只接受本机回环管理员令牌，不改变桌面默认 PTY 路径、ACP 权限语义、移动/远程白名单或外部终端接入。它不宣称完成完整 PTY/ACP 进程托管迁移或跨端无损接管，后续仍须按本 RFC 的 Phase 2b 单独决策、接线和真机验收。
+
 DoD：关闭/重开无损重连、断线重连、token 失效、审批同步、连接上限和消息截断均有实测；远程 Host 初期只支持用户明确注册的 loopback/Tailscale 地址，Relay 留待决策确认。本 PR 交付同步 daemon、协议核心、桌面自动拉起/显式停止、移动审批视图和 Host 登记测试；完整会话/Worktree RPC 迁移与真实桌面/手机联调按 Phase 2b 后续完成。
 
 ### Phase 3：多 Worktree 看板与评审闭环

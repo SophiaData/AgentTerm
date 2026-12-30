@@ -35,7 +35,7 @@
 - 没有可靠工时基线，不承诺完成日期；每轮按 GitHub Actions 精确 head 和主线结果更新本页。
 - 任务 69 的 [PR #252](https://github.com/SophiaData/AgentTerm/pull/252)（Playbook 版本选择测试时序修复）已合入 `main`（最终 head `d72f971c58f713fccac5d46d5c08d9cf45e77d32`，merge `fb7a58b53c60edaa1dce48a039360828dada736e`，Project quality `52803093440` 通过）；该项只修复测试异步时序，不改变产品能力。
 
-## 当前任务记录（49–69）
+## 当前任务记录（49–70）
 
 以下保留当前台账编号记录；任务 1–48 与 2026-12-04 旧状态已迁入 [历史归档](context/history/task-status-snapshot-before-20261230.md)。
 
@@ -76,3 +76,7 @@
 
 68. **当前能力与状态文档纠偏（[PR #253](https://github.com/SophiaData/AgentTerm/pull/253) 进行中）**。整理 2026-12-30 当前能力页并把过期状态快照归档到历史目录；以已合入实现和测试为准修正持久任务队列、Hologres 可选通道边界、单线程协作约束及任务 62/65/66/67/69 当前状态。保留历史记录，不把测试时序修复写成产品能力变化。见[历史归档](context/history/task-status-snapshot-before-20261230.md)。
 69. **Playbook 版本选择测试时序修复（[PR #252](https://github.com/SophiaData/AgentTerm/pull/252) 已合入）**。修复任务 67 旧版本编辑回归中先获得空 `版本` select、随后立即 `selectOptions("1")` 的异步竞争：先等待 `v1 · r1 · 旧版` option 挂载，确认 select 与 option 均未禁用后再通过 option 选择旧版本，不使用 sleep，不修改产品状态。用例继续覆盖编辑旧版本、保留参数说明、以当前 aggregate revision 提交 `playbook_update` 并追加 v3/r3。最终 head `d72f971c58f713fccac5d46d5c08d9cf45e77d32` 的 Project quality `52803093440` 通过（`changes`、`frontend`、`rust-windows` 成功，macOS 跳过）；PR 已合入 `main`（`fb7a58b53c60edaa1dce48a039360828dada736e`），macOS 保持暂停。见[任务 69 交接](handoffs/task-69.md)。
+
+<!-- 任务 70 保持独立编号。 -->
+
+70. **Daemon 后台直接 PTY 第一阶段（[PR #251](https://github.com/SophiaData/AgentTerm/pull/251) 待主审）**。`agenttermd` 新增默认关闭的内存后台 PTY 服务，只有 `AGENTTERM_BACKGROUND_PTY=1`/`true` 才由本机回环管理员令牌发布 `pty/direct` 和 `pty/*` 能力；移动、远程和外部 `session/register` 进程均不进入。最多保存 16 个内存会话，容量满时先确认存在可淘汰的 `Exited` 会话，受管进程与 reader/writer 准备成功后才按创建时间和会话 ID 稳定淘汰最早的一个，启动失败保留原会话，`Running` 与 `StopFailed` 不淘汰。每会话保存最近 128 KiB 回放与单调字节偏移，支持精确续读、缺口 reset 和越界拒绝；输入只有单在途请求，受 16 KiB 单请求、4 KiB 分块、1 MiB 积压和 5 秒时限约束，超时或部分失败后持续封锁。显式停止确认 Windows Job/Unix 进程组整棵树退出，失败保留 `stopFailed` 会话并禁止重复停止、输入和缩放；daemon 重启不会把持久化 `Running` 元数据恢复成活进程。该切片不切换桌面默认 PTY、不迁移 ACP 权限语义、不扩大远程/移动白名单、不接管外部终端，也不宣称完整 Phase 2b 跨端接管完成。基础实现 head `4de44fce6261bba56a1f6d5072945da0a1aa5b7a` 与最终代码 head `949b16ad760fc7a0d48faf1038b0a9acdfd90092` 的 Project quality `52803470430`、`52808072539` 均通过（`changes`、`frontend`、`rust-windows` 成功，最终代码 head 的 `rust-windows` 用时 8 分 39 秒，macOS 跳过），文档回填提交后的精确 head 等待新的 PR CI 与主审，见[任务 70 交接](handoffs/task-70.md)。

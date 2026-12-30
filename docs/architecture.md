@@ -389,3 +389,12 @@ Windows 手动 PTY 启动通过仓库内最小修补的 `portable-pty` 路径创
 - `ManualHandoffDialog` 要求用户显式选择目标并填写说明，按 UTF-8 计算最终预览不超过 32 KiB。确认时再次校验会话集合、工作区、运行/就绪/关闭状态和当前空间；随后切换焦点并生成带 `validate` 与 `complete` 的一次性请求，目标组件只在可见、聚焦、运行且 ACP 就绪时追加文字，调用 `complete(true)`。
 - `appendDraftText` 保留目标已有内容，只用空行分隔后追加；输入区不调用 `onSendPrompt`、`acp_send_prompt` 或 `worktree_handoff`。目标退出、状态变化、关闭确认、离开会话空间、目标未取得焦点或校验失败时调用 `complete(false)`，不写入草稿并显示提示；已完成或已失败的请求不会重复回执。
 - 预览只包含来源/目标名称、工具名、用户填写的说明和人工核对提示，不读取本地绝对路径、终端输出、凭据或原生上下文，也不声明来源任务完成、CLI 原生上下文续接或权限继承。界面明确提示由用户切至目标后人工核对发送。
+
+### Daemon 后台直接 PTY 第一阶段（2026-12-30，任务 70）
+
+- `agenttermd` 新增内存态 `BackgroundPtyService`，由 daemon 独占 PTY master、子进程、Windows Job 或 Unix 进程组；默认不启用，只有 `AGENTTERM_BACKGROUND_PTY=1`/`true` 才在 `/healthz`、`/capabilities` 和 RPC `capabilities` 发布 `pty/direct` 及 `pty/start`、`pty/list`、`pty/snapshot`、`pty/attach`、`pty/input`、`pty/resize`、`pty/stop`。参数使用 camelCase 并拒绝未知字段；空值、`0`、`false` 保持关闭，非法值在 daemon 启动时失败。
+- 访问控制沿用现有本机回环管理员 Bearer token。移动配对只允许既有状态与审批方法，远程配对只允许 `remote/status` 和 `remote/start`，因此 `pty/*` 不对移动端、远程端或外部终端开放。服务只列出自己创建的会话，不读取或采用 `session/register` 的外部进程元数据。
+- 最多保留 16 个内存会话。容量已满时，初始检查只确认是否存在可淘汰的 `Exited` 会话，不修改会话表。受管进程与 reader/writer 准备成功后，`pty/start` 才在最终插入的同一会话表锁内按 `created_at_ms` 与 `session_id` 稳定淘汰最早的 `Exited` 会话，再执行重复 ID 插入校验。启动失败保留原会话，`Running` 与 `StopFailed` 不淘汰，没有可淘汰会话时返回 `LIMIT_EXCEEDED`。被淘汰会话从内存表移除，其旧快照返回 `NOT_FOUND`。每会话最多保存最近 128 KiB 输出，响应通过 base64 承载任意字节，`offset` 累计全部输出字节，裁剪窗口只移动 `replayStartOffset`。`pty/snapshot` 返回完整当前窗口，`pty/attach` 支持 `afterOffset`：落在窗口内返回其后字节，早于窗口时返回当前窗口并标记 `resetRequired`，超过当前偏移返回 `OFFSET_OUT_OF_RANGE`。
+- 输入按会话只允许一个在途请求，单请求上限 16 KiB，按 4 KiB 分块写入，队列预留上限 1 MiB，总时限 5 秒。超时、写入未完成、刷新失败或通道断开后永久封锁该会话输入，后续请求返回 `INPUT_BLOCKED`/`INPUT_TIMEOUT`；不会把已发生或未确认的字节当作可安全重试。
+- 显式停止先封锁写入，并确认根进程和全部受管子进程退出：Windows 查询 Job 活动进程计数，Unix 检查进程组是否仍存活，确认时限 10 秒。成功记录 `exited` 与停止原因；无法确认时返回 `STOP_UNCONFIRMED`，保留 `stopFailed` 会话与错误，禁止重复停止、输入和缩放，仍可读快照。自然退出只有在根进程与受管子进程均退出后才转为 `exited`。
+- 会话、输出和进程控制均不写入控制面持久状态。daemon 重启后旧 `session/list` 对历史 `Running` 元数据的既有兼容行为不变，但 `pty/list` 只来自新内存服务，因此不会把旧元数据恢复成存活 PTY。该阶段不迁移桌面默认 `SessionManager`、不实现 ACP 状态语义或自动审批、不接管外部终端，也不代表 Phase 2b 的跨端无损接管已完成。

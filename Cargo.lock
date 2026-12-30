@@ -58,8 +58,10 @@ name = "agenttermd"
 version = "0.2.0-rc.22"
 dependencies = [
  "agentterm-core",
+ "base64 0.22.1",
  "getrandom 0.3.4",
  "libc",
+ "portable-pty",
  "rustls",
  "rustls-pemfile",
  "serde",

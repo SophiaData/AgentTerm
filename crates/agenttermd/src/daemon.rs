@@ -49,7 +49,13 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
     saved.stopping = false;
     saved.remote_enabled = remote.is_some();
     saved.mobile_endpoint = mobile.as_ref().map(|listener| listener.endpoint.clone());
-    *state.lock().map_err(|_| "控制面状态不可用".to_string())? = saved;
+    let background_pty = crate::background_pty::BackgroundPtyService::from_env()
+        .map_err(|error| format!("无法初始化后台 PTY 服务：{error}"))?;
+    {
+        let mut guard = state.lock().map_err(|_| "控制面状态不可用".to_string())?;
+        *guard = saved;
+        guard.background_pty = background_pty;
+    }
     eprintln!("agenttermd listening on {address}");
     serve(
         listener,
@@ -634,7 +640,11 @@ fn handle_http_connection(
             // Self-describing status: the desktop shell reads the protocol
             // version and feature list here to surface an old daemon instead
             // of silently degrading the read filters it does not implement.
-            let capabilities = rpc::capabilities(daemon_id.to_string());
+            let background_pty = state
+                .lock()
+                .map(|guard| guard.background_pty.is_some())
+                .unwrap_or(false);
+            let capabilities = rpc::capabilities_for(daemon_id.to_string(), background_pty);
             HttpResponse::json(
                 200,
                 serde_json::json!({
@@ -646,7 +656,14 @@ fn handle_http_connection(
             )
         }
         ("/capabilities", Some((_, daemon_id, _))) => {
-            HttpResponse::json(200, rpc::capabilities(daemon_id.to_string()))
+            let background_pty = state
+                .lock()
+                .map(|guard| guard.background_pty.is_some())
+                .unwrap_or(false);
+            HttpResponse::json(
+                200,
+                rpc::capabilities_for(daemon_id.to_string(), background_pty),
+            )
         }
         ("/rpc", _) if request.method == "POST" => {
             if request.body.len() > MAX_RPC_BYTES {

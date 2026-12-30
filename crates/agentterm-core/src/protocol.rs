@@ -61,6 +61,13 @@ pub const RUNTIME_CLEAR_RATE_LIMIT: &str = "runtime.clear_rate_limit";
 pub const THREAD_HANDOFF: &str = "thread.handoff";
 pub const THREAD_HANDOFF_LIST: &str = "thread.handoff_list";
 pub const ORCHESTRATOR_PLAN: &str = "orchestrator.plan";
+pub const BACKGROUND_PTY_START: &str = "pty/start";
+pub const BACKGROUND_PTY_LIST: &str = "pty/list";
+pub const BACKGROUND_PTY_SNAPSHOT: &str = "pty/snapshot";
+pub const BACKGROUND_PTY_ATTACH: &str = "pty/attach";
+pub const BACKGROUND_PTY_INPUT: &str = "pty/input";
+pub const BACKGROUND_PTY_RESIZE: &str = "pty/resize";
+pub const BACKGROUND_PTY_STOP: &str = "pty/stop";
 
 /// Feature names that are not RPC method names. A client checks these in the
 /// `capabilities` features list (or the `/healthz` features) before relying
@@ -73,6 +80,9 @@ pub const ORCHESTRATOR_PLAN: &str = "orchestrator.plan";
 pub const FEATURE_BOT_COMMS_RUN_FILTERS: &str = "bot_comms.list.runFilters";
 pub const FEATURE_BOT_COMMS_WORKTREE_SCOPE: &str = "bot_comms.list.worktreeScope";
 pub const FEATURE_WORKFLOW_RETAINED_LEASES: &str = "workflow.retainedLeases";
+/// Daemon-managed direct PTY sessions are opt-in and default off. The feature
+/// only appears in capabilities when the daemon has the in-memory service.
+pub const FEATURE_BACKGROUND_PTY: &str = "pty/direct";
 
 /// Error code for `RepositoryError::StaleLease` (missing, mismatched or expired
 /// worktree lease). `workflow.pause` matches on this exact code before taking
@@ -159,7 +169,72 @@ pub enum RpcResult {
     ThreadHandoff(ThreadHandoff),
     ThreadHandoffList(ThreadHandoffList),
     OrchestratorPlan(OrchestratorPlan),
+    BackgroundPtySessions(Vec<BackgroundPtySession>),
+    BackgroundPtySession(BackgroundPtySession),
+    BackgroundPtySnapshot(BackgroundPtySnapshot),
+    BackgroundPtyAttachment(BackgroundPtyAttachment),
+    BackgroundPtyInput(BackgroundPtyInputResult),
     Empty,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum BackgroundPtyState {
+    Running,
+    Exited,
+    StopFailed,
+}
+
+/// Daemon-owned direct PTY session metadata. Sessions live only in daemon
+/// memory; a restarted daemon never treats persisted `Running` metadata as a
+/// live process.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct BackgroundPtySession {
+    pub session_id: String,
+    pub state: BackgroundPtyState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pid: Option<u32>,
+    pub rows: u16,
+    pub cols: u16,
+    pub offset: u64,
+    pub replay_start_offset: u64,
+    pub replay_bytes: usize,
+    pub input_blocked: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_error: Option<String>,
+    pub created_at_ms: u64,
+}
+
+/// Bounded replay bytes encoded as base64 so arbitrary PTY bytes survive the
+/// JSON transport. `offset` counts every byte ever emitted, even after the
+/// replay window trims its oldest bytes.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct BackgroundPtySnapshot {
+    pub session: BackgroundPtySession,
+    pub output_base64: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct BackgroundPtyAttachment {
+    pub session: BackgroundPtySession,
+    pub output_base64: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requested_offset: Option<u64>,
+    pub reset_required: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct BackgroundPtyInputResult {
+    pub session: BackgroundPtySession,
+    pub bytes_written: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

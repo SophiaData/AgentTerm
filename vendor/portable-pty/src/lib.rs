@@ -162,6 +162,8 @@ impl_downcast!(ChildKiller);
 pub trait JobControl: Send + Sync {
     fn terminate(&self);
     fn contains_process(&self, pid: u32) -> bool;
+    /// Number of live processes still accounted to this Job Object.
+    fn active_process_count(&self) -> IoResult<u32>;
 }
 
 /// Represents the slave side of a pty.

@@ -61,6 +61,106 @@ fn board_request(board: &BoardService, method: &str, params: serde_json::Value) 
     )
 }
 
+#[test]
+fn background_pty_rpc_is_hidden_until_the_default_off_service_is_enabled() {
+    let state = new_state();
+    assert!(
+        !super::capabilities("daemon-test".into())
+            .features
+            .contains(&protocol::FEATURE_BACKGROUND_PTY.to_string())
+    );
+    let disabled = handle_with_board(
+        RpcRequest {
+            jsonrpc: "2.0".into(),
+            id: "pty-list-disabled".into(),
+            method: protocol::BACKGROUND_PTY_LIST.into(),
+            params: json!({}),
+        },
+        &state,
+        None,
+        "daemon-test",
+    );
+    assert_eq!(disabled.error.unwrap().code, "METHOD_NOT_FOUND");
+
+    state.lock().unwrap().background_pty = Some(std::sync::Arc::new(
+        crate::background_pty::BackgroundPtyService::new(),
+    ));
+    let capabilities = handle_with_board(
+        RpcRequest {
+            jsonrpc: "2.0".into(),
+            id: "caps".into(),
+            method: "capabilities".into(),
+            params: json!({}),
+        },
+        &state,
+        None,
+        "daemon-test",
+    );
+    let value = capabilities.result.unwrap()["value"].clone();
+    let features = value["features"].as_array().unwrap();
+    for expected in [
+        protocol::FEATURE_BACKGROUND_PTY,
+        protocol::BACKGROUND_PTY_START,
+        protocol::BACKGROUND_PTY_LIST,
+        protocol::BACKGROUND_PTY_SNAPSHOT,
+        protocol::BACKGROUND_PTY_ATTACH,
+        protocol::BACKGROUND_PTY_INPUT,
+        protocol::BACKGROUND_PTY_RESIZE,
+        protocol::BACKGROUND_PTY_STOP,
+    ] {
+        assert!(
+            features
+                .iter()
+                .any(|feature| feature.as_str() == Some(expected)),
+            "missing capability {expected}: {features:?}"
+        );
+    }
+
+    let enabled = handle_with_board(
+        RpcRequest {
+            jsonrpc: "2.0".into(),
+            id: "pty-list-enabled".into(),
+            method: protocol::BACKGROUND_PTY_LIST.into(),
+            params: json!({}),
+        },
+        &state,
+        None,
+        "daemon-test",
+    );
+    assert!(enabled.error.is_none(), "{:?}", enabled.error);
+    assert_eq!(enabled.result.unwrap()["kind"], "BackgroundPtySessions");
+
+    let unknown_field = handle_with_board(
+        RpcRequest {
+            jsonrpc: "2.0".into(),
+            id: "pty-list-unknown-field".into(),
+            method: protocol::BACKGROUND_PTY_LIST.into(),
+            params: json!({"unexpected": true}),
+        },
+        &state,
+        None,
+        "daemon-test",
+    );
+    assert_eq!(unknown_field.error.unwrap().code, "INVALID_PARAMS");
+
+    let unknown_start_field = handle_with_board(
+        RpcRequest {
+            jsonrpc: "2.0".into(),
+            id: "pty-start-unknown-field".into(),
+            method: protocol::BACKGROUND_PTY_START.into(),
+            params: json!({
+                "program": "unused",
+                "cwd": "unused",
+                "unexpected": true
+            }),
+        },
+        &state,
+        None,
+        "daemon-test",
+    );
+    assert_eq!(unknown_start_field.error.unwrap().code, "INVALID_PARAMS");
+}
+
 /// A temporary diagnostic log removed on drop, including when an assertion
 /// panics or the test returns early via `?`, so a failed test cannot leave
 /// stderr files behind in the shared temp directory.

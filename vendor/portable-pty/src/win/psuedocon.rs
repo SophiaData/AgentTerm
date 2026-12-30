@@ -172,6 +172,23 @@ impl WinJob {
         unsafe { CloseHandle(process) };
         ok != 0 && in_job != 0
     }
+
+    fn active_process_count(&self) -> std::io::Result<u32> {
+        let mut accounting = BasicAccounting::default();
+        let ok = unsafe {
+            QueryInformationJobObject(
+                self.handle,
+                JOB_OBJECT_BASIC_ACCOUNTING_INFORMATION,
+                (&mut accounting as *mut BasicAccounting).cast(),
+                mem::size_of::<BasicAccounting>() as DWORD,
+                ptr::null_mut(),
+            )
+        };
+        if ok == 0 {
+            return Err(IoError::last_os_error());
+        }
+        Ok(accounting.active_process_count)
+    }
 }
 
 impl crate::JobControl for WinJob {
@@ -183,6 +200,10 @@ impl crate::JobControl for WinJob {
 
     fn contains_process(&self, pid: u32) -> bool {
         self.contains(pid)
+    }
+
+    fn active_process_count(&self) -> std::io::Result<u32> {
+        WinJob::active_process_count(self)
     }
 }
 

@@ -19,64 +19,81 @@ pub fn new_state() -> SharedState {
 }
 
 pub fn capabilities(daemon_id: String) -> Capabilities {
+    capabilities_for(daemon_id, false)
+}
+
+pub fn capabilities_for(daemon_id: String, background_pty: bool) -> Capabilities {
+    let mut features = vec![
+        "session/snapshot".to_string(),
+        "acp/permissionRespond".to_string(),
+        "host/list".to_string(),
+        "host/forget".to_string(),
+        "mobile/pairing".to_string(),
+        "mobile/status".to_string(),
+        "transport/loopback".to_string(),
+        protocol::BOARD_SNAPSHOT.to_string(),
+        protocol::BOARD_TASK_CREATE.to_string(),
+        protocol::BOARD_TASK_IMPORT.to_string(),
+        protocol::BOARD_TASK_ASSIGNMENT.to_string(),
+        protocol::BOARD_WORKTREE_ATTACH.to_string(),
+        protocol::BOARD_LEASE_ACQUIRE.to_string(),
+        protocol::BOARD_LEASE_RELEASE.to_string(),
+        protocol::BOARD_ATTEMPT_START.to_string(),
+        protocol::BOARD_STEER.to_string(),
+        protocol::BOARD_COMMENT_ADD.to_string(),
+        protocol::BOARD_REVIEWER_DECISION.to_string(),
+        protocol::BOARD_HUMAN_FINALIZE.to_string(),
+        protocol::BOARD_APPEND_EVENT.to_string(),
+        protocol::BOARD_EXPORT_JSON.to_string(),
+        protocol::BOARD_MIGRATE_LEGACY.to_string(),
+        protocol::BOARD_CHANGED.to_string(),
+        protocol::WORKFLOW_SNAPSHOT.to_string(),
+        protocol::WORKFLOW_UPSERT.to_string(),
+        protocol::WORKFLOW_ADVANCE.to_string(),
+        protocol::WORKFLOW_CHANGED.to_string(),
+        protocol::WORKFLOW_DISPATCH.to_string(),
+        protocol::WORKFLOW_PARALLEL_DISPATCH.to_string(),
+        protocol::WORKFLOW_PARALLEL_ABANDON.to_string(),
+        protocol::WORKFLOW_QUEUE.to_string(),
+        protocol::WORKFLOW_ENQUEUE.to_string(),
+        protocol::WORKFLOW_PROMOTE.to_string(),
+        protocol::WORKFLOW_CANCEL_QUEUED.to_string(),
+        protocol::WORKFLOW_SET_COMM_POLICY.to_string(),
+        protocol::WORKFLOW_REQUEST_APPROVAL.to_string(),
+        protocol::WORKFLOW_DECIDE_APPROVAL.to_string(),
+        protocol::WORKFLOW_INTERJECT.to_string(),
+        protocol::INBOX_SNAPSHOT.to_string(),
+        protocol::INBOX_CHANGED.to_string(),
+        protocol::BOT_COMMS_LIST.to_string(),
+        protocol::BOT_COMMS_APPENDED.to_string(),
+        protocol::RUNTIME_STATUS.to_string(),
+        protocol::RUNTIME_CHANGED.to_string(),
+        protocol::RUNTIME_REPORT_RATE_LIMIT.to_string(),
+        protocol::RUNTIME_CLEAR_RATE_LIMIT.to_string(),
+        protocol::THREAD_HANDOFF.to_string(),
+        protocol::THREAD_HANDOFF_LIST.to_string(),
+        protocol::ORCHESTRATOR_PLAN.to_string(),
+        protocol::FEATURE_BOT_COMMS_RUN_FILTERS.to_string(),
+        protocol::FEATURE_BOT_COMMS_WORKTREE_SCOPE.to_string(),
+        protocol::FEATURE_WORKFLOW_RETAINED_LEASES.to_string(),
+    ];
+    if background_pty {
+        features.extend([
+            protocol::FEATURE_BACKGROUND_PTY.to_string(),
+            protocol::BACKGROUND_PTY_START.to_string(),
+            protocol::BACKGROUND_PTY_LIST.to_string(),
+            protocol::BACKGROUND_PTY_SNAPSHOT.to_string(),
+            protocol::BACKGROUND_PTY_ATTACH.to_string(),
+            protocol::BACKGROUND_PTY_INPUT.to_string(),
+            protocol::BACKGROUND_PTY_RESIZE.to_string(),
+            protocol::BACKGROUND_PTY_STOP.to_string(),
+        ]);
+    }
     Capabilities {
         protocol_version: protocol::PROTOCOL_VERSION,
         daemon_id,
         schema_version: agentterm_core::repository::SCHEMA_VERSION as u32,
-        features: vec![
-            "session/snapshot".to_string(),
-            "acp/permissionRespond".to_string(),
-            "host/list".to_string(),
-            "host/forget".to_string(),
-            "mobile/pairing".to_string(),
-            "mobile/status".to_string(),
-            "transport/loopback".to_string(),
-            protocol::BOARD_SNAPSHOT.to_string(),
-            protocol::BOARD_TASK_CREATE.to_string(),
-            protocol::BOARD_TASK_IMPORT.to_string(),
-            protocol::BOARD_TASK_ASSIGNMENT.to_string(),
-            protocol::BOARD_WORKTREE_ATTACH.to_string(),
-            protocol::BOARD_LEASE_ACQUIRE.to_string(),
-            protocol::BOARD_LEASE_RELEASE.to_string(),
-            protocol::BOARD_ATTEMPT_START.to_string(),
-            protocol::BOARD_STEER.to_string(),
-            protocol::BOARD_COMMENT_ADD.to_string(),
-            protocol::BOARD_REVIEWER_DECISION.to_string(),
-            protocol::BOARD_HUMAN_FINALIZE.to_string(),
-            protocol::BOARD_APPEND_EVENT.to_string(),
-            protocol::BOARD_EXPORT_JSON.to_string(),
-            protocol::BOARD_MIGRATE_LEGACY.to_string(),
-            protocol::BOARD_CHANGED.to_string(),
-            protocol::WORKFLOW_SNAPSHOT.to_string(),
-            protocol::WORKFLOW_UPSERT.to_string(),
-            protocol::WORKFLOW_ADVANCE.to_string(),
-            protocol::WORKFLOW_CHANGED.to_string(),
-            protocol::WORKFLOW_DISPATCH.to_string(),
-            protocol::WORKFLOW_PARALLEL_DISPATCH.to_string(),
-            protocol::WORKFLOW_PARALLEL_ABANDON.to_string(),
-            protocol::WORKFLOW_QUEUE.to_string(),
-            protocol::WORKFLOW_ENQUEUE.to_string(),
-            protocol::WORKFLOW_PROMOTE.to_string(),
-            protocol::WORKFLOW_CANCEL_QUEUED.to_string(),
-            protocol::WORKFLOW_SET_COMM_POLICY.to_string(),
-            protocol::WORKFLOW_REQUEST_APPROVAL.to_string(),
-            protocol::WORKFLOW_DECIDE_APPROVAL.to_string(),
-            protocol::WORKFLOW_INTERJECT.to_string(),
-            protocol::INBOX_SNAPSHOT.to_string(),
-            protocol::INBOX_CHANGED.to_string(),
-            protocol::BOT_COMMS_LIST.to_string(),
-            protocol::BOT_COMMS_APPENDED.to_string(),
-            protocol::RUNTIME_STATUS.to_string(),
-            protocol::RUNTIME_CHANGED.to_string(),
-            protocol::RUNTIME_REPORT_RATE_LIMIT.to_string(),
-            protocol::RUNTIME_CLEAR_RATE_LIMIT.to_string(),
-            protocol::THREAD_HANDOFF.to_string(),
-            protocol::THREAD_HANDOFF_LIST.to_string(),
-            protocol::ORCHESTRATOR_PLAN.to_string(),
-            protocol::FEATURE_BOT_COMMS_RUN_FILTERS.to_string(),
-            protocol::FEATURE_BOT_COMMS_WORKTREE_SCOPE.to_string(),
-            protocol::FEATURE_WORKFLOW_RETAINED_LEASES.to_string(),
-        ],
+        features,
         max_rpc_bytes: agentterm_core::limits::MAX_RPC_BYTES,
         max_event_bytes: agentterm_core::limits::MAX_EVENT_BYTES,
         max_connections: MAX_CONNECTIONS,
@@ -97,7 +114,14 @@ pub fn handle_with_board(
     }
     let result = match request.method.as_str() {
         "hello" | "capabilities" => {
-            Ok(RpcResult::Capabilities(capabilities(daemon_id.to_string())))
+            let background_pty = state
+                .lock()
+                .map(|guard| guard.background_pty.is_some())
+                .unwrap_or(false);
+            Ok(RpcResult::Capabilities(capabilities_for(
+                daemon_id.to_string(),
+                background_pty,
+            )))
         }
         "ping" => Ok(RpcResult::Empty),
         "session/list" | "session/snapshot" => state
@@ -392,6 +416,9 @@ pub fn handle_with_board(
                 .orchestrator_plan(request)
                 .map(RpcResult::OrchestratorPlan)
         }),
+        method if method.starts_with("pty/") => {
+            super::background_pty::handle(method, &request.params, state)
+        }
         _ => Err(protocol::error(
             "METHOD_NOT_FOUND",
             "控制面不支持该方法",

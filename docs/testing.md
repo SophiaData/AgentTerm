@@ -1,5 +1,16 @@
 # Testing policy
 
+## 2026-12-30 · Daemon 后台直接 PTY 第一阶段（任务 70，PR #251）
+
+- `background_pty` 单元回归覆盖：128 KiB 回放裁剪仍保持单调字节偏移与 `replayStartOffset`/`replayBytes` 一致；`attach` 在窗口内返回尾部、缺口要求 reset、越界偏移拒绝；单次输入按 4 KiB 分块且总字节一致；输入超时后持续封锁并验证单在途闸门；16 KiB 输入上限；停止失败保留会话并禁止重复停止、输入和缩放。
+- 容量回归覆盖会话表已满时，第 17 次启动按 `created_at_ms`/`session_id` 稳定淘汰最早的 `Exited` 会话，旧快照返回 `NOT_FOUND`，`Running` 与 `StopFailed` 均不会被淘汰，二者占满时返回 `LIMIT_EXCEEDED`。程序 spawn 失败时，原可淘汰 `Exited` 会话仍保留并可读取快照。
+- RPC 回归确认默认关闭时不发布 `pty/direct` 与 `pty/*`，调用返回 `METHOD_NOT_FOUND`；显式启用后能力列表发布完整 7 个方法，空列表调用成功，未知字段和非法参数由既有关闭式 JSON-RPC 校验拒绝。
+- 真实子进程 E2E 先验证默认关闭、环境变量启用后 `/healthz`/`/capabilities`/RPC 能力一致、无令牌与错误令牌返回 401、移动配对返回 403。随后以 `session/register` 和独立进程核对外部终端会话不会进入 `pty/list`。
+- E2E 以测试二进制内的原生 helper 启动根进程与后代，并在测试客户端应答 Windows ConPTY 的 `ESC[6n`/`ESC[c`/`ESC[>c` 终端查询，覆盖真实输入回显、缩放、150000 字节突发后的 128 KiB 有界回放、单调偏移、`pty/attach` 缺口 reset 与精确偏移续读；显式停止后分别确认根进程和后代均退出，重复停止、输入、缩放均被拒绝。
+- 重启 E2E 确认 daemon 重启后，既有 `session/list` 仍可见持久化 `Running` 元数据，但 `pty/list` 为空且原 `pty/*` 会话返回 `NOT_FOUND`，不会把旧元数据恢复成存活 PTY。
+- 验证只走 GitHub Actions，macOS 按项目当前安排暂停。本机未运行测试、构建、lint、格式、检查、安装或打包（含 `git diff --check`）。测试只使用临时目录、合成 helper 进程与回环端口，不读取真实 CLI 登录、模型、凭据、生产数据或其他工作树。
+- [PR #251](https://github.com/SophiaData/AgentTerm/pull/251) 的基础实现 head `4de44fce6261bba56a1f6d5072945da0a1aa5b7a` 的 [Project quality `52803470430`](https://github.com/SophiaData/AgentTerm/actions/runs/52803470430) 与最终代码 head `949b16ad760fc7a0d48faf1038b0a9acdfd90092` 的 [Project quality `52808072539`](https://github.com/SophiaData/AgentTerm/actions/runs/52808072539) 均已通过：`changes`、`frontend` 与 `rust-windows` 成功，最终代码 head 的 `rust-windows` 用时 8 分 39 秒，包含完整 Rust workspace 检查、真实 CLI 验收、HTTPS pairing/审批/远程工作流及前端构建，`quality (macos-latest)` 按暂停策略跳过。两轮容量淘汰修复、启动失败保留回归和最新 `main` 同步均包含在最终代码 head；文档回填提交后的精确 head 等待新的 PR CI。
+
 ## 2026-12-30 · Playbook 版本选择测试时序修复（任务 69，PR #252 已合入）
 
 - `PlaybookWorkspace.dom.test.tsx` 的旧版本编辑回归改为先等待异步加载后的 `版本` select 中 `v1 · r1 · 旧版` option 实际挂载，并确认 select 与 option 均未禁用后再选择；通过 option 元素交互，不使用固定 sleep，也不修改产品状态。
