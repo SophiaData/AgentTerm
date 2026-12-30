@@ -1,10 +1,17 @@
 // @vitest-environment jsdom
 
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
 import * as launcherModule from "./terminal/useLauncher";
+import type { ActiveSession } from "./terminal/useLauncher";
 import * as historyModule from "./terminal/useSessionHistory";
 import * as toolsModule from "./tools/useTools";
 import * as projectsModule from "./projects/useProjects";
@@ -40,6 +47,14 @@ const swProps = vi.hoisted(() => ({
     themeId?: string;
     onOutputActivity?: (id: string, text?: string) => void;
     onUserInput?: (id: string) => void;
+    onOpenHandoff?: (sessionId: string) => void;
+    handoffDraft?: {
+      targetSessionId: string;
+      targetProjectPath: string;
+      text: string;
+      validate?: () => boolean;
+      complete: (inserted: boolean) => void;
+    };
   },
 }));
 vi.mock("./terminal/SessionWorkspace", () => ({
@@ -49,6 +64,14 @@ vi.mock("./terminal/SessionWorkspace", () => ({
     onOutputActivity?: (id: string, text?: string) => void;
     onUserInput?: (id: string) => void;
     onToggleWorktree?: () => void;
+    onOpenHandoff?: (sessionId: string) => void;
+    handoffDraft?: {
+      targetSessionId: string;
+      targetProjectPath: string;
+      text: string;
+      validate?: () => boolean;
+      complete: (inserted: boolean) => void;
+    };
   }) => {
     swProps.latest = props;
     return (
@@ -71,7 +94,7 @@ function queueInvokeResponses(responses: Record<string, unknown[]>) {
   });
 }
 
-const session = {
+const session: ActiveSession = {
   info: {
     id: "session-1",
     toolId: "claude",
@@ -82,6 +105,7 @@ const session = {
   titleSource: "default" as const,
   running: true,
   statusUnknown: false,
+  connectionPhase: "ready",
   exitReason: null,
   closeError: null,
 };
@@ -158,11 +182,13 @@ afterEach(() => {
 
 function mockLauncher(
   close = vi.fn(),
-  sessions = [session],
+  sessions: ActiveSession[] = [session],
   start = vi.fn<LauncherStart>(async () => "session-new"),
 ) {
   const active = sessions[0] ?? null;
-  vi.spyOn(launcherModule, "useLauncher").mockReturnValue({
+  const select = vi.fn();
+  const startHandoff = vi.fn(async () => true);
+  const launcherValue = {
     sessions,
     activeId: active?.info.id ?? null,
     paneIds: active ? [active.info.id] : [],
@@ -172,21 +198,24 @@ function mockLauncher(
     startError: null,
     busy: false,
     session: active,
-    select: vi.fn(),
+    select,
     focus: vi.fn(),
     split: vi.fn(),
     single: vi.fn(),
     showLauncher: vi.fn(),
     start,
-    startHandoff: vi.fn(async () => true),
+    startHandoff,
     close,
     handleExit: vi.fn(),
     handleConnection: vi.fn(),
     reconcile: vi.fn(async () => true),
     rename: vi.fn(),
     autoName: vi.fn(),
-  });
-  return { close, start };
+  };
+  const launcherSpy = vi
+    .spyOn(launcherModule, "useLauncher")
+    .mockReturnValue(launcherValue);
+  return { close, start, select, startHandoff, launcherSpy, launcherValue };
 }
 
 async function openUpdateFromSettings(
@@ -255,6 +284,158 @@ describe("App interactions", () => {
     await user.click(screen.getByRole("button", { name: /关闭 Claude Code/ }));
     await user.click(screen.getByRole("button", { name: "确认结束" }));
     expect(close).toHaveBeenCalledWith(session.info.id);
+  });
+
+  it("hands text to a same-workspace ACP session draft without starting or sending a task", async () => {
+    const source: ActiveSession = {
+      ...session,
+      label: "排查来源",
+    };
+    const target: ActiveSession = {
+      ...session,
+      info: {
+        ...session.info,
+        id: "session-target",
+        toolId: "dsh",
+        toolName: "DeepSeek Harness",
+      },
+      label: "接手目标",
+    };
+    const crossProject: ActiveSession = {
+      ...session,
+      info: {
+        ...session.info,
+        id: "session-other",
+        projectPath: "E:\\Other",
+      },
+      label: "跨项目目标",
+    };
+    const { select, startHandoff } = mockLauncher(vi.fn(), [
+      source,
+      target,
+      crossProject,
+    ]);
+    const user = userEvent.setup();
+    render(<App />);
+
+    act(() => swProps.latest?.onOpenHandoff?.(source.info.id));
+    expect(
+      screen.getByRole("dialog", { name: "把任务交给已有会话" }),
+    ).toBeTruthy();
+    expect(
+      screen.queryByRole("radio", { name: "交接目标：跨项目目标" }),
+    ).toBeNull();
+
+    await user.click(
+      screen.getByRole("radio", { name: "交接目标：接手目标" }),
+    );
+    await user.type(screen.getByLabelText("交接说明"), "继续核对发布清单");
+    await user.click(screen.getByRole("button", { name: "放入目标草稿" }));
+
+    expect(select).toHaveBeenCalledWith(target.info.id);
+    await waitFor(() => expect(swProps.latest?.handoffDraft).toBeTruthy());
+    const pending = swProps.latest!.handoffDraft!;
+    expect(pending.targetSessionId).toBe(target.info.id);
+    expect(pending.targetProjectPath).toBe(target.info.projectPath);
+    expect(pending.text).toContain("排查来源");
+    expect(pending.text).toContain("接手目标");
+    expect(pending.text).toContain("继续核对发布清单");
+    expect(pending.text).not.toContain("E:\\AgentTerm");
+    expect(pending.validate?.()).toBe(true);
+    expect(startHandoff).not.toHaveBeenCalled();
+    expect(invoke).not.toHaveBeenCalledWith(
+      "acp_send_prompt",
+      expect.anything(),
+    );
+    expect(invoke).not.toHaveBeenCalledWith(
+      "worktree_handoff",
+      expect.anything(),
+    );
+
+    act(() => pending.complete(true));
+    await waitFor(() => expect(swProps.latest?.handoffDraft).toBeUndefined());
+    expect(
+      screen.getByText(/已把交接说明放入“接手目标”草稿/),
+    ).toBeTruthy();
+  });
+
+  it("cancels a pending draft handoff when the user leaves the session space", async () => {
+    const source: ActiveSession = { ...session, label: "排查来源" };
+    const target: ActiveSession = {
+      ...session,
+      info: {
+        ...session.info,
+        id: "session-target",
+        toolId: "dsh",
+        toolName: "DeepSeek Harness",
+      },
+      label: "接手目标",
+    };
+    mockLauncher(vi.fn(), [source, target]);
+    const user = userEvent.setup();
+    render(<App />);
+
+    act(() => swProps.latest?.onOpenHandoff?.(source.info.id));
+    await user.click(
+      screen.getByRole("radio", { name: "交接目标：接手目标" }),
+    );
+    await user.type(screen.getByLabelText("交接说明"), "继续处理");
+    await user.click(screen.getByRole("button", { name: "放入目标草稿" }));
+    await waitFor(() => expect(swProps.latest?.handoffDraft).toBeTruthy());
+
+    await user.click(screen.getByRole("button", { name: /看板：/ }));
+    expect(
+      await screen.findByText(/交接说明未放入目标草稿/),
+    ).toBeTruthy();
+  });
+
+  it("disables a selected handoff target as soon as that session exits", async () => {
+    const source: ActiveSession = { ...session, label: "排查来源" };
+    const target: ActiveSession = {
+      ...session,
+      info: {
+        ...session.info,
+        id: "session-target",
+        toolId: "dsh",
+        toolName: "DeepSeek Harness",
+      },
+      label: "接手目标",
+    };
+    const { launcherSpy, launcherValue } = mockLauncher(vi.fn(), [
+      source,
+      target,
+    ]);
+    const user = userEvent.setup();
+    const view = render(<App />);
+
+    act(() => swProps.latest?.onOpenHandoff?.(source.info.id));
+    await user.click(
+      screen.getByRole("radio", { name: "交接目标：接手目标" }),
+    );
+    await user.type(screen.getByLabelText("交接说明"), "继续处理");
+    launcherSpy.mockReturnValue({
+      ...launcherValue,
+      sessions: [
+        source,
+        { ...target, running: false, connectionPhase: "exited" },
+      ],
+    });
+    view.rerender(<App />);
+
+    expect(
+      (
+        screen.getByRole("radio", {
+          name: "交接目标：接手目标",
+        }) as HTMLInputElement
+      ).disabled,
+    ).toBe(true);
+    expect(
+      (
+        screen.getByRole("button", {
+          name: "放入目标草稿",
+        }) as HTMLButtonElement
+      ).disabled,
+    ).toBe(true);
   });
 
   it("mounts the five primary spaces with honest Board, Workflow, Inbox and Auto content", async () => {

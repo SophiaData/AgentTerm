@@ -1,8 +1,13 @@
-import { useLayoutEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type { AcpSnapshotFeed } from "./snapshotFeed";
 import type { SessionInfo } from "../terminal/types";
 import { isReactImeComposing } from "../keyboard";
+import {
+  appendDraftText,
+  sameWorkspacePath,
+  type ManualHandoffDraftRequest,
+} from "../handoff/manualHandoff";
 
 type Props = {
   session: SessionInfo;
@@ -12,6 +17,7 @@ type Props = {
   busy: boolean;
   snapshotFeed: AcpSnapshotFeed;
   onUserInput?: (id: string) => void;
+  handoffDraft?: ManualHandoffDraftRequest;
 };
 
 function errorText(error: unknown): string {
@@ -26,9 +32,12 @@ export default function AcpRawSessionView({
   busy,
   snapshotFeed,
   onUserInput,
+  handoffDraft,
 }: Props) {
   const [draft, setDraft] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const inputRef = useRef<HTMLTextAreaElement | null>(null);
+  const lastHandoff = useRef<ManualHandoffDraftRequest | undefined>(undefined);
   const [frame, setFrame] = useState<{ phase: string; text: string } | null>(
     null,
   );
@@ -68,14 +77,60 @@ export default function AcpRawSessionView({
   }, [snapshotFeed, visible]);
 
   const snapshot = visible ? snapshotFeed.read() : null;
-  const canSend = Boolean(
+  const snapshotPhase = snapshot?.phase;
+  const canEdit = Boolean(
     visible &&
     focused &&
     running &&
     !busy &&
-    snapshot?.phase === "ready" &&
-    !snapshot.busy,
+    snapshotPhase === "ready"
   );
+  const canSend = canEdit && !snapshot?.busy;
+
+  useEffect(() => {
+    if (!handoffDraft || lastHandoff.current === handoffDraft) return;
+    if (
+      handoffDraft.targetSessionId !== session.id ||
+      !sameWorkspacePath(
+        handoffDraft.targetProjectPath,
+        session.projectPath,
+      ) ||
+      (handoffDraft.validate && !handoffDraft.validate())
+    ) {
+      lastHandoff.current = handoffDraft;
+      handoffDraft.complete(false);
+      return;
+    }
+    const current = snapshotFeed.read();
+    if (current?.phase === "connecting") return;
+    if (
+      !visible ||
+      !focused ||
+      !running ||
+      busy ||
+      current?.phase !== "ready"
+    ) {
+      lastHandoff.current = handoffDraft;
+      handoffDraft.complete(false);
+      return;
+    }
+    lastHandoff.current = handoffDraft;
+    setDraft(appendDraftText(draft, handoffDraft.text));
+    inputRef.current?.focus();
+    handoffDraft.complete(true);
+  }, [
+    handoffDraft,
+    session.id,
+    session.projectPath,
+    visible,
+    focused,
+    running,
+    busy,
+    draft,
+    snapshotFeed,
+    snapshotPhase,
+  ]);
+
   const send = async () => {
     const text = draft.trim();
     const current = snapshotFeed.read();
@@ -100,8 +155,9 @@ export default function AcpRawSessionView({
       {error ? <p className="acp-action-error">{error}</p> : null}
       <div className="acp-raw-input">
         <textarea
+          ref={inputRef}
           value={draft}
-          disabled={!canSend}
+          disabled={!canEdit}
           rows={3}
           placeholder="发送一轮 ACP prompt；Ctrl/Cmd+Enter 发送"
           onChange={(event) => setDraft(event.target.value)}

@@ -48,6 +48,35 @@ function fixture() {
 describe("independent CLI sessions", () => {
   afterEach(() => vi.useRealTimers());
 
+  it("tracks connection readiness and exit state for manual handoff gating", async () => {
+    const { store } = fixture();
+    const id = await store.start(project, tool);
+    expect(store.getSnapshot().sessions[0]).toMatchObject({
+      connectionPhase: "connecting",
+      statusUnknown: false,
+    });
+
+    store.handleConnection(id!, "ready");
+    expect(store.getSnapshot().sessions[0]).toMatchObject({
+      connectionPhase: "ready",
+      statusUnknown: false,
+    });
+
+    store.handleConnection(id!, "error");
+    expect(store.getSnapshot().sessions[0]).toMatchObject({
+      connectionPhase: "error",
+      statusUnknown: true,
+    });
+
+    store.handleConnection(id!, "ready");
+    store.handleExit(id!, "exit 1");
+    expect(store.getSnapshot().sessions[0]).toMatchObject({
+      running: false,
+      connectionPhase: "exited",
+      statusUnknown: false,
+    });
+  });
+
   it("bounds an unresponsive close, retains the unknown session and unlocks other operations", async () => {
     vi.useFakeTimers();
     const { store, invoke } = fixture();

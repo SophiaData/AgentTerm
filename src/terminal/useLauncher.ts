@@ -27,6 +27,7 @@ export type ActiveSession = {
   titleSource: TitleSource;
   running: boolean;
   statusUnknown: boolean;
+  connectionPhase?: "connecting" | "ready" | "exited" | "error";
   exitReason: string | null;
   closeError: string | null;
 };
@@ -192,6 +193,7 @@ export function createSessionStore(invoke: Invoke) {
         titleSource: resolvedTitle ? "manual" : "default",
         running: true,
         statusUnknown: false,
+        connectionPhase: "connecting",
         exitReason: null,
         closeError: null,
       };
@@ -247,6 +249,7 @@ export function createSessionStore(invoke: Invoke) {
               ...s,
               running: false,
               statusUnknown: false,
+              connectionPhase: "exited",
               exitReason: reason,
             }
           : s,
@@ -259,23 +262,22 @@ export function createSessionStore(invoke: Invoke) {
     phase: "connecting" | "ready" | "exited" | "error",
   ) => {
     if (!state.sessions.some((session) => session.info.id === id)) return;
-    if (phase === "error") {
-      update({
-        sessions: state.sessions.map((session) =>
-          session.info.id === id
-            ? { ...session, statusUnknown: true }
-            : session,
-        ),
-      });
-    } else if (phase === "ready") {
-      update({
-        sessions: state.sessions.map((session) =>
-          session.info.id === id
-            ? { ...session, statusUnknown: false }
-            : session,
-        ),
-      });
-    }
+    update({
+      sessions: state.sessions.map((session) =>
+        session.info.id === id
+          ? {
+              ...session,
+              connectionPhase: phase,
+              statusUnknown:
+                phase === "error"
+                  ? true
+                  : phase === "ready"
+                    ? false
+                    : session.statusUnknown,
+            }
+          : session,
+      ),
+    });
   };
 
   /**
@@ -305,6 +307,7 @@ export function createSessionStore(invoke: Invoke) {
             },
             running: true,
             statusUnknown: false,
+            connectionPhase: session.connectionPhase ?? "connecting",
             exitReason: null,
           };
         }
@@ -313,6 +316,7 @@ export function createSessionStore(invoke: Invoke) {
               ...session,
               running: false,
               statusUnknown: false,
+              connectionPhase: "exited",
               exitReason: session.exitReason ?? "后端会话已结束",
             }
           : session;
@@ -325,6 +329,7 @@ export function createSessionStore(invoke: Invoke) {
           titleSource: info.title?.trim() ? "manual" : "default",
           running: true,
           statusUnknown: false,
+          connectionPhase: "connecting",
           exitReason: null,
           closeError: null,
         });

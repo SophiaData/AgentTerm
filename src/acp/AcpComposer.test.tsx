@@ -395,6 +395,87 @@ describe("DSH composer input and attachments", () => {
     expect(complete).toHaveBeenCalledTimes(1);
   });
 
+  it("appends a manual handoff to the existing draft once without sending", async () => {
+    const p = { ...props(), projectPath: "E:\\项目" };
+    const complete = vi.fn();
+    const request = {
+      id: "manual-1",
+      sourceSessionId: "source",
+      sourceProjectPath: "E:\\项目",
+      targetSessionId: "one",
+      targetProjectPath: "e:/项目",
+      text: "【手动会话任务交接】\n请核对后发送",
+      validate: vi.fn(() => true),
+      complete,
+    };
+    const view = render(<AcpComposer {...p} />);
+    type("目标原有草稿");
+
+    view.rerender(<AcpComposer {...p} handoffDraft={request} />);
+    await waitFor(() =>
+      expect(input().value).toBe(
+        "目标原有草稿\n\n【手动会话任务交接】\n请核对后发送",
+      ),
+    );
+    expect(complete).toHaveBeenCalledExactlyOnceWith(true);
+    expect(p.onSendPrompt).not.toHaveBeenCalled();
+
+    view.rerender(<AcpComposer {...p} handoffDraft={request} />);
+    expect(input().value).toBe(
+      "目标原有草稿\n\n【手动会话任务交接】\n请核对后发送",
+    );
+    expect(complete).toHaveBeenCalledTimes(1);
+  });
+
+  it("waits for ACP readiness before inserting a manual handoff draft", async () => {
+    const p = { ...props(), projectPath: "E:\\项目" };
+    const complete = vi.fn();
+    const request = {
+      id: "manual-2",
+      sourceSessionId: "source",
+      sourceProjectPath: "E:\\项目",
+      targetSessionId: "one",
+      targetProjectPath: "E:\\项目",
+      text: "待放入草稿",
+      complete,
+    };
+    const view = render(
+      <AcpComposer {...p} phase="connecting" handoffDraft={request} />,
+    );
+    expect(complete).not.toHaveBeenCalled();
+
+    view.rerender(
+      <AcpComposer {...p} phase="ready" handoffDraft={request} />,
+    );
+    await waitFor(() => expect(input().value).toBe("待放入草稿"));
+    expect(complete).toHaveBeenCalledExactlyOnceWith(true);
+    expect(p.onSendPrompt).not.toHaveBeenCalled();
+  });
+
+  it.each(["mismatched-target", "rejected-validation"] as const)(
+    "completes a manual handoff as failed for %s",
+    (reason) => {
+      const p = { ...props(), projectPath: "E:\\项目" };
+      const complete = vi.fn();
+      const request = {
+        id: `manual-${reason}`,
+        sourceSessionId: "source",
+        sourceProjectPath: "E:\\项目",
+        targetSessionId:
+          reason === "mismatched-target" ? "another-session" : "one",
+        targetProjectPath: "E:\\项目",
+        text: "不能放入",
+        validate: vi.fn(() => reason !== "rejected-validation"),
+        complete,
+      };
+      render(<AcpComposer {...p} handoffDraft={request} />);
+
+      expect(input().value).toBe("");
+      expect(complete).toHaveBeenCalledExactlyOnceWith(false);
+      expect(p.onSendPrompt).not.toHaveBeenCalled();
+    },
+  );
+
   it("navigates slash suggestions with arrow keys and runs the highlighted command", async () => {
     const p = { ...props(), modelBusy: true };
     render(<AcpComposer {...p} />);

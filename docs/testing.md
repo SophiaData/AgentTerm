@@ -1,5 +1,13 @@
 # Testing policy
 
+## 2026-12-30 · 普通手动会话草稿交接（任务 66，待 GitHub Actions）
+
+- 纯函数与对话框回归覆盖：Windows verbatim/大小写规范化与 POSIX 区分、来源/目标等待或关闭状态拒绝、跨项目/工作树与同会话拒绝、目标仅限 ACP、UTF-8 32 KiB 上限、空白说明、已有草稿不覆盖追加，以及预览不含本地绝对路径、终端输出、凭据或原生上下文。
+- 对话框回归覆盖：只列同项目或同工作树会话；用户必须显式选择一个就绪 ACP 目标并填写说明；未就绪、退出、非 ACP 目标禁用并显示原因；跨项目目标不出现；实时预览和确认传值；空白说明禁用；目标退出后已选目标与确认立即失效；Escape 取消。
+- ACP 输入区回归覆盖：对话 Composer 与 Raw 输入区都保留已有草稿并追加交接文字，一次请求只完成一次；连接中等待就绪，目标不匹配、项目不一致或 `validate()` 失败时以 `false` 完成；不调用 `onSendPrompt`、`acp_send_prompt` 或 `worktree_handoff`。Raw 输入区在 ACP 轮次忙时仍可编辑草稿，但发送保持禁用。
+- 会话与集成回归覆盖：`ActiveSession.connectionPhase` 记录 connecting/ready/error/exited；会话面板提供「交接任务」并遵循禁用态；`App` 明确选择同项目 ACP 目标、预览、确认后只切换目标并传递待放入请求，收到 `complete(true)` 后提示已放入；离开会话空间时取消待放入请求；目标退出后对话框立即禁用确认；不调用 `startHandoff`、`acp_send_prompt` 或 `worktree_handoff`。
+- 验证边界：本机不运行测试、构建、lint、格式、检查、安装或打包；完整验证交由独立 PR 的 GitHub Actions，macOS 保持暂停。测试只使用合成会话与草稿，不读取真实登录、终端输出、凭据、外部系统或其他工作树。
+
 ## 2026-12-30 · 移动审批真实浏览器交互验收（任务 64，待 GitHub Actions）
 
 - 复用 `scripts/check-mobile-https.py` 的真实临时 TLS daemon、双进程控制器、临时数据目录与随包移动页：默认无 `--browser` 时仍执行原 HTTPS、一次性配对、审批回执与撤销检查，`--bundled` 行为保持；传入 `--browser <playwright-probe-dir>` 后在最后一个撤销步骤之后追加真实浏览器验收。
