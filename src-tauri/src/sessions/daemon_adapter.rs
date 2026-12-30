@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Barrier, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -15,7 +15,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::daemon_checkpoint::{
-    DaemonCheckpointLifecycle, DaemonCheckpointStore, DaemonSessionCheckpoint, bounded_error,
+    DaemonCheckpointLifecycle, DaemonCheckpointStore, DaemonSessionCheckpoint,
+    safe_error_summary,
 };
 use super::pty_process::{Utf8Stream, trim_buffer_front};
 use super::{
@@ -30,6 +31,8 @@ use crate::tools::{is_windows_batch, windows_cmd_executable};
 pub(super) const DAEMON_PTY_ENV: &str = "AGENTTERM_DESKTOP_DAEMON_PTY";
 const MAX_INPUT_REQUEST_BYTES: usize = 16 * 1024;
 const SNAPSHOT_EXIT_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
+const CHECKPOINT_COALESCE_DELAY: Duration = Duration::from_millis(250);
+const CHECKPOINT_WRITER_RUNNING: u64 = 1 << 63;
 
 fn parse_daemon_pty_switch(value: Option<&str>) -> Result<bool, String> {
     let normalized = value.map(|value| value.trim().to_ascii_lowercase());
@@ -44,19 +47,31 @@ fn parse_daemon_pty_switch(value: Option<&str>) -> Result<bool, String> {
 ///
 /// The switch is default-off. ACP (`dsh`) and all other non-direct paths never
 /// enter the daemon adapter.
-pub(super) fn route_through_daemon(tool_id: &str) -> Result<bool, String> {
-    if !matches!(tool_id, "claude" | "codex" | "agy") {
-        return Ok(false);
-    }
+pub(super) fn daemon_tool_supported(tool_id: &str) -> bool {
+    matches!(tool_id, "claude" | "codex" | "agy")
+}
+
+pub(super) fn daemon_reattach_gate(value: Option<&str>) -> Result<bool, String> {
+    parse_daemon_pty_switch(value)
+}
+
+pub(super) fn daemon_pty_opt_in() -> Result<bool, String> {
     match std::env::var(DAEMON_PTY_ENV) {
-        Ok(value) => parse_daemon_pty_switch(Some(&value)),
+        Ok(value) => daemon_reattach_gate(Some(&value)),
         Err(std::env::VarError::NotPresent) => Ok(false),
         Err(std::env::VarError::NotUnicode(_)) => Err(format!("{DAEMON_PTY_ENV} 不是有效文本")),
     }
 }
 
+pub(super) fn route_through_daemon(tool_id: &str) -> Result<bool, String> {
+    if !daemon_tool_supported(tool_id) {
+        return Ok(false);
+    }
+    daemon_pty_opt_in()
+}
+
 pub(super) trait DaemonPtyBackend: Send + Sync {
-    fn ensure_capability(&self) -> Result<(), String>;
+    fn ensure_capability(&self) -> Result<String, String>;
     fn rpc(&self, method: &str, params: Value) -> Result<Value, String>;
     fn subscribe(
         &self,
@@ -71,6 +86,7 @@ pub(super) trait DaemonPtyStream: Send {
 }
 
 pub(super) struct SubscribedDaemonPty {
+    pub daemon_id: String,
     pub subscription: BackgroundPtySubscription,
     pub stream: Box<dyn DaemonPtyStream>,
 }
@@ -92,7 +108,7 @@ impl DaemonPtyStream for RealDaemonPtyStream {
 }
 
 impl DaemonPtyBackend for RealDaemonPtyBackend {
-    fn ensure_capability(&self) -> Result<(), String> {
+    fn ensure_capability(&self) -> Result<String, String> {
         daemon_client::require_background_pty()
     }
 
@@ -105,8 +121,10 @@ impl DaemonPtyBackend for RealDaemonPtyBackend {
         session_id: &str,
         after_offset: u64,
     ) -> Result<SubscribedDaemonPty, DaemonPtyStreamError> {
-        let (connection, subscription) = DaemonPtyConnection::subscribe(session_id, after_offset)?;
+        let (connection, subscription, daemon_id) =
+            DaemonPtyConnection::subscribe(session_id, after_offset)?;
         Ok(SubscribedDaemonPty {
+            daemon_id,
             subscription,
             stream: Box::new(RealDaemonPtyStream { connection }),
         })
@@ -141,6 +159,7 @@ pub(super) struct DaemonPtyStartRequest {
     pub cli_session_id: Option<String>,
     pub title: Option<String>,
     pub worktree_id: Option<String>,
+    pub daemon_id: Option<String>,
 }
 
 #[derive(Default)]
@@ -186,6 +205,8 @@ pub(super) struct DaemonPtySessions {
     sessions: Arc<Mutex<HashMap<String, Arc<DaemonSession>>>>,
     checkpoint: Arc<Mutex<Option<DaemonCheckpointStore>>>,
     event_sink: Arc<Mutex<Option<Arc<dyn SessionEventSink>>>>,
+    checkpoint_generation: Arc<AtomicU64>,
+    checkpoint_persist_guard: Arc<Mutex<()>>,
 }
 
 impl Default for DaemonPtySessions {
@@ -195,6 +216,8 @@ impl Default for DaemonPtySessions {
             sessions: Arc::new(Mutex::new(HashMap::new())),
             checkpoint: Arc::new(Mutex::new(None)),
             event_sink: Arc::new(Mutex::new(None)),
+            checkpoint_generation: Arc::new(AtomicU64::new(0)),
+            checkpoint_persist_guard: Arc::new(Mutex::new(())),
         }
     }
 }
@@ -229,6 +252,8 @@ impl DaemonPtySessions {
             sessions: Arc::new(Mutex::new(HashMap::new())),
             checkpoint: Arc::new(Mutex::new(None)),
             event_sink: Arc::new(Mutex::new(None)),
+            checkpoint_generation: Arc::new(AtomicU64::new(0)),
+            checkpoint_persist_guard: Arc::new(Mutex::new(())),
         }
     }
 
@@ -285,11 +310,12 @@ impl DaemonPtySessions {
 
     pub(super) fn start_with_sink(
         &self,
-        request: DaemonPtyStartRequest,
+        mut request: DaemonPtyStartRequest,
         sink: Arc<dyn SessionEventSink>,
     ) -> Result<SessionInfo, String> {
         let _ = self.configure_event_sink(Arc::clone(&sink));
-        self.backend.ensure_capability()?;
+        let daemon_id = self.backend.ensure_capability()?;
+        request.daemon_id = Some(daemon_id);
         if self.contains(&request.session_id) {
             return Err("会话已存在，请换一个会话再启动".to_string());
         }
@@ -332,7 +358,7 @@ impl DaemonPtySessions {
         let subscribed = match self.backend.subscribe(&request.session_id, 0) {
             Ok(subscribed) => subscribed,
             Err(error) if is_exited_subscription_error(&error) => {
-                return self.finish_fast_exit(request, error, sink);
+                return self.finish_fast_exit(request, started, error, sink);
             }
             Err(error) => {
                 let failure = format!("无法订阅后台 PTY 输出流：{error}");
@@ -344,6 +370,17 @@ impl DaemonPtySessions {
                 ));
             }
         };
+        if !daemon_ids_equal(
+            request.daemon_id.as_deref().unwrap_or_default(),
+            &subscribed.daemon_id,
+        ) {
+            return Err(self.cleanup_failed_start(
+                &request.session_id,
+                &request,
+                "后台 PTY 订阅连接的 daemonId 不一致".to_string(),
+                true,
+            ));
+        }
         let subscription = subscribed.subscription;
         if subscription.session.session_id != request.session_id {
             return Err(self.cleanup_failed_start(
@@ -425,12 +462,7 @@ impl DaemonPtySessions {
                 sessions.remove(&request.session_id);
             }
             let failure = format!("无法保存后台 PTY 会话 checkpoint：{error}");
-            return Err(self.cleanup_failed_start(
-                &request.session_id,
-                &request,
-                failure,
-                false,
-            ));
+            return Err(self.cleanup_failed_start(&request.session_id, &request, failure, false));
         }
         let thread_session = Arc::clone(&session);
         let thread_owner = self.clone();
@@ -471,6 +503,7 @@ impl DaemonPtySessions {
     fn finish_fast_exit(
         &self,
         request: DaemonPtyStartRequest,
+        started: BackgroundPtySession,
         subscribe_error: DaemonPtyStreamError,
         sink: Arc<dyn SessionEventSink>,
     ) -> Result<SessionInfo, String> {
@@ -503,6 +536,43 @@ impl DaemonPtySessions {
                     ));
                 }
             };
+        let current_daemon_id = match self.backend.ensure_capability() {
+            Ok(daemon_id) => daemon_id,
+            Err(error) => {
+                let failure = format!("后台 PTY 快速退出后无法复核 daemonId：{error}");
+                return Err(self.cleanup_failed_start(
+                    &started.session_id,
+                    &request,
+                    failure,
+                    true,
+                ));
+            }
+        };
+        if !daemon_ids_equal(
+            request.daemon_id.as_deref().unwrap_or_default(),
+            &current_daemon_id,
+        ) {
+            return Err(self.cleanup_failed_start(
+                &started.session_id,
+                &request,
+                "后台 PTY 快速退出后的 daemonId 与启动实例不一致".to_string(),
+                true,
+            ));
+        }
+        if started.session_id != request.session_id
+            || snapshot.session.session_id != request.session_id
+            || started.pid.is_none()
+            || snapshot.session.pid != started.pid
+            || snapshot.session.created_at_ms != started.created_at_ms
+        {
+            return Err(self.cleanup_failed_start(
+                &started.session_id,
+                &request,
+                "后台 PTY 快速退出快照身份不匹配（sessionId、PID 或 createdAtMs 与刚启动会话不一致）"
+                    .to_string(),
+                true,
+            ));
+        }
         if snapshot.session.state != BackgroundPtyState::Exited {
             let failure = format!("无法订阅后台 PTY 输出流：{subscribe_error}");
             return Err(self.cleanup_failed_start(&request.session_id, &request, failure, true));
@@ -684,7 +754,7 @@ impl DaemonPtySessions {
             mark_failed_state(&mut state, reason);
             state.snapshot_trusted = false;
             state.checkpoint.lifecycle_state = DaemonCheckpointLifecycle::StopFailed;
-            state.checkpoint.error_summary = bounded_error(reason);
+            state.checkpoint.error_summary = safe_error_summary(reason);
             state.checkpoint.output_offset = state.raw_offset;
             existing.shared.changed.notify_all();
             return Ok(());
@@ -697,7 +767,7 @@ impl DaemonPtySessions {
         state.checkpoint.session_id = session_id.to_string();
         state.checkpoint.daemon_session_id = session_id.to_string();
         state.checkpoint.lifecycle_state = DaemonCheckpointLifecycle::StopFailed;
-        state.checkpoint.error_summary = bounded_error(reason);
+        state.checkpoint.error_summary = safe_error_summary(reason);
         state.checkpoint.output_offset = state.raw_offset;
         let session = Arc::new(DaemonSession {
             shared: Arc::new(SharedDaemonState {
@@ -718,11 +788,106 @@ impl DaemonPtySessions {
         self.checkpoint.lock().ok().and_then(|slot| slot.clone())
     }
 
+    fn schedule_checkpoint(&self) {
+        if self.checkpoint_store().is_none() {
+            return;
+        }
+        let should_spawn = loop {
+            let current = self.checkpoint_generation.load(Ordering::Acquire);
+            let generation = current & !CHECKPOINT_WRITER_RUNNING;
+            let next_generation = generation.wrapping_add(1) & !CHECKPOINT_WRITER_RUNNING;
+            let should_spawn = current & CHECKPOINT_WRITER_RUNNING == 0;
+            let next = if should_spawn {
+                next_generation | CHECKPOINT_WRITER_RUNNING
+            } else {
+                next_generation
+            };
+            if self
+                .checkpoint_generation
+                .compare_exchange_weak(current, next, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+            {
+                break should_spawn;
+            }
+        };
+        if !should_spawn {
+            return;
+        }
+        let owner = self.clone();
+        let spawned = thread::Builder::new()
+            .name("agentterm-daemon-checkpoint".to_string())
+            .spawn(move || owner.run_checkpoint_writer());
+        if let Err(error) = spawned {
+            self.clear_checkpoint_writer_running();
+            eprintln!("AgentTerm could not spawn coalesced daemon checkpoint writer: {error}");
+            if let Err(error) = self.persist_checkpoint() {
+                eprintln!(
+                    "AgentTerm could not persist daemon checkpoint after writer spawn failure: {error}"
+                );
+            }
+        }
+    }
+
+    fn clear_checkpoint_writer_running(&self) {
+        loop {
+            let current = self.checkpoint_generation.load(Ordering::Acquire);
+            if current & CHECKPOINT_WRITER_RUNNING == 0 {
+                return;
+            }
+            let next = current & !CHECKPOINT_WRITER_RUNNING;
+            if self
+                .checkpoint_generation
+                .compare_exchange(current, next, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+            {
+                return;
+            }
+        }
+    }
+
+    fn run_checkpoint_writer(&self) {
+        loop {
+            thread::sleep(CHECKPOINT_COALESCE_DELAY);
+            let target = self.checkpoint_generation.load(Ordering::Acquire)
+                & !CHECKPOINT_WRITER_RUNNING;
+            if let Err(error) = self.persist_checkpoint() {
+                eprintln!("AgentTerm could not persist coalesced daemon checkpoint: {error}");
+            }
+            if self
+                .checkpoint_generation
+                .compare_exchange(
+                    target | CHECKPOINT_WRITER_RUNNING,
+                    target,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                )
+                .is_ok()
+            {
+                return;
+            }
+        }
+    }
+
     fn persist_checkpoint(&self) -> Result<(), String> {
-        self.persist_checkpoint_removing(None)
+        let _guard = self
+            .checkpoint_persist_guard
+            .lock()
+            .map_err(|_| "桌面 daemon 会话 checkpoint 写锁暂时不可用".to_string())?;
+        self.persist_checkpoint_removing_unlocked(None)
     }
 
     fn persist_checkpoint_removing(&self, removed_id: Option<&str>) -> Result<(), String> {
+        let _guard = self
+            .checkpoint_persist_guard
+            .lock()
+            .map_err(|_| "桌面 daemon 会话 checkpoint 写锁暂时不可用".to_string())?;
+        self.persist_checkpoint_removing_unlocked(removed_id)
+    }
+
+    fn persist_checkpoint_removing_unlocked(
+        &self,
+        removed_id: Option<&str>,
+    ) -> Result<(), String> {
         let Some(store) = self.checkpoint_store() else {
             return Ok(());
         };
@@ -748,7 +913,10 @@ impl DaemonPtySessions {
                     .state
                     .lock()
                     .map_err(|_| "无法读取后台 PTY 会话 checkpoint 状态".to_string())?;
-                by_id.insert(state.checkpoint.session_id.clone(), state.checkpoint.clone());
+                by_id.insert(
+                    state.checkpoint.session_id.clone(),
+                    state.checkpoint.clone(),
+                );
             }
             let mut items = by_id.into_values().collect::<Vec<_>>();
             items.sort_by(|left, right| left.session_id.cmp(&right.session_id));
@@ -770,7 +938,8 @@ impl DaemonPtySessions {
     ) -> Result<Arc<DaemonSession>, String> {
         let checkpoint = DaemonSessionCheckpoint {
             lifecycle_state: DaemonCheckpointLifecycle::StopFailed,
-            error_summary: bounded_error(reason),
+            lifecycle_ended_at_ms: None,
+            error_summary: safe_error_summary(reason),
             ..item.clone()
         };
         let mut state = new_session_state_from_checkpoint(
@@ -781,16 +950,14 @@ impl DaemonPtySessions {
         state.info.reattached = Some(reattached);
         state.info.replay_gap = Some(false);
         state.info.daemon_failure_reason = Some(
-            "后台会话停止未确认，输入已封锁；后台状态待核实，本地缓冲不代表最终结果"
-                .to_string(),
+            "后台会话停止未确认，输入已封锁；后台状态待核实，本地缓冲不代表最终结果".to_string(),
         );
         state.info.reattach_notice = Some(
             "已发现后台停止未确认会话，保留封锁状态；未伪造退出，停止或移除仍受 daemon 校验约束"
                 .to_string(),
         );
-        state.local_status = LocalStatus::Failed(
-            "后台会话停止未确认，输入已封锁；后台状态待核实".to_string(),
-        );
+        state.local_status =
+            LocalStatus::Failed("后台会话停止未确认，输入已封锁；后台状态待核实".to_string());
         state.input_blocked = true;
         state.snapshot_trusted = true;
         Ok(Arc::new(DaemonSession {
@@ -809,12 +976,7 @@ impl DaemonPtySessions {
         reason: &str,
         project_path: &str,
     ) -> Result<Arc<DaemonSession>, String> {
-        let reason = bounded_error(reason).unwrap_or_else(|| "后台会话状态未知".to_string());
-        let checkpoint = DaemonSessionCheckpoint {
-            lifecycle_state: DaemonCheckpointLifecycle::Unknown,
-            error_summary: Some(reason.clone()),
-            ..item.clone()
-        };
+        let checkpoint = unknown_checkpoint(item, reason);
         let mut state = new_session_state_from_checkpoint(
             checkpoint,
             BackgroundPtyState::Running,
@@ -822,11 +984,11 @@ impl DaemonPtySessions {
         );
         state.info.reattached = Some(false);
         state.info.replay_gap = None;
-        state.info.daemon_failure_reason = Some(reason.clone());
+        state.info.daemon_failure_reason = Some(reason.to_string());
         state.info.reattach_notice = Some(format!(
             "无法确认后台会话（{reason}）；未伪造退出，终端状态需人工核实"
         ));
-        state.local_status = LocalStatus::Failed(reason.clone());
+        state.local_status = LocalStatus::Failed(reason.to_string());
         state.input_blocked = true;
         state.snapshot_trusted = false;
         Ok(Arc::new(DaemonSession {
@@ -855,23 +1017,16 @@ impl DaemonPtySessions {
         validate: impl Fn(&DaemonSessionCheckpoint) -> Result<PathBuf, String>,
         sink: Option<Arc<dyn SessionEventSink>>,
     ) -> Result<Vec<DaemonSessionCheckpoint>, String> {
-        let sink = sink.or_else(|| {
-            self.event_sink
-                .lock()
-                .ok()
-                .and_then(|slot| slot.clone())
-        });
+        let sink = sink.or_else(|| self.event_sink.lock().ok().and_then(|slot| slot.clone()));
         let (revision, saved) = store.snapshot()?;
         let capability = self.backend.ensure_capability();
+        let capability_daemon_id = capability.as_ref().ok().cloned();
         let listed = match &capability {
-            Ok(()) => self
+            Ok(_) => self
                 .backend
                 .rpc(protocol::BACKGROUND_PTY_LIST, Value::Null)
                 .and_then(|value| {
-                    decode_rpc_result::<Vec<BackgroundPtySession>>(
-                        value,
-                        "BackgroundPtySessions",
-                    )
+                    decode_rpc_result::<Vec<BackgroundPtySession>>(value, "BackgroundPtySessions")
                 }),
             Err(error) => Err(error.clone()),
         };
@@ -884,10 +1039,25 @@ impl DaemonPtySessions {
             Err(_) => HashMap::new(),
         };
         let mut next = Vec::with_capacity(saved.len());
-        let mut installed =
-            Vec::<(String, Arc<DaemonSession>, Option<(String, Box<dyn DaemonPtyStream>)>)>::new();
+        let mut installed = Vec::<(
+            String,
+            Arc<DaemonSession>,
+            Option<(String, Box<dyn DaemonPtyStream>)>,
+        )>::new();
 
         for item in saved {
+            if !daemon_tool_supported(&item.tool_id) {
+                let reason = "会话工具不是 daemon PTY 支持范围".to_string();
+                let checkpoint = unknown_checkpoint(&item, &reason);
+                let session = self.install_unknown_checkpoint(
+                    &checkpoint,
+                    &reason,
+                    &item.project_path,
+                )?;
+                installed.push((item.session_id.clone(), session, None));
+                next.push(checkpoint);
+                continue;
+            }
             if item.lifecycle_state == DaemonCheckpointLifecycle::Exited {
                 let mut ended = item;
                 if ended.lifecycle_ended_at_ms.is_none() {
@@ -900,11 +1070,7 @@ impl DaemonPtySessions {
                 Ok(path) => path,
                 Err(reason) => {
                     let state_reason = format!("会话元数据校验失败：{reason}");
-                    let checkpoint = DaemonSessionCheckpoint {
-                        lifecycle_state: DaemonCheckpointLifecycle::Unknown,
-                        error_summary: bounded_error(&state_reason),
-                        ..item.clone()
-                    };
+                    let checkpoint = unknown_checkpoint(&item, &state_reason);
                     let session = self.install_unknown_checkpoint(
                         &checkpoint,
                         &state_reason,
@@ -916,6 +1082,21 @@ impl DaemonPtySessions {
                 }
             };
             let launch_path_text = launch_path.to_string_lossy().into_owned();
+            if capability_daemon_id
+                .as_deref()
+                .is_none_or(|daemon_id| !daemon_ids_equal(&item.daemon_id, daemon_id))
+            {
+                let reason = "daemonId 与 checkpoint 不匹配".to_string();
+                let checkpoint = unknown_checkpoint(&item, &reason);
+                let session = self.install_unknown_checkpoint(
+                    &checkpoint,
+                    &reason,
+                    &launch_path_text,
+                )?;
+                installed.push((item.session_id.clone(), session, None));
+                next.push(checkpoint);
+                continue;
+            }
             let daemon_match = daemon_by_id.get(&item.daemon_session_id).filter(|daemon| {
                 daemon.pid.is_some()
                     && daemon.created_at_ms == item.created_at_ms
@@ -929,11 +1110,7 @@ impl DaemonPtySessions {
                 } else {
                     "daemon 会话缺失，或 PID/createdAtMs 与 checkpoint 不匹配".to_string()
                 };
-                let checkpoint = DaemonSessionCheckpoint {
-                    lifecycle_state: DaemonCheckpointLifecycle::Unknown,
-                    error_summary: bounded_error(&reason),
-                    ..item.clone()
-                };
+                let checkpoint = unknown_checkpoint(&item, &reason);
                 let session =
                     self.install_unknown_checkpoint(&checkpoint, &reason, &launch_path_text)?;
                 installed.push((item.session_id.clone(), session, None));
@@ -946,11 +1123,7 @@ impl DaemonPtySessions {
                     "checkpoint 输出偏移 {} 超过 daemon 当前偏移 {}",
                     item.output_offset, daemon.offset
                 );
-                let checkpoint = DaemonSessionCheckpoint {
-                    lifecycle_state: DaemonCheckpointLifecycle::Unknown,
-                    error_summary: bounded_error(&reason),
-                    ..item.clone()
-                };
+                let checkpoint = unknown_checkpoint(&item, &reason);
                 let session =
                     self.install_unknown_checkpoint(&checkpoint, &reason, &launch_path_text)?;
                 installed.push((item.session_id.clone(), session, None));
@@ -959,23 +1132,55 @@ impl DaemonPtySessions {
             }
             match daemon.state {
                 BackgroundPtyState::Exited => {
-                    let mut exited = item;
-                    exited.lifecycle_state = DaemonCheckpointLifecycle::Exited;
-                    exited.lifecycle_ended_at_ms = Some(
-                        crate::session_history::now_ms().max(exited.lifecycle_started_at_ms),
-                    );
-                    exited.error_summary = None;
-                    exited.daemon_pid = daemon.pid;
-                    next.push(exited);
+                    let snapshot = self
+                        .backend
+                        .rpc(
+                            protocol::BACKGROUND_PTY_SNAPSHOT,
+                            json!({ "sessionId": item.daemon_session_id }),
+                        )
+                        .and_then(|value| {
+                            decode_rpc_result::<BackgroundPtySnapshot>(
+                                value,
+                                "BackgroundPtySnapshot",
+                            )
+                        })
+                        .and_then(|snapshot| {
+                            validate_exited_snapshot(&item, &daemon, &snapshot)
+                                .map(|offset| (snapshot, offset))
+                        });
+                    match snapshot {
+                        Ok((snapshot, final_offset)) => {
+                            let mut exited = item;
+                            exited.lifecycle_state = DaemonCheckpointLifecycle::Exited;
+                            exited.lifecycle_ended_at_ms =
+                                Some(crate::session_history::now_ms().max(exited.lifecycle_started_at_ms));
+                            exited.error_summary = None;
+                            exited.daemon_pid = snapshot.session.pid;
+                            exited.output_offset = final_offset;
+                            next.push(exited);
+                        }
+                        Err(reason) => {
+                            let reason = format!("后台退出快照不可信：{reason}");
+                            let checkpoint = unknown_checkpoint(&item, &reason);
+                            let session = self.install_unknown_checkpoint(
+                                &checkpoint,
+                                &reason,
+                                &launch_path_text,
+                            )?;
+                            installed.push((item.session_id.clone(), session, None));
+                            next.push(checkpoint);
+                        }
+                    }
                 }
                 BackgroundPtyState::StopFailed => {
                     let reason = daemon
                         .stop_error
                         .as_deref()
-                        .and_then(bounded_error)
+                        .and_then(safe_error_summary)
                         .unwrap_or_else(|| "后台会话停止未确认".to_string());
                     let checkpoint = DaemonSessionCheckpoint {
                         lifecycle_state: DaemonCheckpointLifecycle::StopFailed,
+                        lifecycle_ended_at_ms: None,
                         error_summary: Some(reason.clone()),
                         daemon_pid: daemon.pid,
                         ..item.clone()
@@ -1018,18 +1223,14 @@ impl DaemonPtySessions {
                     next.push(checkpoint);
                 }
                 BackgroundPtyState::Running => {
-                    let subscribed = match self.backend.subscribe(
-                        &item.daemon_session_id,
-                        daemon.replay_start_offset,
-                    ) {
+                    let subscribed = match self
+                        .backend
+                        .subscribe(&item.daemon_session_id, daemon.replay_start_offset)
+                    {
                         Ok(subscribed) => subscribed,
                         Err(error) => {
                             let reason = format!("后台 PTY 订阅失败：{error}");
-                            let checkpoint = DaemonSessionCheckpoint {
-                                lifecycle_state: DaemonCheckpointLifecycle::Unknown,
-                                error_summary: bounded_error(&reason),
-                                ..item.clone()
-                            };
+                            let checkpoint = unknown_checkpoint(&item, &reason);
                             let session = self.install_unknown_checkpoint(
                                 &checkpoint,
                                 &reason,
@@ -1040,12 +1241,14 @@ impl DaemonPtySessions {
                             continue;
                         }
                     };
+                    let subscribed_daemon_id = subscribed.daemon_id;
                     let subscription = subscribed.subscription;
                     let identity_ok = subscription.session.session_id == item.daemon_session_id
                         && subscription.session.state == BackgroundPtyState::Running
                         && subscription.session.pid.is_some()
                         && subscription.session.pid == daemon.pid
                         && subscription.session.created_at_ms == daemon.created_at_ms
+                        && daemon_ids_equal(&item.daemon_id, &subscribed_daemon_id)
                         && subscription.requested_offset == Some(daemon.replay_start_offset)
                         && subscription.session.offset >= daemon.offset;
                     let bytes = if identity_ok {
@@ -1059,21 +1262,16 @@ impl DaemonPtySessions {
                                 .output_end_offset
                                 .saturating_sub(subscription.output_start_offset)
                     });
-                    let offset_ok = subscription.output_end_offset
-                        == subscription.session.offset
+                    let offset_ok = subscription.output_end_offset == subscription.session.offset
                         && subscription.output_start_offset <= subscription.output_end_offset
                         && subscription.output_start_offset
                             >= subscription.session.replay_start_offset
                         && item.output_offset <= subscription.output_end_offset;
                     if !identity_ok || !length_ok || !offset_ok {
-                        let reason = bytes.err().unwrap_or_else(|| {
-                            "daemon 重附着窗口身份或偏移不一致".to_string()
-                        });
-                        let checkpoint = DaemonSessionCheckpoint {
-                            lifecycle_state: DaemonCheckpointLifecycle::Unknown,
-                            error_summary: bounded_error(&reason),
-                            ..item.clone()
-                        };
+                        let reason = bytes
+                            .err()
+                            .unwrap_or_else(|| "daemon 重附着窗口身份或偏移不一致".to_string());
+                        let checkpoint = unknown_checkpoint(&item, &reason);
                         let session = self.install_unknown_checkpoint(
                             &checkpoint,
                             &reason,
@@ -1224,9 +1422,7 @@ impl DaemonPtySessions {
                 .lock()
                 .map_err(|_| "无法读取后台 PTY 会话状态".to_string())?;
             if let LocalStatus::Failed(reason) = &state.local_status {
-                if state.daemon_state == BackgroundPtyState::StopFailed
-                    && state.snapshot_trusted
-                {
+                if state.daemon_state == BackgroundPtyState::StopFailed && state.snapshot_trusted {
                     return Ok(Some(local_snapshot(&state, false)));
                 }
                 return Err(format!("后台 PTY 输出流失败：{reason}"));
@@ -1372,8 +1568,7 @@ impl DaemonPtySessions {
                 .map_err(|_| "无法读取后台 PTY 会话状态".to_string())?;
             if !matches!(&state.local_status, LocalStatus::Running) {
                 if matches!(&state.local_status, LocalStatus::Failed(_))
-                    && (state.input_blocked
-                        || state.daemon_state == BackgroundPtyState::StopFailed)
+                    && (state.input_blocked || state.daemon_state == BackgroundPtyState::StopFailed)
                 {
                     return Err(INPUT_BLOCKED.to_string());
                 }
@@ -1455,11 +1650,8 @@ impl DaemonPtySessions {
             json!({ "sessionId": session_id }),
         ) {
             Ok(value) => {
-                let stopped = decode_rpc_result::<BackgroundPtySession>(
-                    value,
-                    "BackgroundPtySession",
-                )
-                .ok();
+                let stopped =
+                    decode_rpc_result::<BackgroundPtySession>(value, "BackgroundPtySession").ok();
                 if let Ok(mut state) = session.shared.state.lock() {
                     if let Some(stopped) = stopped {
                         state.raw_offset = state.raw_offset.max(stopped.offset);
@@ -1492,7 +1684,7 @@ impl DaemonPtySessions {
                     state.local_status =
                         LocalStatus::Failed("后台会话停止未确认，后台状态待核实".to_string());
                     state.checkpoint.lifecycle_state = DaemonCheckpointLifecycle::StopFailed;
-                    state.checkpoint.error_summary = bounded_error(&error);
+                    state.checkpoint.error_summary = safe_error_summary(&error);
                     state.info.daemon_failure_reason =
                         Some("后台会话停止未确认，输入已封锁；后台状态待核实".to_string());
                 }
@@ -1568,10 +1760,16 @@ impl DaemonPtySessions {
     }
 
     pub(super) fn live_ids(&self) -> Vec<String> {
-        self.list_live()
-            .into_iter()
-            .map(|info| info.id)
-            .collect()
+        self.list_live().into_iter().map(|info| info.id).collect()
+    }
+}
+
+fn unknown_checkpoint(item: &DaemonSessionCheckpoint, reason: &str) -> DaemonSessionCheckpoint {
+    DaemonSessionCheckpoint {
+        lifecycle_state: DaemonCheckpointLifecycle::Unknown,
+        lifecycle_ended_at_ms: None,
+        error_summary: safe_error_summary(reason),
+        ..item.clone()
     }
 }
 
@@ -1583,6 +1781,7 @@ fn new_session_state(
     let checkpoint = DaemonSessionCheckpoint {
         session_id: request.session_id.clone(),
         daemon_session_id: request.session_id.clone(),
+        daemon_id: request.daemon_id.clone().unwrap_or_default(),
         title: request.title.clone(),
         tool_id: request.tool_id.clone(),
         tool_name: request.tool_name.clone(),
@@ -1601,11 +1800,7 @@ fn new_session_state(
         },
         error_summary: None,
     };
-    new_session_state_from_checkpoint(
-        checkpoint,
-        daemon_state,
-        request.project_path.clone(),
-    )
+    new_session_state_from_checkpoint(checkpoint, daemon_state, request.project_path.clone())
 }
 
 fn new_session_state_from_checkpoint(
@@ -1655,7 +1850,7 @@ fn mark_failed_state(state: &mut DaemonSessionState, reason: &str) {
     state.input_blocked = true;
     state.info.daemon_failure_reason = Some(reason.to_string());
     state.checkpoint.lifecycle_state = DaemonCheckpointLifecycle::StopFailed;
-    state.checkpoint.error_summary = bounded_error(reason);
+    state.checkpoint.error_summary = safe_error_summary(reason);
     state.checkpoint.output_offset = state.raw_offset;
     state.snapshot_trusted = false;
 }
@@ -1693,6 +1888,53 @@ fn append_output(state: &mut DaemonSessionState, text: &str) {
     state.output.end_offset = state.output.end_offset.saturating_add(text.len() as u64);
     state.output.data.push_str(text);
     trim_buffer_front(&mut state.output.data, MAX_BUFFER_CHARS);
+}
+
+fn daemon_ids_equal(left: &str, right: &str) -> bool {
+    let left = left.as_bytes();
+    let right = right.as_bytes();
+    if left.len() != right.len() {
+        return false;
+    }
+    let mut difference = 0_u8;
+    for (left, right) in left.iter().zip(right) {
+        difference |= left ^ right;
+    }
+    difference == 0
+}
+
+fn validate_exited_snapshot(
+    item: &DaemonSessionCheckpoint,
+    daemon: &BackgroundPtySession,
+    snapshot: &BackgroundPtySnapshot,
+) -> Result<u64, String> {
+    let session = &snapshot.session;
+    if session.session_id != item.daemon_session_id
+        || session.state != BackgroundPtyState::Exited
+        || session.pid.is_none()
+        || session.pid != daemon.pid
+        || session.created_at_ms != daemon.created_at_ms
+        || session.created_at_ms != item.created_at_ms
+        || session.offset != daemon.offset
+        || session.replay_start_offset != daemon.replay_start_offset
+    {
+        return Err("身份、状态或最终偏移不一致".to_string());
+    }
+    if session.offset < item.output_offset {
+        return Err("最终偏移早于 checkpoint 偏移".to_string());
+    }
+    let bytes = decode_output_base64(&snapshot.output_base64)?;
+    if bytes.len() != session.replay_bytes {
+        return Err("回放长度与 replayBytes 不一致".to_string());
+    }
+    if session
+        .replay_start_offset
+        .checked_add(bytes.len() as u64)
+        != Some(session.offset)
+    {
+        return Err("回放窗口与最终偏移不一致".to_string());
+    }
+    Ok(session.offset)
 }
 
 fn skip_leading_continuation(bytes: &[u8]) -> &[u8] {
@@ -1823,9 +2065,7 @@ fn run_subscription(
                     fail_session(&session, &owner, &sink, &session_id, failure);
                     return;
                 }
-                if let Err(error) = owner.persist_checkpoint() {
-                    eprintln!("AgentTerm could not persist daemon PTY output checkpoint: {error}");
-                }
+                owner.schedule_checkpoint();
             }
             Ok(Some(event)) if event.method == protocol::BACKGROUND_PTY_EXIT => {
                 match apply_exit_event(
@@ -2019,7 +2259,7 @@ fn fail_session(
         state.exit_emitted = true;
         state.snapshot_trusted = false;
         state.checkpoint.lifecycle_state = DaemonCheckpointLifecycle::StopFailed;
-        state.checkpoint.error_summary = bounded_error(&failure.message);
+        state.checkpoint.error_summary = safe_error_summary(&failure.message);
         state.checkpoint.output_offset = state.raw_offset;
         session.shared.changed.notify_all();
         if tail.is_empty() {
@@ -2169,11 +2409,14 @@ mod tests {
     }
 
     struct FakeBackend {
-        capability: Result<(), String>,
+        capability: Result<String, String>,
+        subsequent_capability: Mutex<Option<Result<String, String>>>,
+        subscribe_daemon_id: String,
         initial_output: Vec<u8>,
         reset_required: bool,
         subscribe_error: Mutex<Option<DaemonPtyStreamError>>,
         start_response_session_id: Mutex<Option<String>>,
+        snapshot_response_session_id: Mutex<Option<String>>,
         rpc_errors: Mutex<Vec<(String, String)>>,
         calls: Mutex<Vec<(String, Value)>>,
         event_senders: Mutex<Vec<Sender<FakeStreamEvent>>>,
@@ -2185,11 +2428,14 @@ mod tests {
     impl FakeBackend {
         fn new(initial_output: Vec<u8>) -> Arc<Self> {
             Arc::new(Self {
-                capability: Ok(()),
+                capability: Ok("daemon-test".to_string()),
+                subsequent_capability: Mutex::new(None),
+                subscribe_daemon_id: "daemon-test".to_string(),
                 initial_output,
                 reset_required: false,
                 subscribe_error: Mutex::new(None),
                 start_response_session_id: Mutex::new(None),
+                snapshot_response_session_id: Mutex::new(None),
                 rpc_errors: Mutex::new(Vec::new()),
                 calls: Mutex::new(Vec::new()),
                 event_senders: Mutex::new(Vec::new()),
@@ -2250,11 +2496,7 @@ mod tests {
             replay: &[u8],
         ) {
             let mut session = self.snapshot_state.lock().unwrap();
-            *session = synthetic_session_with_replay(
-                session_id,
-                output_offset,
-                replay.len(),
-            );
+            *session = synthetic_session_with_replay(session_id, output_offset, replay.len());
             session.state = state;
             session.pid = Some(pid);
             session.created_at_ms = created_at_ms;
@@ -2268,7 +2510,10 @@ mod tests {
     }
 
     impl DaemonPtyBackend for FakeBackend {
-        fn ensure_capability(&self) -> Result<(), String> {
+        fn ensure_capability(&self) -> Result<String, String> {
+            if let Some(capability) = self.subsequent_capability.lock().unwrap().take() {
+                return capability;
+            }
             self.capability.clone()
         }
 
@@ -2296,8 +2541,14 @@ mod tests {
                     )
                 }
                 protocol::BACKGROUND_PTY_SNAPSHOT => {
+                    let mut session = self.snapshot_state.lock().unwrap().clone();
+                    if let Some(session_id) =
+                        self.snapshot_response_session_id.lock().unwrap().clone()
+                    {
+                        session.session_id = session_id;
+                    }
                     let snapshot = BackgroundPtySnapshot {
-                        session: self.snapshot_state.lock().unwrap().clone(),
+                        session,
                         output_base64: BASE64.encode(&self.initial_output),
                     };
                     Ok(RpcResult::BackgroundPtySnapshot(snapshot).into_value())
@@ -2308,9 +2559,7 @@ mod tests {
                         .lock()
                         .unwrap()
                         .clone()
-                        .unwrap_or_else(|| {
-                            vec![self.snapshot_state.lock().unwrap().clone()]
-                        });
+                        .unwrap_or_else(|| vec![self.snapshot_state.lock().unwrap().clone()]);
                     Ok(RpcResult::BackgroundPtySessions(sessions).into_value())
                 }
                 protocol::BACKGROUND_PTY_INPUT => {
@@ -2353,10 +2602,7 @@ mod tests {
                 self.initial_output.clone()
             } else {
                 let start = after_offset.saturating_sub(replay_start) as usize;
-                self.initial_output
-                    .get(start..)
-                    .unwrap_or(&[])
-                    .to_vec()
+                self.initial_output.get(start..).unwrap_or(&[]).to_vec()
             };
             let output_end_offset = if self.corrupt_subscription_length {
                 session.offset.saturating_add(1)
@@ -2374,6 +2620,7 @@ mod tests {
                 reset_required,
             };
             Ok(SubscribedDaemonPty {
+                daemon_id: self.subscribe_daemon_id.clone(),
                 subscription,
                 stream: Box::new(FakeStream { receiver }),
             })
@@ -2421,6 +2668,7 @@ mod tests {
             cli_session_id: Some("cli-session-1".to_string()),
             title: Some("测试会话".to_string()),
             worktree_id: None,
+            daemon_id: Some("daemon-test".to_string()),
         }
     }
 
@@ -2455,8 +2703,7 @@ mod tests {
         panic!("条件在超时前未满足");
     }
 
-    static CHECKPOINT_SEQUENCE: std::sync::atomic::AtomicU64 =
-        std::sync::atomic::AtomicU64::new(0);
+    static CHECKPOINT_SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
     fn checkpoint_store(label: &str) -> (DaemonCheckpointStore, PathBuf) {
         let directory = std::env::temp_dir().join(format!(
@@ -2480,6 +2727,7 @@ mod tests {
         DaemonSessionCheckpoint {
             session_id: session_id.to_string(),
             daemon_session_id: session_id.to_string(),
+            daemon_id: "daemon-test".to_string(),
             title: Some("重附着测试".to_string()),
             tool_id: "codex".to_string(),
             tool_name: "Codex".to_string(),
@@ -2509,15 +2757,67 @@ mod tests {
         }
     }
 
+    fn fast_exit_backend() -> Arc<FakeBackend> {
+        let backend = FakeBackend::new(b"hello".to_vec());
+        *backend.subscribe_error.lock().unwrap() = Some(DaemonPtyStreamError {
+            kind: DaemonPtyStreamErrorKind::Rpc,
+            message: "后台 PTY 会话已退出".to_string(),
+            rpc_code: Some("SESSION_EXITED".to_string()),
+        });
+        {
+            let mut snapshot = backend.snapshot_state.lock().unwrap();
+            snapshot.state = BackgroundPtyState::Exited;
+            snapshot.offset = 5;
+            snapshot.replay_bytes = 5;
+            snapshot.exit_code = Some(0);
+            snapshot.exit_reason = Some("exited".to_string());
+        }
+        backend
+    }
+
+    fn assert_fast_exit_rejected(backend: Arc<FakeBackend>, expected_error: &str) {
+        let (store, _) = checkpoint_store("fast-exit-rejected");
+        let sessions = DaemonPtySessions::with_backend(backend.clone());
+        sessions.configure_checkpoint(store.clone()).unwrap();
+        let sink = RecordingSink::new();
+        let error = sessions
+            .start_with_sink(start_request("session-fast-exit"), sink.clone())
+            .unwrap_err();
+        assert!(error.contains(expected_error), "{error}");
+        assert!(!sessions.contains("session-fast-exit"));
+        assert!(sink.history_starts().is_empty());
+        assert!(sink.history_ends().is_empty());
+        assert!(store.snapshot().unwrap().1.is_empty());
+        let methods = backend
+            .calls()
+            .into_iter()
+            .map(|(method, _)| method)
+            .collect::<Vec<_>>();
+        for expected_method in [
+            protocol::BACKGROUND_PTY_BLOCK_INPUT,
+            protocol::BACKGROUND_PTY_STOP,
+            protocol::BACKGROUND_PTY_FORGET,
+        ] {
+            assert!(
+                methods
+                    .iter()
+                    .any(|method| method.as_str() == expected_method),
+                "缺少清理调用 {expected_method}"
+            );
+        }
+    }
+
     #[test]
     fn daemon_switch_is_explicit_and_default_off() {
-        assert!(!parse_daemon_pty_switch(None).unwrap());
-        assert!(!parse_daemon_pty_switch(Some("")).unwrap());
-        assert!(!parse_daemon_pty_switch(Some("0")).unwrap());
-        assert!(!parse_daemon_pty_switch(Some("false")).unwrap());
-        assert!(parse_daemon_pty_switch(Some("1")).unwrap());
-        assert!(parse_daemon_pty_switch(Some("true")).unwrap());
-        assert!(parse_daemon_pty_switch(Some("yes")).is_err());
+        assert!(!daemon_reattach_gate(None).unwrap());
+        assert!(!daemon_reattach_gate(Some("")).unwrap());
+        assert!(!daemon_reattach_gate(Some("0")).unwrap());
+        assert!(!daemon_reattach_gate(Some("false")).unwrap());
+        assert!(daemon_reattach_gate(Some("1")).unwrap());
+        assert!(daemon_reattach_gate(Some(" TRUE ")).unwrap());
+        for invalid in ["yes", "2", "on"] {
+            assert!(daemon_reattach_gate(Some(invalid)).is_err());
+        }
     }
 
     #[test]
@@ -2550,6 +2850,27 @@ mod tests {
             .unwrap_err();
         assert!(error.contains("pty/direct"));
         assert!(backend.calls().is_empty());
+    }
+
+    #[test]
+    fn subscription_daemon_id_mismatch_cleans_up_the_started_session() {
+        let mut backend = FakeBackend::new(Vec::new());
+        Arc::get_mut(&mut backend)
+            .unwrap()
+            .subscribe_daemon_id = "daemon-restarted".to_string();
+        let sessions = DaemonPtySessions::with_backend(backend.clone());
+        let error = sessions
+            .start_with_sink(start_request("session-daemon-mismatch"), RecordingSink::new())
+            .unwrap_err();
+        assert!(error.contains("daemonId"));
+        assert_eq!(backend.subscribe_count(), 1);
+        assert!(
+            backend
+                .calls()
+                .iter()
+                .any(|(method, _)| method == protocol::BACKGROUND_PTY_STOP)
+        );
+        assert!(!sessions.contains("session-daemon-mismatch"));
     }
 
     #[test]
@@ -2610,6 +2931,69 @@ mod tests {
                 .iter()
                 .any(|(method, _)| method == protocol::BACKGROUND_PTY_SNAPSHOT)
         );
+    }
+
+    #[test]
+    fn coalesces_burst_output_checkpoints_and_flushes_exact_exit_offset() {
+        let (store, _) = checkpoint_store("burst-checkpoint");
+        let backend = FakeBackend::new(Vec::new());
+        let sessions = DaemonPtySessions::with_backend(backend.clone());
+        sessions.configure_checkpoint(store.clone()).unwrap();
+        let sink = RecordingSink::new();
+        let request = start_request("session-burst-checkpoint");
+        sessions.start_with_sink(request, sink.clone()).unwrap();
+        let (revision_before, _) = store.snapshot().unwrap();
+
+        const EVENTS: u64 = 64;
+        for offset in 0..EVENTS {
+            backend.send_event(Ok(Some(output_event(
+                "session-burst-checkpoint",
+                "pty-sub-fake",
+                offset,
+                b"x",
+            ))));
+        }
+        wait_until(|| sink.outputs().len() == EVENTS as usize);
+        wait_until(|| {
+            store
+                .snapshot()
+                .ok()
+                .and_then(|(_, saved)| saved.first().map(|item| item.output_offset))
+                == Some(EVENTS)
+        });
+        thread::sleep(Duration::from_millis(350));
+        let (revision_after_burst, saved) = store.snapshot().unwrap();
+        assert_eq!(revision_after_burst, revision_before + 1);
+        assert_eq!(saved[0].output_offset, EVENTS);
+        assert_eq!(backend.subscribe_count(), 1);
+        assert!(sink.exits().is_empty());
+
+        let mut exited = synthetic_session("session-burst-checkpoint", EVENTS);
+        exited.state = BackgroundPtyState::Exited;
+        exited.exit_code = Some(0);
+        exited.exit_reason = Some("exited".to_string());
+        backend.send_event(Ok(Some(RpcEvent {
+            jsonrpc: "2.0".to_string(),
+            method: protocol::BACKGROUND_PTY_EXIT.to_string(),
+            params: json!({
+                "sessionId": "session-burst-checkpoint",
+                "subscriptionId": "pty-sub-fake",
+                "session": exited,
+            }),
+        })));
+        wait_until(|| sink.exits().len() == 1);
+        wait_until(|| {
+            store.snapshot().ok().is_some_and(|(_, saved)| {
+                saved.first().is_some_and(|item| {
+                    item.lifecycle_state == DaemonCheckpointLifecycle::Exited
+                        && item.output_offset == EVENTS
+                })
+            })
+        });
+        let (_, saved) = store.snapshot().unwrap();
+        assert_eq!(saved[0].lifecycle_state, DaemonCheckpointLifecycle::Exited);
+        assert_eq!(saved[0].output_offset, EVENTS);
+        assert_eq!(backend.subscribe_count(), 1);
     }
 
     #[test]
@@ -2826,20 +3210,7 @@ mod tests {
 
     #[test]
     fn fast_exit_before_subscribe_builds_a_finished_snapshot_session() {
-        let backend = FakeBackend::new(b"hello".to_vec());
-        *backend.subscribe_error.lock().unwrap() = Some(DaemonPtyStreamError {
-            kind: DaemonPtyStreamErrorKind::Rpc,
-            message: "后台 PTY 会话已退出".to_string(),
-            rpc_code: Some("SESSION_EXITED".to_string()),
-        });
-        {
-            let mut snapshot = backend.snapshot_state.lock().unwrap();
-            snapshot.state = BackgroundPtyState::Exited;
-            snapshot.offset = 5;
-            snapshot.replay_bytes = 5;
-            snapshot.exit_code = Some(0);
-            snapshot.exit_reason = Some("exited".to_string());
-        }
+        let backend = fast_exit_backend();
         let sessions = DaemonPtySessions::with_backend(backend.clone());
         let sink = RecordingSink::new();
         sessions
@@ -2849,6 +3220,29 @@ mod tests {
         assert!(!snapshot.running);
         assert!(snapshot.input_blocked);
         assert_eq!(snapshot.data, "hello");
+    }
+
+    #[test]
+    fn fast_exit_rechecks_daemon_id_after_snapshot_and_cleans_up() {
+        let backend = fast_exit_backend();
+        *backend.subsequent_capability.lock().unwrap() = Some(Ok("daemon-restarted".to_string()));
+
+        assert_fast_exit_rejected(backend, "daemonId");
+    }
+
+    #[test]
+    fn fast_exit_rejects_mismatched_snapshot_identity() {
+        let backend = fast_exit_backend();
+        *backend.snapshot_response_session_id.lock().unwrap() = Some("pty-other".to_string());
+        assert_fast_exit_rejected(backend, "身份不匹配");
+
+        let backend = fast_exit_backend();
+        backend.snapshot_state.lock().unwrap().pid = Some(99);
+        assert_fast_exit_rejected(backend, "身份不匹配");
+
+        let backend = fast_exit_backend();
+        backend.snapshot_state.lock().unwrap().created_at_ms = 999;
+        assert_fast_exit_rejected(backend, "身份不匹配");
     }
 
     #[test]
@@ -2864,10 +3258,14 @@ mod tests {
         request.worktree_id = Some("wt-1".to_string());
 
         let info = sessions.start_with_sink(request, sink.clone()).unwrap();
-        assert_eq!(info.project_path, launch_path().join("child").display().to_string());
+        assert_eq!(
+            info.project_path,
+            launch_path().join("child").display().to_string()
+        );
         let (_, saved) = store.snapshot().unwrap();
         assert_eq!(saved.len(), 1);
         assert_eq!(saved[0].project_path, launch_path().display().to_string());
+        assert_eq!(saved[0].daemon_id, "daemon-test");
         assert_eq!(saved[0].worktree_id.as_deref(), Some("wt-1"));
         assert_eq!(sink.history_starts().len(), 1);
         assert_eq!(
@@ -2902,11 +3300,12 @@ mod tests {
         let sink = RecordingSink::new();
         sessions.configure_event_sink(sink.clone()).unwrap();
 
-        let restored = sessions
-            .reattach(&store, |_| Ok(launch_path()))
-            .unwrap();
+        let restored = sessions.reattach(&store, |_| Ok(launch_path())).unwrap();
         assert_eq!(restored.len(), 1);
-        assert_eq!(restored[0].lifecycle_state, DaemonCheckpointLifecycle::Running);
+        assert_eq!(
+            restored[0].lifecycle_state,
+            DaemonCheckpointLifecycle::Running
+        );
         let calls = backend.calls();
         assert!(
             calls
@@ -2923,9 +3322,17 @@ mod tests {
         assert_eq!(info.project_path, launch_path().display().to_string());
         assert_eq!(info.reattached, Some(true));
         assert_eq!(info.replay_gap, Some(false));
-        assert!(info.reattach_notice.as_deref().unwrap().contains("重新附着"));
+        assert!(
+            info.reattach_notice
+                .as_deref()
+                .unwrap()
+                .contains("重新附着")
+        );
         assert_eq!(sink.history_starts().len(), 1);
-        assert_eq!(sink.history_starts()[0].project_path, restored[0].project_path);
+        assert_eq!(
+            sink.history_starts()[0].project_path,
+            restored[0].project_path
+        );
         assert!(sink.history_ends().is_empty());
 
         let snapshot = sessions.snapshot("session-reattach").unwrap().unwrap();
@@ -2934,6 +3341,7 @@ mod tests {
         assert_eq!(snapshot.offset, 4);
         assert_eq!(snapshot.reattached, Some(true));
         assert_eq!(snapshot.replay_gap, Some(false));
+        assert!(sink.outputs().is_empty());
 
         backend.send_event(Ok(Some(output_event(
             "session-reattach",
@@ -2965,13 +3373,115 @@ mod tests {
     }
 
     #[test]
+    fn reattach_preserves_split_utf8_and_keeps_local_and_raw_offsets_separate() {
+        let (store, _) = checkpoint_store("utf8-partial");
+        let checkpoint = checkpoint_for("session-utf8-reattach", Some(42), 6_000, 1);
+        store.replace(0, vec![checkpoint]).unwrap();
+        let initial = [b'a', 0xE4, 0xBD];
+        let backend = FakeBackend::new(initial.to_vec());
+        backend.configure_session(
+            "session-utf8-reattach",
+            BackgroundPtyState::Running,
+            42,
+            6_000,
+            3,
+            0,
+            &initial,
+        );
+        let sessions = DaemonPtySessions::with_backend(backend.clone());
+        sessions.configure_checkpoint(store.clone()).unwrap();
+        let sink = RecordingSink::new();
+        sessions.configure_event_sink(sink.clone()).unwrap();
+
+        sessions.reattach(&store, |_| Ok(launch_path())).unwrap();
+        let snapshot = sessions.snapshot("session-utf8-reattach").unwrap().unwrap();
+        assert_eq!(snapshot.data, "a");
+        assert_eq!(snapshot.offset, 1);
+        assert!(sink.outputs().is_empty());
+        assert_eq!(store.snapshot().unwrap().1[0].output_offset, 3);
+
+        let continuation = [0xA0, 0x1B, b'[', b'0', b'm'];
+        backend.send_event(Ok(Some(output_event(
+            "session-utf8-reattach",
+            "pty-sub-fake",
+            3,
+            &continuation,
+        ))));
+        wait_until(|| sink.outputs().len() == 1);
+        let output = sink.outputs().remove(0);
+        assert_eq!(output.data, "你\x1b[0m");
+        assert_eq!(output.end_offset, 8);
+        wait_until(|| {
+            store
+                .snapshot()
+                .ok()
+                .and_then(|(_, saved)| saved.first().map(|item| item.output_offset))
+                == Some(8)
+        });
+        let snapshot = sessions.snapshot("session-utf8-reattach").unwrap().unwrap();
+        assert_eq!(snapshot.data, "a你\x1b[0m");
+        assert_eq!(snapshot.offset, 8);
+        sessions.forget("session-utf8-reattach").unwrap();
+    }
+
+    #[test]
+    fn reattach_reset_window_skips_leading_continuation_and_tracks_raw_offset() {
+        let (store, _) = checkpoint_store("reset-continuation");
+        let checkpoint = checkpoint_for("session-reset-continuation", Some(42), 6_100, 0);
+        store.replace(0, vec![checkpoint]).unwrap();
+        let initial = [0xBD, 0xA0, b'!'];
+        let mut backend = FakeBackend::new(initial.to_vec());
+        Arc::get_mut(&mut backend).unwrap().reset_required = true;
+        backend.configure_session(
+            "session-reset-continuation",
+            BackgroundPtyState::Running,
+            42,
+            6_100,
+            4,
+            1,
+            &initial,
+        );
+        let sessions = DaemonPtySessions::with_backend(backend.clone());
+        sessions.configure_checkpoint(store.clone()).unwrap();
+        let sink = RecordingSink::new();
+        sessions.configure_event_sink(sink.clone()).unwrap();
+
+        sessions.reattach(&store, |_| Ok(launch_path())).unwrap();
+        let info = sessions.info("session-reset-continuation").unwrap().unwrap();
+        assert_eq!(info.replay_gap, Some(true));
+        let snapshot = sessions.snapshot("session-reset-continuation").unwrap().unwrap();
+        assert_eq!(snapshot.data, "!");
+        assert_eq!(snapshot.offset, 1);
+        assert_eq!(store.snapshot().unwrap().1[0].output_offset, 4);
+
+        backend.send_event(Ok(Some(output_event(
+            "session-reset-continuation",
+            "pty-sub-fake",
+            4,
+            b"x",
+        ))));
+        wait_until(|| sink.outputs().len() == 1);
+        let output = sink.outputs().remove(0);
+        assert_eq!(output.data, "x");
+        assert_eq!(output.end_offset, 2);
+        wait_until(|| {
+            store
+                .snapshot()
+                .ok()
+                .and_then(|(_, saved)| saved.first().map(|item| item.output_offset))
+                == Some(5)
+        });
+        let snapshot = sessions.snapshot("session-reset-continuation").unwrap().unwrap();
+        assert_eq!(snapshot.data, "!x");
+        assert_eq!(snapshot.offset, 2);
+        sessions.forget("session-reset-continuation").unwrap();
+    }
+
+    #[test]
     fn reattach_marks_replay_gap_for_trimmed_prefix_or_reset_required() {
         let (store, _) = checkpoint_store("gap-trim");
         store
-            .replace(
-                0,
-                vec![checkpoint_for("session-gap", Some(42), 2_000, 2)],
-            )
+            .replace(0, vec![checkpoint_for("session-gap", Some(42), 2_000, 2)])
             .unwrap();
         let backend = FakeBackend::new(b"6789".to_vec());
         backend.configure_session(
@@ -2995,11 +3505,7 @@ mod tests {
         assert!(notice.contains("非连续 epoch"));
         assert!(notice.contains("前缀丢失"));
         assert_eq!(
-            sessions
-                .snapshot("session-gap")
-                .unwrap()
-                .unwrap()
-                .data,
+            sessions.snapshot("session-gap").unwrap().unwrap().data,
             "6789"
         );
         sessions.forget("session-gap").unwrap();
@@ -3051,23 +3557,17 @@ mod tests {
             ("created", Some(42), 1_233, 6, 0, false, "createdAtMs"),
             ("offset", Some(42), 1_234, 7, 0, false, "偏移"),
             ("window", Some(42), 1_234, 6, 0, true, "偏移"),
+            ("daemon", Some(42), 1_234, 6, 0, false, "daemonId"),
         ];
         for (label, pid, created, checkpoint_offset, replay_start, corrupt, expected) in cases {
             let session_id = format!("session-mismatch-{label}");
             let (store, _) = checkpoint_store(label);
-            store
-                .replace(
-                    0,
-                    vec![checkpoint_for(
-                        &session_id,
-                        pid,
-                        created,
-                        checkpoint_offset,
-                    )],
-                )
-                .unwrap();
+            let item = checkpoint_for(&session_id, pid, created, checkpoint_offset);
+            store.replace(0, vec![item]).unwrap();
             let mut backend = FakeBackend::new(b"tail".to_vec());
-            Arc::get_mut(&mut backend).unwrap().corrupt_subscription_length = corrupt;
+            Arc::get_mut(&mut backend)
+                .unwrap()
+                .corrupt_subscription_length = corrupt;
             backend.configure_session(
                 &session_id,
                 BackgroundPtyState::Running,
@@ -3080,13 +3580,16 @@ mod tests {
             if label == "missing" {
                 backend.set_list_override(Some(Vec::new()));
             }
+            if label == "daemon" {
+                let backend_mut = Arc::get_mut(&mut backend).unwrap();
+                backend_mut.capability = Ok("daemon-restarted".to_string());
+                backend_mut.subscribe_daemon_id = "daemon-restarted".to_string();
+            }
             let sessions = DaemonPtySessions::with_backend(backend);
             sessions.configure_checkpoint(store.clone()).unwrap();
             let sink = RecordingSink::new();
             sessions.configure_event_sink(sink.clone()).unwrap();
-            sessions
-                .reattach(&store, |_| Ok(launch_path()))
-                .unwrap();
+            sessions.reattach(&store, |_| Ok(launch_path())).unwrap();
             let info = sessions.info(&session_id).unwrap().unwrap();
             assert_eq!(info.reattached, Some(false), "{label}");
             assert!(
@@ -3109,10 +3612,10 @@ mod tests {
         store
             .replace(
                 0,
-                vec![checkpoint_for("session-exited-re", Some(42), 3_000, 5)],
+                vec![checkpoint_for("session-exited-re", Some(42), 3_000, 2)],
             )
             .unwrap();
-        let backend = FakeBackend::new(Vec::new());
+        let backend = FakeBackend::new(b"hello".to_vec());
         backend.configure_session(
             "session-exited-re",
             BackgroundPtyState::Exited,
@@ -3120,7 +3623,7 @@ mod tests {
             3_000,
             5,
             0,
-            b"",
+            b"hello",
         );
         let sessions = DaemonPtySessions::with_backend(backend.clone());
         sessions.configure_checkpoint(store.clone()).unwrap();
@@ -3139,12 +3642,114 @@ mod tests {
         assert_eq!(ends[0].1, "后台会话已退出");
         assert_eq!(ends[0].2, Some(5));
         assert!(ends[0].3.is_some());
+        assert_eq!(next[0].output_offset, 5);
+        let (_, saved) = store.snapshot().unwrap();
+        assert_eq!(saved[0].lifecycle_state, DaemonCheckpointLifecycle::Exited);
+        assert_eq!(saved[0].output_offset, 5);
         assert!(
             backend
                 .calls()
                 .iter()
                 .all(|(method, _)| method != protocol::BACKGROUND_PTY_SUBSCRIBE)
         );
+    }
+
+    #[test]
+    fn reattach_rejects_inconsistent_exited_snapshot_as_unknown() {
+        let (store, _) = checkpoint_store("exited-corrupt");
+        store
+            .replace(
+                0,
+                vec![checkpoint_for("session-exited-bad", Some(42), 3_500, 2)],
+            )
+            .unwrap();
+        let backend = FakeBackend::new(b"hello".to_vec());
+        backend.configure_session(
+            "session-exited-bad",
+            BackgroundPtyState::Exited,
+            42,
+            3_500,
+            5,
+            0,
+            b"hello",
+        );
+        backend.snapshot_state.lock().unwrap().replay_bytes = 4;
+        let sessions = DaemonPtySessions::with_backend(backend);
+        sessions.configure_checkpoint(store.clone()).unwrap();
+        let sink = RecordingSink::new();
+        sessions.configure_event_sink(sink.clone()).unwrap();
+        sessions.reattach(&store, |_| Ok(launch_path())).unwrap();
+
+        let info = sessions.info("session-exited-bad").unwrap().unwrap();
+        assert_eq!(info.reattached, Some(false));
+        assert!(info.daemon_failure_reason.is_some());
+        assert!(sink.history_ends().is_empty());
+        let (_, saved) = store.snapshot().unwrap();
+        assert_eq!(saved[0].lifecycle_state, DaemonCheckpointLifecycle::Unknown);
+        assert_eq!(
+            saved[0].error_summary.as_deref(),
+            Some("daemon 回放窗口或偏移不一致")
+        );
+        assert!(saved[0].lifecycle_ended_at_ms.is_none());
+        sessions.forget("session-exited-bad").unwrap();
+    }
+
+    #[test]
+    fn reattach_rejects_unsupported_tool_without_subscribing() {
+        for (label, state, lifecycle) in [
+            ("running", BackgroundPtyState::Running, DaemonCheckpointLifecycle::Running),
+            ("exited", BackgroundPtyState::Exited, DaemonCheckpointLifecycle::Exited),
+        ] {
+            let session_id = format!("session-dsh-{label}");
+            let (store, _) = checkpoint_store(&format!("unsupported-tool-{label}"));
+            let mut item = checkpoint_for(&session_id, Some(42), 3_800, 4);
+            item.tool_id = "dsh".to_string();
+            item.tool_name = "DSH".to_string();
+            if lifecycle == DaemonCheckpointLifecycle::Exited {
+                item.lifecycle_state = lifecycle;
+                item.lifecycle_ended_at_ms = Some(3_900);
+            }
+            store.replace(0, vec![item]).unwrap();
+            let backend = FakeBackend::new(b"tail".to_vec());
+            backend.configure_session(&session_id, state, 42, 3_800, 4, 0, b"tail");
+            let sessions = DaemonPtySessions::with_backend(backend.clone());
+            sessions.configure_checkpoint(store.clone()).unwrap();
+            let sink = RecordingSink::new();
+            sessions.configure_event_sink(sink.clone()).unwrap();
+            sessions.reattach(&store, |_| Ok(launch_path())).unwrap();
+
+            let info = sessions.info(&session_id).unwrap().unwrap();
+            assert_eq!(info.tool_id, "dsh");
+            assert_eq!(info.reattached, Some(false), "{label}");
+            assert!(info.daemon_failure_reason.is_some(), "{label}");
+            assert!(
+                backend
+                    .calls()
+                    .iter()
+                    .all(|(method, _)| method != protocol::BACKGROUND_PTY_SUBSCRIBE),
+                "{label}"
+            );
+            let (_, saved) = store.snapshot().unwrap();
+            assert_eq!(
+                saved[0].lifecycle_state,
+                DaemonCheckpointLifecycle::Unknown,
+                "{label}"
+            );
+            assert!(saved[0].lifecycle_ended_at_ms.is_none(), "{label}");
+            assert_eq!(
+                saved[0].error_summary.as_deref(),
+                Some("后台会话状态待核实"),
+                "{label}"
+            );
+            assert_eq!(
+                sessions.write(&session_id, "blocked").unwrap_err(),
+                INPUT_BLOCKED,
+                "{label}"
+            );
+            assert!(sessions.snapshot(&session_id).is_err(), "{label}");
+            assert!(sink.history_ends().is_empty(), "{label}");
+            sessions.forget(&session_id).unwrap();
+        }
     }
 
     #[test]
@@ -3166,11 +3771,7 @@ mod tests {
             0,
             b"part",
         );
-        backend
-            .snapshot_state
-            .lock()
-            .unwrap()
-            .stop_error = Some("STOP_UNCONFIRMED".to_string());
+        backend.snapshot_state.lock().unwrap().stop_error = Some("STOP_UNCONFIRMED".to_string());
         let sessions = DaemonPtySessions::with_backend(backend.clone());
         sessions.configure_checkpoint(store.clone()).unwrap();
         let sink = RecordingSink::new();
@@ -3179,7 +3780,12 @@ mod tests {
         sessions.reattach(&store, |_| Ok(launch_path())).unwrap();
         let info = sessions.info("session-stop-failed").unwrap().unwrap();
         assert_eq!(info.reattached, Some(true));
-        assert!(info.daemon_failure_reason.as_deref().unwrap().contains("待核实"));
+        assert!(
+            info.daemon_failure_reason
+                .as_deref()
+                .unwrap()
+                .contains("待核实")
+        );
         let snapshot = sessions.snapshot("session-stop-failed").unwrap().unwrap();
         assert!(!snapshot.running);
         assert_eq!(snapshot.reattached, Some(true));
@@ -3187,7 +3793,9 @@ mod tests {
         assert_eq!(snapshot.data, "part");
         assert_eq!(snapshot.offset, 4);
         assert_eq!(
-            sessions.write("session-stop-failed", "blocked").unwrap_err(),
+            sessions
+                .write("session-stop-failed", "blocked")
+                .unwrap_err(),
             INPUT_BLOCKED
         );
         assert!(sink.exits().is_empty());

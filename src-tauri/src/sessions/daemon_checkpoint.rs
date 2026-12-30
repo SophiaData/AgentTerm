@@ -11,7 +11,17 @@ use agentterm_core::journal;
 const CHECKPOINT_SCHEMA: u32 = 1;
 const CHECKPOINT_BYTES: u64 = 4 * 1024 * 1024;
 const CHECKPOINT_LIMIT: usize = 128;
-const MAX_ERROR_CHARS: usize = 512;
+const SAFE_ERROR_SUMMARIES: [&str; 9] = [
+    "daemon 后台 PTY 能力不可用",
+    "daemon 会话身份不匹配或缺失",
+    "daemon 回放窗口或偏移不一致",
+    "daemon 停止结果未确认",
+    "daemon 输出订阅失败",
+    "daemon 输出流异常",
+    "项目或 Worktree 校验失败",
+    "本地会话状态存储失败",
+    "后台会话状态待核实",
+];
 
 fn internal_error() -> &'static str {
     "桌面 daemon 会话 checkpoint 无效或损坏；保留原文件，需核实"
@@ -34,36 +44,42 @@ fn regular_or_missing(path: &Path) -> Result<bool, String> {
         .map_err(|_| "桌面 daemon 会话 checkpoint 必须是普通文件，不能是链接".to_string())
 }
 
-pub(super) fn bounded_error(reason: &str) -> Option<String> {
-    let normalized = reason
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
-    let normalized: String = normalized
-        .chars()
-        .filter(|ch| !ch.is_control())
-        .take(MAX_ERROR_CHARS)
-        .collect::<String>();
-    if normalized.is_empty() {
-        return None;
-    }
-    let lower = normalized.to_ascii_lowercase();
-    if [
-        "bearer ",
-        "authorization",
-        "cookie",
-        "token",
-        "secret",
-        "password",
-        "api_key",
-        "api-key",
-    ]
-    .iter()
-    .any(|marker| lower.contains(marker))
+pub(super) fn safe_error_summary(reason: &str) -> Option<String> {
+    let lower = reason.to_ascii_lowercase();
+    let summary = if lower.contains("pty/direct") || lower.contains("后台 pty 能力") {
+        SAFE_ERROR_SUMMARIES[0]
+    } else if lower.contains("未确认") || lower.contains("stop_unconfirmed") {
+        SAFE_ERROR_SUMMARIES[3]
+    } else if lower.contains("订阅") {
+        SAFE_ERROR_SUMMARIES[4]
+    } else if lower.contains("输出流")
+        || lower.contains("1013")
+        || lower.contains("overflow")
+        || lower.contains("溢出")
     {
-        return Some("后台错误详情已隐藏，需人工核实".to_string());
-    }
-    Some(normalized)
+        SAFE_ERROR_SUMMARIES[5]
+    } else if lower.contains("pid")
+        || lower.contains("createdatms")
+        || lower.contains("daemond")
+        || lower.contains("daemonid")
+        || lower.contains("身份")
+        || lower.contains("缺失")
+    {
+        SAFE_ERROR_SUMMARIES[1]
+    } else if lower.contains("偏移")
+        || lower.contains("窗口")
+        || lower.contains("回放")
+        || lower.contains("base64")
+    {
+        SAFE_ERROR_SUMMARIES[2]
+    } else if lower.contains("worktree") || lower.contains("项目") || lower.contains("归档") {
+        SAFE_ERROR_SUMMARIES[6]
+    } else if lower.contains("checkpoint") || lower.contains("存储") {
+        SAFE_ERROR_SUMMARIES[7]
+    } else {
+        SAFE_ERROR_SUMMARIES[8]
+    };
+    Some(summary.to_string())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -71,6 +87,7 @@ pub(super) fn bounded_error(reason: &str) -> Option<String> {
 pub struct DaemonSessionCheckpoint {
     pub session_id: String,
     pub daemon_session_id: String,
+    pub daemon_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     pub tool_id: String,
@@ -145,11 +162,9 @@ impl DaemonCheckpointStore {
         ensure_store_paths(&resolved, false)?;
         if regular_or_missing(&resolved)? {
             let _lock = journal::lock_with_retry(&companion(&resolved, ".lock"), false)
-                .map_err(|_| {
-                    "桌面 daemon 会话 checkpoint 正被另一操作使用，请重试".to_string()
-                })?;
+                .map_err(|_| "桌面 daemon 会话 checkpoint 正被另一操作使用，请重试".to_string())?;
             let (_, bytes) = read_locked(&resolved)?;
-            let _ = decode_file(&bytes)?;
+            decode_file(&bytes)?;
         }
         let mut slot = self
             .path
@@ -193,7 +208,9 @@ impl DaemonCheckpointStore {
             .map_err(|_| "桌面 daemon 会话 checkpoint 正被另一操作使用，请重试".to_string())?;
         let (current, _) = read_locked(&path)?;
         if current.revision != expected_revision {
-            return Err("桌面 daemon 会话 checkpoint revision 已变化，请重新读取后再操作".to_string());
+            return Err(
+                "桌面 daemon 会话 checkpoint revision 已变化，请重新读取后再操作".to_string(),
+            );
         }
         validate_sessions(&sessions)?;
         let revision = expected_revision
@@ -221,7 +238,12 @@ impl DaemonCheckpointStore {
         let _lock = journal::lock_with_retry(&companion(&path, ".lock"), true)
             .map_err(|_| "桌面 daemon 会话 checkpoint 正被另一操作使用，请重试".to_string())?;
         let (current, _) = read_locked(&path)?;
-        if !has_data || current.sessions.iter().all(|item| item.session_id != session_id) {
+        if !has_data
+            || current
+                .sessions
+                .iter()
+                .all(|item| item.session_id != session_id)
+        {
             return Ok(());
         }
         let sessions = current
@@ -298,12 +320,8 @@ fn decode_file(bytes: &[u8]) -> Result<CheckpointState, String> {
 }
 
 fn fingerprint(file: &CheckpointFile) -> Result<String, String> {
-    let value = serde_json::to_vec(&(
-        file.schema,
-        file.revision,
-        file.sessions.clone(),
-    ))
-    .map_err(|_| invalid_checkpoint())?;
+    let value = serde_json::to_vec(&(file.schema, file.revision, file.sessions.clone()))
+        .map_err(|_| invalid_checkpoint())?;
     Ok(format!("{:x}", Sha256::digest(value)))
 }
 
@@ -318,6 +336,12 @@ fn validate_sessions(sessions: &[DaemonSessionCheckpoint]) -> Result<(), String>
             || item.session_id.len() > 256
             || item.daemon_session_id.is_empty()
             || item.daemon_session_id.len() > 256
+            || item.daemon_id.is_empty()
+            || item.daemon_id.len() > 128
+            || !item
+                .daemon_id
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
             || item.tool_id.is_empty()
             || item.tool_id.len() > 256
             || item.tool_name.is_empty()
@@ -333,14 +357,18 @@ fn validate_sessions(sessions: &[DaemonSessionCheckpoint]) -> Result<(), String>
             || item
                 .error_summary
                 .as_deref()
-                .is_some_and(|reason| bounded_error(reason).as_deref() != Some(reason))
+                .is_some_and(|reason| safe_error_summary(reason).as_deref() != Some(reason))
             || !seen_session_ids.insert(item.session_id.as_str())
             || !seen_daemon_ids.insert(item.daemon_session_id.as_str())
         {
             return Err(invalid_checkpoint());
         }
         if let Some(title) = item.title.as_deref() {
-            if crate::session_history::normalize_session_title(title).ok().as_deref() != Some(title) {
+            if crate::session_history::normalize_session_title(title)
+                .ok()
+                .as_deref()
+                != Some(title)
+            {
                 return Err(invalid_checkpoint());
             }
         }
@@ -382,22 +410,18 @@ fn write_new_regular_or_replace(path: &Path, bytes: &[u8]) -> Result<(), String>
     if !exists {
         journal::append(path, bytes, true).map_err(|_| storage_error())
     } else {
-        let parent = path
-            .parent()
-            .ok_or_else(|| storage_error())?;
+        let parent = path.parent().ok_or_else(|| storage_error())?;
         let mut candidate = None;
         for index in 0..8u32 {
             let temp = parent.join(format!(
                 ".{}.{}.{}.checkpoint.tmp",
-                path.file_name().and_then(|name| name.to_str()).unwrap_or("daemon"),
+                path.file_name()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or("daemon"),
                 std::process::id(),
                 index
             ));
-            match OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&temp)
-            {
+            match OpenOptions::new().write(true).create_new(true).open(&temp) {
                 Ok(mut file) => {
                     file.write_all(bytes).map_err(|_| storage_error())?;
                     file.sync_all().map_err(|_| storage_error())?;
@@ -446,6 +470,7 @@ mod tests {
         DaemonSessionCheckpoint {
             session_id: id.to_string(),
             daemon_session_id: id.to_string(),
+            daemon_id: "daemon-test".to_string(),
             title: Some("修复 会话".to_string()),
             tool_id: "codex".to_string(),
             tool_name: "Codex".to_string(),
@@ -501,7 +526,11 @@ mod tests {
         let before = fs::read(&path).unwrap();
         let mut damaged = before.clone();
         let position = damaged.len() - 3;
-        damaged[position] = if damaged[position] == b'0' { b'1' } else { b'0' };
+        damaged[position] = if damaged[position] == b'0' {
+            b'1'
+        } else {
+            b'0'
+        };
         fs::write(&path, &damaged).unwrap();
         assert!(store.replace(1, vec![]).is_err());
         assert_eq!(fs::read(&path).unwrap(), damaged);
@@ -547,7 +576,7 @@ mod tests {
     }
 
     #[test]
-    fn lock_conflict_and_bounded_error_redaction() {
+    fn lock_conflict_and_fixed_error_summary_whitelist() {
         let (store, path) = store("lock");
         store.replace(0, vec![checkpoint("s1")]).unwrap();
         let guard = OpenOptions::new()
@@ -558,8 +587,26 @@ mod tests {
         guard.try_lock().unwrap();
         let error = store.replace(1, vec![]).unwrap_err();
         assert!(error.contains("另一操作"), "got: {error}");
-        let redacted = bounded_error("failed Authorization: Bearer secret").unwrap();
-        assert_eq!(redacted, "后台错误详情已隐藏，需人工核实");
+        for raw in [
+            "failed Authorization: Bearer secret",
+            "https://user:password@example.test/path?token=abc",
+            "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.signature",
+            "COOKIE=session-value",
+            "CLI stderr: arbitrary backend details",
+        ] {
+            let summary = safe_error_summary(raw).unwrap();
+            assert!(SAFE_ERROR_SUMMARIES.contains(&summary.as_str()));
+            assert!(!summary.contains("secret"));
+            assert!(!summary.contains("password"));
+            assert!(!summary.contains("eyJ"));
+            assert!(!summary.contains("arbitrary"));
+        }
+        for summary in SAFE_ERROR_SUMMARIES {
+            assert_eq!(safe_error_summary(summary).as_deref(), Some(summary));
+        }
+        let mut invalid = checkpoint("s-bad-summary");
+        invalid.error_summary = Some("raw backend stderr".to_string());
+        assert!(validate_sessions(&[invalid]).is_err());
     }
 
     #[test]
@@ -579,11 +626,15 @@ mod tests {
             "cookie",
             "credentials",
         ] {
-            assert!(!object.contains_key(forbidden), "unexpected field {forbidden}");
+            assert!(
+                !object.contains_key(forbidden),
+                "unexpected field {forbidden}"
+            );
         }
         for allowed in [
             "sessionId",
             "daemonSessionId",
+            "daemonId",
             "title",
             "toolId",
             "toolName",
@@ -605,8 +656,8 @@ mod tests {
 fn replace_file(temporary: &Path, destination: &Path) -> std::io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Storage::FileSystem::{
-        MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
-        REPLACEFILE_WRITE_THROUGH, ReplaceFileW,
+        MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW, REPLACEFILE_WRITE_THROUGH,
+        ReplaceFileW,
     };
 
     let from: Vec<u16> = temporary
@@ -645,4 +696,3 @@ fn replace_file(temporary: &Path, destination: &Path) -> std::io::Result<()> {
         Ok(())
     }
 }
-

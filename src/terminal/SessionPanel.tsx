@@ -216,10 +216,7 @@ export default function SessionPanel({
           {session.replayGap === true ? (
             <span
               className="badge badge-attention"
-              title={
-                session.reattachNotice ??
-                "回放窗口已裁剪或发生非连续 epoch，终端前缀丢失"
-              }
+              title={session.reattachNotice ?? "回放窗口已裁剪或发生非连续 epoch，终端前缀丢失"}
             >
               尾部回放缺口
             </span>

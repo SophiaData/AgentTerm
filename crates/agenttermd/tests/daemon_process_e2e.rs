@@ -2156,6 +2156,25 @@ fn background_pty_client_ids_block_input_forget_and_ordered_streaming() {
     };
     assert!(exit_offset >= next_offset);
 
+    let exited_snapshot = client.ok(
+        protocol::BACKGROUND_PTY_SNAPSHOT,
+        json!({ "sessionId": explicit_id }),
+    );
+    assert_eq!(exited_snapshot["session"]["state"], "exited");
+    assert_eq!(
+        exited_snapshot["session"]["offset"].as_u64(),
+        Some(exit_offset)
+    );
+    let exited_replay_start = exited_snapshot["session"]["replayStartOffset"]
+        .as_u64()
+        .expect("exited replayStartOffset");
+    let exited_replay_bytes = exited_snapshot["session"]["replayBytes"]
+        .as_u64()
+        .expect("exited replayBytes");
+    let exited_replay = decode_base64(&exited_snapshot);
+    assert_eq!(exited_replay.len() as u64, exited_replay_bytes);
+    assert_eq!(exited_replay_start + exited_replay_bytes, exit_offset);
+
     let duplicate_exited = client.error(
         protocol::BACKGROUND_PTY_START,
         json!({
@@ -2361,9 +2380,10 @@ fn background_pty_new_desktop_websocket_reattaches_tail_and_reports_trimmed_epoc
     let resumed_bytes = decode_base64(resumed_subscription);
     assert_eq!(
         resumed_bytes.len() as u64,
-        next_offset - resumed_subscription["outputStartOffset"]
-            .as_u64()
-            .expect("resumed output start")
+        next_offset
+            - resumed_subscription["outputStartOffset"]
+                .as_u64()
+                .expect("resumed output start")
     );
     answer_pty_terminal_queries_in_bytes(
         &client,

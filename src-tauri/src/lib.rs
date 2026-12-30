@@ -361,18 +361,22 @@ pub fn run() {
                 .configure(directory.join("agentterm-worktrees"))
                 .map_err(std::io::Error::other)?;
             let sessions = app.state::<sessions::SessionManager>();
-            sessions
-                .configure_daemon_checkpoint(directory.join("agentterm-daemon-sessions.json"))
-                .map_err(std::io::Error::other)?;
-            sessions
-                .configure_daemon_event_sink(app.handle().clone())
-                .map_err(std::io::Error::other)?;
-            sessions
-                .reattach_daemon_sessions(
-                    app.state::<projects::ProjectStore>().inner(),
-                    app.state::<worktree::WorktreeManager>().inner(),
-                )
-                .map_err(std::io::Error::other)?;
+            if sessions::SessionManager::daemon_reattach_enabled()
+                .map_err(std::io::Error::other)?
+            {
+                sessions
+                    .configure_daemon_checkpoint(directory.join("agentterm-daemon-sessions.json"))
+                    .map_err(std::io::Error::other)?;
+                sessions
+                    .configure_daemon_event_sink(app.handle().clone())
+                    .map_err(std::io::Error::other)?;
+                sessions
+                    .reattach_daemon_sessions(
+                        app.state::<projects::ProjectStore>().inner(),
+                        app.state::<worktree::WorktreeManager>().inner(),
+                    )
+                    .map_err(std::io::Error::other)?;
+            }
             let scheduler = app.state::<scheduled_tasks::Scheduler>().handle();
             app.state::<schedule_mcp::ScheduleMcp>()
                 .configure(scheduler.handle(), app.handle().clone())

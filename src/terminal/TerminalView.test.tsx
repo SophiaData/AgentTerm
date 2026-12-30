@@ -698,10 +698,7 @@ describe("terminal clipboard wiring", () => {
       },
     );
     view.rerender(
-      <TerminalView
-        {...props}
-        session={{ ...props.session, id: "gap" }}
-      />,
+      <TerminalView {...props} session={{ ...props.session, id: "gap" }} />,
     );
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toContain("前缀丢失");

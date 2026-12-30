@@ -371,29 +371,21 @@ impl WorktreeManager {
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
                 Err(_) => return Err("无法读取 Worktree 元数据目录".to_string()),
             };
-            if is_link_or_reparse(&directory_metadata)
-                || !directory_metadata.file_type().is_dir()
-            {
+            if is_link_or_reparse(&directory_metadata) || !directory_metadata.file_type().is_dir() {
                 return Err("Worktree 元数据目录不能是链接或非目录".to_string());
             }
-            let entries = fs::read_dir(&directory)
-                .map_err(|_| "无法读取 Worktree 元数据目录".to_string())?;
+            let entries =
+                fs::read_dir(&directory).map_err(|_| "无法读取 Worktree 元数据目录".to_string())?;
             for entry in entries {
                 let path = entry
                     .map_err(|_| "无法读取 Worktree 元数据目录".to_string())?
                     .path();
-                if path
-                    .extension()
-                    .and_then(|extension| extension.to_str())
-                    != Some("json")
-                {
+                if path.extension().and_then(|extension| extension.to_str()) != Some("json") {
                     continue;
                 }
                 let file_metadata = fs::symlink_metadata(&path)
                     .map_err(|_| "无法读取 Worktree 元数据文件".to_string())?;
-                if is_link_or_reparse(&file_metadata)
-                    || !file_metadata.file_type().is_file()
-                {
+                if is_link_or_reparse(&file_metadata) || !file_metadata.file_type().is_file() {
                     return Err("Worktree 元数据必须是普通文件，不能是链接".to_string());
                 }
                 if file_metadata.len() > 256 * 1024 {
@@ -454,9 +446,7 @@ impl WorktreeManager {
         if invalid {
             return Err("Worktree 元数据损坏，拒绝自动重附着".to_string());
         }
-        matched.ok_or_else(|| {
-            "未找到已登记的 Worktree，拒绝重附着会话".to_string()
-        })
+        matched.ok_or_else(|| "未找到已登记的 Worktree，拒绝重附着会话".to_string())
     }
 }
 
@@ -468,7 +458,7 @@ fn is_link_or_reparse(metadata: &fs::Metadata) -> bool {
     {
         use std::os::windows::fs::MetadataExt;
         const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
-        return metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0;
+        metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
     }
     #[cfg(not(windows))]
     {
@@ -2027,9 +2017,7 @@ mod tests {
         .unwrap();
 
         let projects = ProjectStore::default();
-        let registered = projects
-            .add(&project.display().to_string())
-            .unwrap();
+        let registered = projects.add(&project.display().to_string()).unwrap();
         let base = directory.0.join("worktrees");
         let manager = WorktreeManager::default();
         manager.configure(base.clone()).unwrap();
@@ -2037,9 +2025,7 @@ mod tests {
 
         let restarted = WorktreeManager::default();
         restarted.configure(base.clone()).unwrap();
-        let resolved = restarted
-            .reattach_path(&info.id, &registered.path)
-            .unwrap();
+        let resolved = restarted.reattach_path(&info.id, &registered.path).unwrap();
         assert_eq!(resolved, PathBuf::from(&info.path).canonicalize().unwrap());
 
         let metadata_dir = manager

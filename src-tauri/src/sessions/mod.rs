@@ -29,9 +29,10 @@ mod pty_process;
 
 use cli_history::*;
 use daemon_adapter::{
-    DaemonPtySessions, DaemonPtyStartRequest, SessionEventSink, route_through_daemon,
+    DaemonPtySessions, DaemonPtyStartRequest, SessionEventSink, daemon_pty_opt_in,
+    route_through_daemon,
 };
-use daemon_checkpoint::{DaemonSessionCheckpoint, bounded_error};
+use daemon_checkpoint::DaemonSessionCheckpoint;
 pub(crate) use daemon_checkpoint::DaemonCheckpointStore;
 #[cfg(windows)]
 pub(crate) use pty_process::WinJob;
@@ -710,6 +711,18 @@ struct SessionManagerDaemonEventSink {
     history: Arc<Mutex<Option<SessionHistory>>>,
 }
 
+fn daemon_history_reason(reason: &str) -> String {
+    if let Some(code) = reason.strip_prefix("exit code: ") {
+        if !code.is_empty() && code.bytes().all(|byte| byte.is_ascii_digit()) {
+            return format!("exit code: {code}");
+        }
+    }
+    if matches!(reason, "已停止" | "应用退出" | "后台会话已退出") {
+        return reason.to_string();
+    }
+    "后台会话已结束".to_string()
+}
+
 impl SessionEventSink for SessionManagerDaemonEventSink {
     fn emit_output(&self, session_id: &str, event: SessionOutput) {
         if self
@@ -732,23 +745,21 @@ impl SessionEventSink for SessionManagerDaemonEventSink {
     }
 
     fn record_history_start(&self, checkpoint: &DaemonSessionCheckpoint) {
-        let history = self
-            .history
-            .lock()
-            .ok()
-            .and_then(|guard| guard.clone());
+        let history = self.history.lock().ok().and_then(|guard| guard.clone());
         let Some(history) = history else {
             return;
         };
         match history.list() {
-            Ok(records) if records.iter().any(|record| record.id == checkpoint.session_id) => {
+            Ok(records)
+                if records
+                    .iter()
+                    .any(|record| record.id == checkpoint.session_id) =>
+            {
                 return;
             }
             Ok(_) => {}
             Err(error) => {
-                eprintln!(
-                    "AgentTerm could not read session history before daemon start: {error}"
-                );
+                eprintln!("AgentTerm could not read session history before daemon start: {error}");
                 return;
             }
         }
@@ -781,15 +792,11 @@ impl SessionEventSink for SessionManagerDaemonEventSink {
         output_bytes: Option<u64>,
         ended_at_ms: Option<u64>,
     ) {
-        let history = self
-            .history
-            .lock()
-            .ok()
-            .and_then(|guard| guard.clone());
+        let history = self.history.lock().ok().and_then(|guard| guard.clone());
         let Some(history) = history else {
             return;
         };
-        let reason = bounded_error(reason).unwrap_or_else(|| "会话已结束".to_string());
+        let reason = daemon_history_reason(reason);
         if let Err(error) = history.record_end(
             session_id,
             ended_at_ms.unwrap_or_else(now_ms),
@@ -881,16 +888,20 @@ impl SessionManager {
 
     pub fn configure_daemon_checkpoint(&self, path: PathBuf) -> Result<(), String> {
         self.daemon_checkpoint.configure(path)?;
-        self.daemon_pty.configure_checkpoint(self.daemon_checkpoint.clone())
+        self.daemon_pty
+            .configure_checkpoint(self.daemon_checkpoint.clone())
     }
 
     pub fn configure_daemon_event_sink(&self, app: AppHandle) -> Result<(), String> {
-        self.daemon_pty.configure_event_sink(Arc::new(
-            SessionManagerDaemonEventSink {
+        self.daemon_pty
+            .configure_event_sink(Arc::new(SessionManagerDaemonEventSink {
                 app,
                 history: Arc::clone(&self.history),
-            },
-        ))
+            }))
+    }
+
+    pub(crate) fn daemon_reattach_enabled() -> Result<bool, String> {
+        daemon_pty_opt_in()
     }
 
     pub fn reattach_daemon_sessions(
@@ -898,6 +909,18 @@ impl SessionManager {
         projects: &ProjectStore,
         worktrees: &crate::worktree::WorktreeManager,
     ) -> Result<(), String> {
+        self.reattach_daemon_sessions_gated(projects, worktrees, daemon_pty_opt_in()?)
+    }
+
+    fn reattach_daemon_sessions_gated(
+        &self,
+        projects: &ProjectStore,
+        worktrees: &crate::worktree::WorktreeManager,
+        enabled: bool,
+    ) -> Result<(), String> {
+        if !enabled {
+            return Ok(());
+        }
         {
             let mut slot = self
                 .daemon_reattach
@@ -911,27 +934,7 @@ impl SessionManager {
                 }
             }
         }
-        let result: Result<(), String> = (|| {
-            let saved = self.daemon_checkpoint.snapshot()?;
-            if saved.1.is_empty() {
-                return Ok(());
-            }
-            self.daemon_pty.reattach(&self.daemon_checkpoint, |item| {
-                projects.with_registered_project(&item.project_path, |project_dir, _| {
-                    let expected = crate::sessions::strip_windows_verbatim(&project_dir)
-                        .display()
-                        .to_string();
-                    if expected != item.project_path {
-                        return Err("项目路径已变化，拒绝自动重附着".to_string());
-                    }
-                    if let Some(worktree_id) = item.worktree_id.as_deref() {
-                        return worktrees.reattach_path(worktree_id, &item.project_path);
-                    }
-                    Ok(project_dir)
-                })
-            })?;
-            Ok(())
-        })();
+        let result = self.reattach_daemon_sessions_once(projects, worktrees);
         if let Err(error) = &result {
             if let Ok(mut slot) = self.daemon_reattach.lock() {
                 *slot = Some(error.clone());
@@ -940,6 +943,32 @@ impl SessionManager {
             *slot = Some(String::new());
         }
         result.map(|_| ())
+    }
+
+    fn reattach_daemon_sessions_once(
+        &self,
+        projects: &ProjectStore,
+        worktrees: &crate::worktree::WorktreeManager,
+    ) -> Result<(), String> {
+        let saved = self.daemon_checkpoint.snapshot()?;
+        if saved.1.is_empty() {
+            return Ok(());
+        }
+        self.daemon_pty.reattach(&self.daemon_checkpoint, |item| {
+            projects.with_registered_project(&item.project_path, |project_dir, _| {
+                let expected = crate::sessions::strip_windows_verbatim(&project_dir)
+                    .display()
+                    .to_string();
+                if expected != item.project_path {
+                    return Err("项目路径已变化，拒绝自动重附着".to_string());
+                }
+                if let Some(worktree_id) = item.worktree_id.as_deref() {
+                    return worktrees.reattach_path(worktree_id, &item.project_path);
+                }
+                Ok(project_dir)
+            })
+        })?;
+        Ok(())
     }
 
     fn record_start(&self, record: SessionRecord) {
@@ -2190,9 +2219,8 @@ pub fn start_session(
                 model_override.as_deref(),
             )?;
             let session_project_path = launch_dir.to_string_lossy().into_owned();
-            let checkpoint_project_path = strip_windows_verbatim(&project_dir)
-                .display()
-                .to_string();
+            let checkpoint_project_path =
+                strip_windows_verbatim(&project_dir).display().to_string();
             state.configure_daemon_event_sink(app.clone())?;
             let info = state.daemon_pty.start(DaemonPtyStartRequest {
                 session_id: session_id.clone(),
@@ -2208,6 +2236,7 @@ pub fn start_session(
                 cli_session_id: resolved_cli_id,
                 title: normalized_title,
                 worktree_id,
+                daemon_id: None,
             })?;
             drop(reservation);
             if let Some(source_id) = confirmed_recovery_source_id {
@@ -2428,10 +2457,88 @@ mod tests {
     #[cfg(windows)]
     use std::path::Path;
     use std::path::PathBuf;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
+    use super::daemon_adapter::{DaemonPtyBackend, DaemonPtySessions, SubscribedDaemonPty};
+    use super::daemon_checkpoint::{DaemonCheckpointLifecycle, DaemonSessionCheckpoint};
     use super::SessionManager;
+    use crate::daemon_client::{DaemonPtyStreamError, DaemonPtyStreamErrorKind};
+
+    struct CountingDaemonBackend {
+        capability_calls: AtomicUsize,
+        rpc_calls: AtomicUsize,
+    }
+
+    impl CountingDaemonBackend {
+        fn new() -> Arc<Self> {
+            Arc::new(Self {
+                capability_calls: AtomicUsize::new(0),
+                rpc_calls: AtomicUsize::new(0),
+            })
+        }
+
+        fn total_calls(&self) -> usize {
+            self.capability_calls.load(Ordering::SeqCst)
+                + self.rpc_calls.load(Ordering::SeqCst)
+        }
+    }
+
+    impl DaemonPtyBackend for CountingDaemonBackend {
+        fn ensure_capability(&self) -> Result<String, String> {
+            self.capability_calls.fetch_add(1, Ordering::SeqCst);
+            Ok("daemon-test".to_string())
+        }
+
+        fn rpc(
+            &self,
+            method: &str,
+            _params: serde_json::Value,
+        ) -> Result<serde_json::Value, String> {
+            self.rpc_calls.fetch_add(1, Ordering::SeqCst);
+            match method {
+                agentterm_core::protocol::BACKGROUND_PTY_LIST => Ok(
+                    agentterm_core::protocol::RpcResult::BackgroundPtySessions(Vec::new())
+                        .into_value(),
+                ),
+                _ => Err(format!("unexpected daemon RPC: {method}")),
+            }
+        }
+
+        fn subscribe(
+            &self,
+            _session_id: &str,
+            _after_offset: u64,
+        ) -> Result<SubscribedDaemonPty, DaemonPtyStreamError> {
+            Err(DaemonPtyStreamError {
+                kind: DaemonPtyStreamErrorKind::Protocol,
+                message: "unexpected daemon subscribe".to_string(),
+                rpc_code: None,
+            })
+        }
+    }
+
+    fn daemon_gate_checkpoint(session_id: &str) -> DaemonSessionCheckpoint {
+        DaemonSessionCheckpoint {
+            session_id: session_id.to_string(),
+            daemon_session_id: session_id.to_string(),
+            daemon_id: "daemon-test".to_string(),
+            title: None,
+            tool_id: "codex".to_string(),
+            tool_name: "Codex".to_string(),
+            project_path: history_project(),
+            worktree_id: None,
+            cli_session_id: None,
+            daemon_pid: Some(42),
+            created_at_ms: 10,
+            output_offset: 0,
+            lifecycle_started_at_ms: 10,
+            lifecycle_ended_at_ms: Some(20),
+            lifecycle_state: DaemonCheckpointLifecycle::Exited,
+            error_summary: None,
+        }
+    }
 
     #[test]
     fn session_id_is_reserved_until_the_owner_releases_it() {
@@ -2460,6 +2567,71 @@ mod tests {
                 .reserve_start("reserved", "codex", "", None, None)
                 .is_ok()
         );
+    }
+
+    #[test]
+    fn daemon_reattach_gate_preserves_checkpoint_and_skips_daemon_when_disabled() {
+        let backend = CountingDaemonBackend::new();
+        let manager = SessionManager::default();
+        manager.daemon_pty = DaemonPtySessions::with_backend(backend.clone());
+        let path = history_store("daemon-gate-disabled");
+        let writer = super::DaemonCheckpointStore::default();
+        writer.configure(path.clone()).unwrap();
+        let checkpoint = daemon_gate_checkpoint("session-gate-disabled");
+        writer.replace(0, vec![checkpoint.clone()]).unwrap();
+        manager.configure_daemon_checkpoint(path.clone()).unwrap();
+        let before = std::fs::read(&path).unwrap();
+        let projects = crate::projects::ProjectStore::default();
+        let worktrees = crate::worktree::WorktreeManager::default();
+
+        for value in [None, Some(""), Some("0"), Some("false"), Some(" FALSE ")] {
+            let enabled = super::daemon_adapter::daemon_reattach_gate(value).unwrap();
+            assert!(!enabled);
+            manager.reattach_daemon_sessions_gated(&projects, &worktrees, enabled).unwrap();
+            assert_eq!(backend.total_calls(), 0);
+            assert_eq!(std::fs::read(&path).unwrap(), before);
+            assert_eq!(
+                manager.daemon_checkpoint.snapshot().unwrap(),
+                (1, vec![checkpoint.clone()])
+            );
+        }
+
+        let invalid = super::daemon_adapter::daemon_reattach_gate(Some("yes")).unwrap_err();
+        assert!(invalid.contains(super::daemon_adapter::DAEMON_PTY_ENV));
+        assert_eq!(backend.total_calls(), 0);
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
+
+    #[test]
+    fn daemon_reattach_gate_runs_reconciliation_only_when_explicitly_enabled() {
+        let backend = CountingDaemonBackend::new();
+        let manager = SessionManager::default();
+        manager.daemon_pty = DaemonPtySessions::with_backend(backend.clone());
+        let path = history_store("daemon-gate-enabled");
+        let writer = super::DaemonCheckpointStore::default();
+        writer.configure(path.clone()).unwrap();
+        writer.replace(0, vec![daemon_gate_checkpoint("session-gate-enabled")]).unwrap();
+        manager.configure_daemon_checkpoint(path).unwrap();
+        let projects = crate::projects::ProjectStore::default();
+        let worktrees = crate::worktree::WorktreeManager::default();
+
+        let enabled = super::daemon_adapter::daemon_reattach_gate(Some("true")).unwrap();
+        assert!(enabled);
+        manager.reattach_daemon_sessions_gated(&projects, &worktrees, enabled).unwrap();
+        assert_eq!(backend.capability_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(backend.rpc_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(manager.daemon_checkpoint.snapshot().unwrap().0, 2);
+    }
+
+    #[test]
+    fn daemon_history_reason_only_keeps_allowlisted_values() {
+        assert_eq!(super::daemon_history_reason("exit code: 7"), "exit code: 7");
+        let fixed = super::daemon_history_reason("后台会话已退出");
+        assert_eq!(fixed, "后台会话已退出");
+        let redacted = super::daemon_history_reason("Bearer secret CLI stderr");
+        assert_eq!(redacted, "后台会话已结束");
+        let mixed = super::daemon_history_reason("exit code: 7; token=secret");
+        assert_eq!(mixed, "后台会话已结束");
     }
 
     /// A child whose `kill` can be made to fail, for exercising the stop failure
