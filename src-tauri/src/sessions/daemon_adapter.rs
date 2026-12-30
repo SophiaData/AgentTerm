@@ -828,11 +828,7 @@ impl DaemonPtySessions {
             let generation = current & !CHECKPOINT_WRITER_RUNNING;
             let next_generation = generation.wrapping_add(1) & !CHECKPOINT_WRITER_RUNNING;
             let should_spawn = current & CHECKPOINT_WRITER_RUNNING == 0;
-            let next = if should_spawn {
-                next_generation | CHECKPOINT_WRITER_RUNNING
-            } else {
-                next_generation
-            };
+            let next = next_generation | CHECKPOINT_WRITER_RUNNING;
             if self
                 .checkpoint_generation
                 .compare_exchange_weak(current, next, Ordering::AcqRel, Ordering::Acquire)
