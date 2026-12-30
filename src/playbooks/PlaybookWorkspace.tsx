@@ -207,9 +207,7 @@ export default function PlaybookWorkspace({
       playbooks.find((playbook) => playbook.id === selectedId) ?? playbooks[0];
     if (selected.id !== selectedId) setSelectedId(selected.id);
     if (
-      !selected.versions.some(
-        (version) => version.version === selectedVersion,
-      )
+      !selected.versions.some((version) => version.version === selectedVersion)
     ) {
       const latest = latestVersion(selected);
       if (latest) {
@@ -242,10 +240,10 @@ export default function PlaybookWorkspace({
   const selectedTaskCount = tasks.filter((task) => task.playbook).length;
   const canPreview = Boolean(
     selectedPlaybook &&
-      selectedStoredVersion &&
-      selectedStoredVersion.parameters.every(
-        (parameter) => parameters[parameter.name]?.trim(),
-      ),
+    selectedStoredVersion &&
+    selectedStoredVersion.parameters.every((parameter) =>
+      parameters[parameter.name]?.trim(),
+    ),
   );
 
   function choosePlaybook(id: string) {
@@ -395,9 +393,17 @@ export default function PlaybookWorkspace({
       setMode(null);
       await load("Playbook 已保存，但刷新列表失败：");
       if (onNotice) {
-        onNotice(mode === "edit" ? "已追加为新的不可变 Playbook 版本" : "Playbook 已保存");
+        onNotice(
+          mode === "edit"
+            ? "已追加为新的不可变 Playbook 版本"
+            : "Playbook 已保存",
+        );
       } else {
-        setFeedback(mode === "edit" ? "已追加为新的不可变 Playbook 版本" : "Playbook 已保存");
+        setFeedback(
+          mode === "edit"
+            ? "已追加为新的不可变 Playbook 版本"
+            : "Playbook 已保存",
+        );
       }
     } catch (cause) {
       setError(errorText(cause));
@@ -563,7 +569,9 @@ export default function PlaybookWorkspace({
           {feedback}
         </div>
       ) : null}
-      {loading ? <p className="playbook-muted">正在读取本地 Playbook…</p> : null}
+      {loading ? (
+        <p className="playbook-muted">正在读取本地 Playbook…</p>
+      ) : null}
 
       {mode ? (
         <section className="autopilot-card" aria-label="编辑 Playbook">
@@ -822,7 +830,9 @@ export default function PlaybookWorkspace({
               {preview ? (
                 <div className="playbook-preview" aria-live="polite">
                   <div className="playbook-preview-meta">
-                    <strong>v{preview.version} · r{preview.revision}</strong>
+                    <strong>
+                      v{preview.version} · r{preview.revision}
+                    </strong>
                     <span>
                       参数摘要 {shortDigest(preview.parametersSha256)}
                     </span>
@@ -1001,9 +1011,7 @@ export default function PlaybookWorkspace({
                         <details key={`${task.id}-${run.startedAtMs}-${index}`}>
                           <summary>
                             {run.status} ·{" "}
-                            {new Date(
-                              run.finishedAtMs,
-                            ).toLocaleString("zh-CN")}
+                            {new Date(run.finishedAtMs).toLocaleString("zh-CN")}
                           </summary>
                           {run.playbook ? (
                             <RunSource source={run.playbook} />
@@ -1023,7 +1031,9 @@ export default function PlaybookWorkspace({
               ))}
           </ul>
         ) : (
-          <p className="playbook-muted">还没有绑定 Playbook 的定时任务；展开当前版本后可创建。</p>
+          <p className="playbook-muted">
+            还没有绑定 Playbook 的定时任务；展开当前版本后可创建。
+          </p>
         )}
       </section>
     </section>
