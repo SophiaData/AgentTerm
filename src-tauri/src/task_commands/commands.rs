@@ -566,40 +566,33 @@ pub fn reassociate_task_session_after_recovery(
     let info = sessions
         .session_info(&session_id)
         .map_err(|_| "当前 CLI 会话不存在或已结束".to_string())?;
-    let (_, store) = state.current_store(&task_id, generation, expected_revision, true)?;
-    state
-        .ledger()?
-        .while_recovered(
-            &state.owner_id,
-            &task_id,
-            generation,
-            expected_revision,
-            || -> Result<(), String> {
-                if previous_session_id != session_id
-                    && sessions.session_info(&previous_session_id).is_ok()
-                {
-                    return Err("原关联会话仍在运行，请继续使用原会话或先结束它".into());
+    state.with_recovered_document_change(
+        &task_id,
+        generation,
+        expected_revision,
+        |store| {
+            if previous_session_id != session_id
+                && sessions.session_info(&previous_session_id).is_ok()
+            {
+                return Err("原关联会话仍在运行，请继续使用原会话或先结束它".into());
+            }
+            sessions.with_live_session(&session_id, |live| {
+                if live.id != info.id || live.tool_id != info.tool_id {
+                    return Err("当前 CLI 会话已变化，请重新关联".into());
                 }
-                sessions.with_live_session(&session_id, |live| {
-                    if live.id != info.id || live.tool_id != info.tool_id {
-                        return Err("当前 CLI 会话已变化，请重新关联".into());
-                    }
-                    store.reassociate_session(
-                        &previous_session_id,
-                        SessionLink {
-                            id: info.id,
-                            tool_id: info.tool_id,
-                            tool_name: info.tool_name,
-                            project_path: info.project_path,
-                        },
-                    )?;
-                    Ok(())
-                })?;
-                Ok(())
-            },
-        )
-        .map_err(|error| error.to_string())??;
-    state.workbench()
+                let (_, changed) = store.reassociate_session_without_notification(
+                    &previous_session_id,
+                    SessionLink {
+                        id: info.id,
+                        tool_id: info.tool_id,
+                        tool_name: info.tool_name,
+                        project_path: info.project_path,
+                    },
+                )?;
+                Ok(changed)
+            })
+        },
+    )
 }
 
 #[tauri::command(async)]

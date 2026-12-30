@@ -489,6 +489,195 @@ fn queued_prepare_is_idempotent_for_the_same_plan_after_retry() {
 }
 
 #[test]
+fn nested_queue_document_write_does_not_notify_while_ledger_locked() {
+    let (_workdir, state, projects, project) = configured();
+    let (changes, _wake) = state.take_workbench_change_receiver().unwrap();
+    while changes.try_recv().is_ok() {}
+    state
+        .enqueue(
+            &projects,
+            "queued-task",
+            &project,
+            "request-1",
+            "等待执行",
+        )
+        .unwrap();
+    while changes.try_recv().is_ok() {}
+
+    let snapshot = state.ledger().unwrap().queue_snapshot().unwrap();
+    let expected_item = snapshot.queue.first().cloned().unwrap();
+    let plan = state
+        .plan_input(&projects, input(project), "queued-task".into(), 1)
+        .unwrap();
+    let store = state.document_store("queued-task", 1).unwrap();
+    state
+        .ledger()
+        .unwrap()
+        .with_queue_front(
+            snapshot.revision,
+            &expected_item,
+            |_, _| {
+                let (_, changed) = store.create_without_notification(plan).unwrap();
+                assert!(changed);
+                assert!(changes.try_recv().is_err());
+                Ok(())
+            },
+        )
+        .unwrap();
+    assert!(changes.try_recv().is_err());
+}
+
+#[test]
+fn queued_plan_attach_forwards_only_real_document_changes() {
+    let (_workdir, state, projects, project) = configured();
+    let (changes, _wake) = state.take_workbench_change_receiver().unwrap();
+    while changes.try_recv().is_ok() {}
+    state
+        .enqueue(
+            &projects,
+            "queued-task",
+            &project,
+            "request-1",
+            "等待执行",
+        )
+        .unwrap();
+    while changes.try_recv().is_ok() {}
+
+    let revision = state.ledger().unwrap().queue_snapshot().unwrap().revision;
+    state
+        .attach_queued_plan(
+            &projects,
+            "queued-task",
+            "request-1",
+            revision,
+            input(project.clone()),
+        )
+        .unwrap();
+    assert!(changes.try_recv().is_ok());
+    assert!(changes.try_recv().is_err());
+    state.workbench().unwrap();
+    assert!(changes.try_recv().is_err());
+
+    state
+        .attach_queued_plan(
+            &projects,
+            "queued-task",
+            "request-1",
+            revision,
+            input(project.clone()),
+        )
+        .unwrap();
+    assert!(changes.try_recv().is_err());
+
+    let mut conflicting = input(project);
+    conflicting.goal = "冲突计划".into();
+    assert!(
+        state
+            .attach_queued_plan(
+                &projects,
+                "queued-task",
+                "request-1",
+                revision,
+                conflicting,
+            )
+            .is_err()
+    );
+    assert!(changes.try_recv().is_err());
+}
+
+#[test]
+fn recovered_reassociation_defers_notification_until_ledger_unlock() {
+    let (_workdir, state, projects, project) = configured();
+    let created = state
+        .create_task(&projects, input(project.clone()))
+        .unwrap();
+    let task_id = created
+        .ledger
+        .active
+        .as_ref()
+        .unwrap()
+        .task_id
+        .clone();
+    let created_revision = created.ledger.revision;
+    let store = state.document_store(&task_id, 1).unwrap();
+    let first = SessionLink {
+        id: "session-first".into(),
+        tool_id: "claude".into(),
+        tool_name: "Claude Code".into(),
+        project_path: project,
+    };
+    store.associate_session(first.clone()).unwrap();
+    let recovery_revision = state
+        .ledger()
+        .unwrap()
+        .set_phase(
+            &state.owner_id,
+            &task_id,
+            1,
+            created_revision,
+            Phase::RecoveryRequired,
+        )
+        .unwrap()
+        .revision;
+    let recovered_revision = state
+        .ledger()
+        .unwrap()
+        .resume_after_recovery(&state.owner_id, &task_id, 1, recovery_revision)
+        .unwrap()
+        .revision;
+    let (changes, _wake) = state.take_workbench_change_receiver().unwrap();
+    while changes.try_recv().is_ok() {}
+
+    let second = SessionLink {
+        id: "session-second".into(),
+        ..first.clone()
+    };
+    let view = state
+        .with_recovered_document_change(&task_id, 1, recovered_revision, |store| {
+            let (_, changed) = store
+                .reassociate_session_without_notification(&first.id, second.clone())?;
+            assert!(changed);
+            assert!(changes.try_recv().is_err());
+            Ok(changed)
+        })
+        .unwrap();
+    assert_eq!(
+        view.document.as_ref().unwrap().session_link,
+        Some(second.clone())
+    );
+    assert!(changes.try_recv().is_ok());
+    assert!(changes.try_recv().is_err());
+    state.workbench().unwrap();
+    assert!(changes.try_recv().is_err());
+
+    state
+        .with_recovered_document_change(&task_id, 1, recovered_revision, |store| {
+            let (_, changed) = store
+                .reassociate_session_without_notification(&first.id, second.clone())?;
+            assert!(!changed);
+            assert!(changes.try_recv().is_err());
+            Ok(changed)
+        })
+        .unwrap();
+    assert!(changes.try_recv().is_err());
+
+    let third = SessionLink {
+        id: "session-third".into(),
+        ..second
+    };
+    assert!(
+        state
+            .with_recovered_document_change(&task_id, 1, recovered_revision, |store| {
+                let (_, changed) = store
+                    .reassociate_session_without_notification("stale-id", third)?;
+                Ok(changed)
+            })
+            .is_err()
+    );
+    assert!(changes.try_recv().is_err());
+}
+
+#[test]
 fn queued_promotion_requires_a_matching_task_document() {
     let (_workdir, state, projects, project) = configured();
     let task_id = "queued-task";

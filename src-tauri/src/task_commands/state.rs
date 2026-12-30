@@ -59,6 +59,12 @@ impl TaskLedgerState {
         Ok((receiver, self.workbench_change_sender.clone()))
     }
 
+    pub(super) fn notify_workbench_change_if(&self, changed: bool) {
+        if changed {
+            let _ = self.workbench_change_sender.try_send(());
+        }
+    }
+
     /// Backend-only; the frontend cannot choose another ledger or owner ID.
     pub fn configure(&self, path: PathBuf) -> Result<(), String> {
         let mut configured = self
@@ -506,6 +512,28 @@ impl TaskLedgerState {
             .resume_after_recovery(&self.owner_id, task_id, generation, revision)
             .map_err(|error| error.to_string())?;
         drop(runtime);
+        self.workbench()
+    }
+
+    pub(super) fn with_recovered_document_change(
+        &self,
+        task_id: &str,
+        generation: u64,
+        expected_revision: u64,
+        write: impl FnOnce(&DocumentStore) -> Result<bool, String>,
+    ) -> Result<WorkbenchView, String> {
+        let (_, store) = self.current_store(task_id, generation, expected_revision, true)?;
+        let changed = self
+            .ledger()?
+            .while_recovered(
+                &self.owner_id,
+                task_id,
+                generation,
+                expected_revision,
+                || write(&store),
+            )
+            .map_err(|error| error.to_string())??;
+        self.notify_workbench_change_if(changed);
         self.workbench()
     }
 
