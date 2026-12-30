@@ -10,6 +10,7 @@ import {
 import type { ConnectionPhase } from "../terminal/sessionTransport";
 import type { SessionExit, SessionInfo } from "../terminal/types";
 import type { FileReferenceRequest } from "../files/ProjectFiles";
+import type { ManualHandoffDraftRequest } from "../handoff/manualHandoff";
 import AcpComposer from "./AcpComposer";
 import { ElapsedTimer } from "../shared/liveIndicators";
 import AcpRichText, {
@@ -47,6 +48,7 @@ type Props = {
   onUserInput?: (id: string) => void;
   onSnapshot?: (snapshot: AcpSnapshot) => void;
   fileReference?: FileReferenceRequest;
+  handoffDraft?: ManualHandoffDraftRequest;
 };
 
 type CancelIntent = { sessionId: string; turnId: number; atMs: number };
@@ -452,6 +454,7 @@ export default function AcpSessionView({
   onUserInput,
   onSnapshot,
   fileReference,
+  handoffDraft,
 }: Props) {
   const [snapshot, setSnapshot] = useState<AcpSnapshot>(initialSnapshot);
   const [expandedRows, setExpandedRows] = useState(() => new Set<string>());
@@ -1457,6 +1460,7 @@ export default function AcpSessionView({
 
       <AcpComposer
         sessionId={session.id}
+        projectPath={session.projectPath}
         phase={snapshot.phase}
         running={running}
         busy={busy}
@@ -1474,6 +1478,7 @@ export default function AcpSessionView({
         onFocusConfig={handleFocusConfig}
         onActionError={setActionError}
         fileReference={fileReference}
+        handoffDraft={handoffDraft}
       />
     </div>
   );

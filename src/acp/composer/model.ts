@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import type { AcpCommandSpec, AcpImageAttachment, AcpPhase } from "../types";
 import type { FileReferenceRequest } from "../../files/ProjectFiles";
+import type { ManualHandoffDraftRequest } from "../../handoff/manualHandoff";
 
 export const ALLOWED_IMAGE_MIMES = new Set([
   "image/png",
@@ -99,6 +100,7 @@ export function buildSlashItems(
 
 export type AcpComposerProps = {
   sessionId: string;
+  projectPath?: string;
   phase: AcpPhase;
   running: boolean;
   busy: boolean;
@@ -119,4 +121,5 @@ export type AcpComposerProps = {
   onFocusConfig: () => void;
   onActionError: (message: string | null) => void;
   fileReference?: FileReferenceRequest;
+  handoffDraft?: ManualHandoffDraftRequest;
 };

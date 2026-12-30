@@ -12,6 +12,7 @@ import type { RenameResult } from "./useLauncher";
 import { activityLabel, type SessionActivity } from "./useSessionActivity";
 import { isReactImeComposing } from "../keyboard";
 import type { FileReferenceRequest } from "../files/ProjectFiles";
+import type { ManualHandoffDraftRequest } from "../handoff/manualHandoff";
 
 type Props = {
   session: SessionInfo;
@@ -48,6 +49,9 @@ type Props = {
   canSplit?: boolean;
   onToggleSplit?: () => void;
   fileReference?: FileReferenceRequest;
+  onOpenHandoff?: () => void;
+  handoffDisabled?: boolean;
+  handoffDraft?: ManualHandoffDraftRequest;
 };
 
 export default function SessionPanel({
@@ -82,6 +86,9 @@ export default function SessionPanel({
   canSplit,
   onToggleSplit,
   fileReference,
+  onOpenHandoff,
+  handoffDisabled = false,
+  handoffDraft,
 }: Props) {
   const acp = isAcpTool(session.toolId);
   const showingRaw = acp && viewMode === "terminal";
@@ -284,6 +291,18 @@ export default function SessionPanel({
               ±
             </button>
           ) : null}
+          {onOpenHandoff ? (
+            <button
+              type="button"
+              className="at-icon-button"
+              aria-label="交接任务"
+              title="把任务交给同项目已打开的可编辑对话会话"
+              disabled={handoffDisabled}
+              onClick={onOpenHandoff}
+            >
+              交接
+            </button>
+          ) : null}
           <button
             type="button"
             className="ghost-button at-session-close"
@@ -348,6 +367,7 @@ export default function SessionPanel({
               onOutputActivity={onOutputActivity}
               onUserInput={onUserInput}
               fileReference={fileReference}
+              handoffDraft={showingRaw ? undefined : handoffDraft}
               onSnapshot={snapshotFeed.publish}
             />
           </div>
@@ -361,6 +381,7 @@ export default function SessionPanel({
                 busy={busy}
                 snapshotFeed={snapshotFeed}
                 onUserInput={onUserInput}
+                handoffDraft={showingRaw ? handoffDraft : undefined}
               />
             </div>
           ) : null}
