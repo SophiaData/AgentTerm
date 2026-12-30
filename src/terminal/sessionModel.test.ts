@@ -1,8 +1,5 @@
 import { describe, expect, it } from "vitest";
-import {
-  normalizeSessionModel,
-  supportsSessionModel,
-} from "./sessionModel";
+import { normalizeSessionModel, supportsSessionModel } from "./sessionModel";
 
 describe("session model validation", () => {
   it("keeps empty input as the CLI default", () => {

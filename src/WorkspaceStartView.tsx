@@ -168,9 +168,7 @@ export default function WorkspaceStartView({
                   }
                   role={modelError ? "alert" : undefined}
                 >
-                  {modelError
-                    ? modelError
-                    : "可填模型 ID 或别名，仅本次生效"}
+                  {modelError ? modelError : "可填模型 ID 或别名，仅本次生效"}
                 </p>
               </div>
             ) : null}

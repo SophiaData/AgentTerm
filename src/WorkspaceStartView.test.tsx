@@ -1748,9 +1748,7 @@ describe("WorkspaceStartView", () => {
     fireEvent.change(modelInput, {
       target: { value: " openrouter/anthropic/claude-sonnet-4 " },
     });
-    expect(
-      screen.getByText("可填模型 ID 或别名，仅本次生效"),
-    ).toBeTruthy();
+    expect(screen.getByText("可填模型 ID 或别名，仅本次生效")).toBeTruthy();
     expect(
       screen.queryByText(/openrouter\/anthropic\/claude-sonnet-4/),
     ).toBeNull();
