@@ -1,7 +1,8 @@
 use super::knowledge_candidate::KnowledgeCandidate;
 use super::{
     AuthorizationInput, DataWorkflowPackInput, ExternalOperationInput, ExternalReceiptInput,
-    PlanInput, TaskLedgerState, TaskLedgerView, WorkbenchView,
+    PlanInput, TaskHistoryCursor, TaskHistoryDetailView, TaskHistoryPageView, TaskLedgerState,
+    TaskLedgerView, WorkbenchView,
 };
 use crate::data_mcp::{EVIDENCE_PREFIX, QueryEvidence, ReadonlyQueryInput};
 use crate::projects::ProjectStore;
@@ -62,6 +63,34 @@ pub fn workbench_snapshot(
     state: tauri::State<'_, TaskLedgerState>,
 ) -> Result<WorkbenchView, String> {
     state.workbench()
+}
+
+#[tauri::command(async)]
+pub fn task_history_list(
+    state: tauri::State<'_, TaskLedgerState>,
+    cursor: Option<TaskHistoryCursor>,
+    limit: Option<u32>,
+) -> Result<TaskHistoryPageView, String> {
+    state.history_page(cursor, limit)
+}
+
+#[tauri::command(async)]
+pub fn task_history_detail(
+    state: tauri::State<'_, TaskLedgerState>,
+    task_id: String,
+    generation: u64,
+) -> Result<TaskHistoryDetailView, String> {
+    state.history_detail(&task_id, generation)
+}
+
+#[tauri::command(async)]
+pub fn preview_task_history_artifact(
+    state: tauri::State<'_, TaskLedgerState>,
+    task_id: String,
+    generation: u64,
+    artifact_id: String,
+) -> Result<ArtifactPreview, String> {
+    state.history_preview(&task_id, generation, &artifact_id)
 }
 
 #[tauri::command(async)]

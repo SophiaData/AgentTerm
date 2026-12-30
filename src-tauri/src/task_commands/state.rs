@@ -1,10 +1,13 @@
 use super::{
     ActiveTaskView, PlanInput, QueueItemView, RecoveryAttemptView, RecoveryView, TaskLedgerView,
-    WorkbenchView,
+    TaskHistoryArtifactState, TaskHistoryArtifactView, TaskHistoryCursor, TaskHistoryDetailView,
+    TaskHistoryEvidenceState, TaskHistoryItemView, TaskHistoryPageView, WorkbenchView,
 };
 use crate::projects::ProjectStore;
 use crate::task_dispatch::DispatchRuntime;
-use crate::task_document::{DocumentStore, Step, TaskPlan};
+use crate::task_document::{
+    ArtifactPreview, DocumentStore, EVIDENCE_CHECKER_VERSION, Step, TaskPlan,
+};
 use crate::task_ledger::{Ledger, LedgerError, Phase, QueueSnapshot, Snapshot};
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -173,6 +176,154 @@ impl TaskLedgerState {
             .and_then(|path| path.parent())
             .ok_or_else(|| "任务文档位置不可用".to_string())?;
         DocumentStore::at(directory, task_id, generation)
+    }
+
+    fn history_directory(&self) -> Result<PathBuf, String> {
+        let configured = self
+            .path
+            .lock()
+            .map_err(|_| "任务文档位置不可用".to_string())?;
+        let directory = configured
+            .as_ref()
+            .and_then(|path| path.parent())
+            .filter(|path| path.is_dir())
+            .ok_or_else(|| "任务文档位置不可用".to_string())?;
+        directory.canonicalize().map_err(|_| "任务文档位置不可用".into())
+    }
+
+    fn history_document(
+        &self,
+        task_id: &str,
+        generation: u64,
+    ) -> Result<(DocumentStore, crate::task_document::Document), String> {
+        let store = self.document_store(task_id, generation)?;
+        let document = store.history_snapshot()?;
+        if document.plan.task_id != task_id || document.plan.generation != generation {
+            return Err("历史任务文档标识不匹配，请核实原件".into());
+        }
+        Ok((store, document))
+    }
+
+    pub(crate) fn history_page(
+        &self,
+        cursor: Option<TaskHistoryCursor>,
+        limit: Option<u32>,
+    ) -> Result<TaskHistoryPageView, String> {
+        let limit = limit.unwrap_or(20) as usize;
+        if !(1..=50).contains(&limit) {
+            return Err("历史分页大小须为1至50".into());
+        }
+        if let Some(cursor) = &cursor
+            && !crate::task_document::valid_history_file_name(&cursor.file_name)
+        {
+            return Err("历史分页游标无效".into());
+        }
+        let directory = self.history_directory()?;
+        let candidates = crate::task_document::history_candidates(&directory)?;
+        let total = candidates.len();
+        let start = cursor
+            .as_ref()
+            .map(|cursor| {
+                candidates
+                    .iter()
+                    .position(|candidate| {
+                        candidate.modified_at_ms < cursor.modified_at_ms
+                            || (candidate.modified_at_ms == cursor.modified_at_ms
+                                && candidate.file_name.as_str() > cursor.file_name.as_str())
+                    })
+                    .unwrap_or(candidates.len())
+            })
+            .unwrap_or(0);
+        let mut page = Vec::new();
+        let mut unreadable_count = 0;
+        let mut index = start;
+        while index < candidates.len() && page.len() < limit {
+            let candidate = &candidates[index];
+            index += 1;
+            let Ok(document) = candidate.read() else {
+                unreadable_count += 1;
+                continue;
+            };
+            let evidence_state = if document.evidence.is_some() {
+                TaskHistoryEvidenceState::Recorded
+            } else {
+                TaskHistoryEvidenceState::NotRecorded
+            };
+            let latest_event_state = document.events.last().map(|event| event.state);
+            page.push(TaskHistoryItemView {
+                task_id: document.plan.task_id,
+                generation: document.plan.generation,
+                revision: document.revision,
+                project_id: document.plan.project_id,
+                goal: document.plan.goal,
+                owner: document.plan.owner,
+                scope: document.plan.scope,
+                modified_at_ms: candidate.modified_at_ms,
+                latest_event_state,
+                event_count: document.events.len(),
+                artifact_count: document.artifacts.len(),
+                evidence_state,
+            });
+        }
+        let next_cursor = if index < candidates.len() {
+            candidates.get(index - 1).map(|candidate| TaskHistoryCursor {
+                modified_at_ms: candidate.modified_at_ms,
+                file_name: candidate.file_name.clone(),
+            })
+        } else {
+            None
+        };
+        Ok(TaskHistoryPageView {
+            items: page,
+            next_cursor,
+            total,
+            unreadable_count,
+        })
+    }
+
+    pub(crate) fn history_detail(
+        &self,
+        task_id: &str,
+        generation: u64,
+    ) -> Result<TaskHistoryDetailView, String> {
+        let (store, document) = self.history_document(task_id, generation)?;
+        let evidence_state = match &document.evidence {
+            None => TaskHistoryEvidenceState::NotRecorded,
+            Some(_) => {
+                if store.evidence_valid_document(&document, EVIDENCE_CHECKER_VERSION) {
+                    TaskHistoryEvidenceState::Verified
+                } else {
+                    TaskHistoryEvidenceState::Unverified
+                }
+            }
+        };
+        let artifacts = document
+            .artifacts
+            .iter()
+            .map(|artifact| TaskHistoryArtifactView {
+                artifact_id: artifact.id.clone(),
+                state: if store.history_artifact_verified(&document, artifact) {
+                    TaskHistoryArtifactState::Verified
+                } else {
+                    TaskHistoryArtifactState::Unverified
+                },
+            })
+            .collect();
+        Ok(TaskHistoryDetailView {
+            document,
+            evidence_state,
+            artifacts,
+        })
+    }
+
+    pub(crate) fn history_preview(
+        &self,
+        task_id: &str,
+        generation: u64,
+        artifact_id: &str,
+    ) -> Result<ArtifactPreview, String> {
+        let (store, document) = self.history_document(task_id, generation)?;
+        store.preview_history(&document, artifact_id)
     }
 
     pub(crate) fn workbench(&self) -> Result<WorkbenchView, String> {
@@ -346,7 +497,6 @@ impl TaskLedgerState {
         if runtime.is_some() {
             return Err("受控执行仍在运行，不能释放任务占用".into());
         }
-        const CHECKER_VERSION: &str = "evidence-gate-v1";
         self.ledger()?
             .release_completed_or_recovered_checked(
                 &self.owner_id,
@@ -362,7 +512,7 @@ impl TaskLedgerState {
                         return Err(LedgerError::DocumentGate);
                     }
                     if active.phase == Phase::WaitingInput
-                        && !store.evidence_valid_document(&document, CHECKER_VERSION)
+                        && !store.evidence_valid_document(&document, EVIDENCE_CHECKER_VERSION)
                     {
                         return Err(LedgerError::DocumentGate);
                     }

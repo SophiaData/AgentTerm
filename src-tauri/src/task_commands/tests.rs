@@ -1,8 +1,10 @@
-use super::{PlanInput, TaskLedgerState};
+use super::{PlanInput, TaskHistoryArtifactState, TaskHistoryEvidenceState, TaskLedgerState};
 use crate::projects::ProjectStore;
 use crate::sessions::SessionInfo;
 use crate::task_dispatch::{ActiveDispatch, validate_controlled_dispatch};
-use crate::task_document::{Document, SessionLink, TaskPlan};
+use crate::task_document::{
+    AttemptEvent, AttemptState, Document, EVIDENCE_CHECKER_VERSION, SessionLink, Step, TaskPlan,
+};
 use crate::task_ledger::{ActiveTask, Phase, Snapshot};
 use crate::task_relay::Cli;
 use std::io::Write;
@@ -93,6 +95,29 @@ fn input(project: String) -> PlanInput {
         output_dir: ".".into(),
     }
 }
+fn history_plan(project_id: &str, output_dir: &str, task_id: &str, generation: u64) -> TaskPlan {
+    TaskPlan {
+        task_id: task_id.into(),
+        generation,
+        project_id: project_id.into(),
+        goal: "回看历史任务".into(),
+        owner: "owner".into(),
+        scope: "只读核对".into(),
+        output_dir: output_dir.into(),
+        steps: vec![
+            Step {
+                id: "worker".into(),
+                title: "执行".into(),
+                assignee: "执行者".into(),
+            },
+            Step {
+                id: "reviewer".into(),
+                title: "审查".into(),
+                assignee: "验收者".into(),
+            },
+        ],
+    }
+}
 #[test]
 fn create_task_saves_plan_and_refuses_another_task() {
     let (_workdir, state, projects, project) = configured();
@@ -106,6 +131,161 @@ fn create_task_saves_plan_and_refuses_another_task() {
         state.workbench().unwrap().document.unwrap(),
         view.document.unwrap()
     );
+}
+#[test]
+fn history_pages_multiple_generations_without_writing_the_ledger() {
+    let (workdir, state, _projects, project) = configured();
+    let output = workdir.0.to_string_lossy().into_owned();
+    let second_generation = state.document_store("task-a", 2).unwrap();
+    second_generation
+        .create(history_plan(&project, &output, "task-a", 2))
+        .unwrap();
+    second_generation
+        .record(AttemptEvent {
+            id: "2:2:0:start".into(),
+            sequence: 4,
+            attempt_id: "2:2:0".into(),
+            step_id: "worker".into(),
+            state: AttemptState::Running,
+            summary: "最近一次执行意图".into(),
+            process_identity: None,
+            stop: None,
+            team: None,
+        })
+        .unwrap();
+    state
+        .document_store("task-a", 1)
+        .unwrap()
+        .create(history_plan(&project, &output, "task-a", 1))
+        .unwrap();
+    state
+        .document_store("task-b", 1)
+        .unwrap()
+        .create(history_plan(&project, &output, "task-b", 1))
+        .unwrap();
+    let ledger_path = state.path.lock().unwrap().clone().unwrap();
+    let ledger_before = std::fs::read(&ledger_path).unwrap();
+
+    let first = state.history_page(None, Some(2)).unwrap();
+    assert_eq!(first.total, 3);
+    assert_eq!(first.unreadable_count, 0);
+    assert_eq!(first.items.len(), 2);
+    let cursor = first.next_cursor.clone().unwrap();
+    let second = state.history_page(Some(cursor), Some(2)).unwrap();
+    assert_eq!(second.total, 3);
+    assert_eq!(second.items.len(), 1);
+    assert!(second.next_cursor.is_none());
+
+    let mut identities = first
+        .items
+        .iter()
+        .chain(second.items.iter())
+        .map(|item| (item.task_id.as_str(), item.generation))
+        .collect::<Vec<_>>();
+    identities.sort();
+    assert_eq!(
+        identities,
+        vec![("task-a", 1), ("task-a", 2), ("task-b", 1)]
+    );
+    let latest = first
+        .items
+        .iter()
+        .chain(second.items.iter())
+        .find(|item| item.task_id == "task-a" && item.generation == 2)
+        .unwrap();
+    assert_eq!(latest.scope, "只读核对");
+    assert!(latest.modified_at_ms > 0);
+    assert_eq!(latest.latest_event_state, Some(AttemptState::Running));
+    assert_eq!(std::fs::read(&ledger_path).unwrap(), ledger_before);
+}
+
+#[test]
+fn history_page_skips_corrupt_and_mismatched_logs_and_counts_them() {
+    let (workdir, state, _projects, project) = configured();
+    let output = workdir.0.to_string_lossy().into_owned();
+    state
+        .document_store("good-task", 1)
+        .unwrap()
+        .create(history_plan(&project, &output, "good-task", 1))
+        .unwrap();
+    let broken = state.document_store("broken-task", 1).unwrap();
+    broken
+        .create(history_plan(&project, &output, "broken-task", 1))
+        .unwrap();
+    std::fs::write(broken.path_for_test(), b"retained broken log").unwrap();
+    let original = state.document_store("task-a", 1).unwrap();
+    original
+        .create(history_plan(&project, &output, "task-a", 1))
+        .unwrap();
+    let renamed = state.document_store("task-b", 1).unwrap();
+    std::fs::copy(original.path_for_test(), renamed.path_for_test()).unwrap();
+
+    let page = state.history_page(None, Some(10)).unwrap();
+    assert_eq!(page.total, 4);
+    assert_eq!(page.unreadable_count, 2);
+    assert_eq!(page.items.len(), 2);
+    let mut readable = page
+        .items
+        .iter()
+        .map(|item| item.task_id.as_str())
+        .collect::<Vec<_>>();
+    readable.sort();
+    assert_eq!(readable, vec!["good-task", "task-a"]);
+    assert_eq!(
+        std::fs::read(broken.path_for_test()).unwrap(),
+        b"retained broken log"
+    );
+}
+
+#[test]
+fn history_detail_uses_existing_evidence_checker_and_readonly_preview() {
+    let (workdir, state, _projects, project) = configured();
+    let output = workdir.0.to_string_lossy().into_owned();
+    let store = state.document_store("history-detail", 1).unwrap();
+    store
+        .create(history_plan(&project, &output, "history-detail", 1))
+        .unwrap();
+    let document = store
+        .write_text_artifact("query.sql", "只读查询", "SELECT 1;")
+        .unwrap();
+    let artifact_id = document.artifacts[0].id.clone();
+    store
+        .record_evidence(EVIDENCE_CHECKER_VERSION, true, true)
+        .unwrap();
+    let ledger_path = state.path.lock().unwrap().clone().unwrap();
+    let ledger_before = std::fs::read(&ledger_path).unwrap();
+
+    let page = state.history_page(None, Some(10)).unwrap();
+    assert_eq!(page.items.len(), 1);
+    assert_eq!(page.items[0].scope, "只读核对");
+    assert_eq!(
+        page.items[0].evidence_state,
+        TaskHistoryEvidenceState::Recorded
+    );
+    assert_eq!(page.items[0].latest_event_state, None);
+    let detail = state.history_detail("history-detail", 1).unwrap();
+    assert_eq!(detail.evidence_state, TaskHistoryEvidenceState::Verified);
+    assert_eq!(detail.artifacts[0].artifact_id, artifact_id);
+    assert_eq!(detail.artifacts[0].state, TaskHistoryArtifactState::Verified);
+    let preview = state
+        .history_preview("history-detail", 1, &artifact_id)
+        .unwrap();
+    assert_eq!(preview.content, "SELECT 1;");
+    assert!(!preview.can_refresh_query);
+
+    std::fs::write(workdir.0.join("query.sql"), b"SELECT 2;").unwrap();
+    let changed = state.history_detail("history-detail", 1).unwrap();
+    assert_eq!(changed.evidence_state, TaskHistoryEvidenceState::Unverified);
+    assert_eq!(
+        changed.artifacts[0].state,
+        TaskHistoryArtifactState::Unverified
+    );
+    assert!(
+        state
+            .history_preview("history-detail", 1, &artifact_id)
+            .is_err()
+    );
+    assert_eq!(std::fs::read(&ledger_path).unwrap(), ledger_before);
 }
 #[test]
 fn external_turn_send_requires_a_free_dispatch_slot() {

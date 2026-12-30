@@ -1,12 +1,19 @@
 # Testing policy
 
-## 2026-12-30 · 自动团队流程支持 Codex 会话（PR #233，Project quality 52648893589 通过）
+## 2026-12-30 · 主任务历史列表与只读回看（进行中，待 GitHub Actions）
+
+- Rust 回归覆盖规范文件名与元数据扫描、修改时间/文件名稳定排序、同 `taskId` 不同 `generation`、游标翻页、账本条日志字节不变、混合坏日志/身份文件名不符/符号链接逐项拒读并保留原件、锁与归档过滤，以及旧可选字段兼容。
+- Rust 证据与产物回归覆盖既有 `evidence-gate-v1` 检查器、产物摘要核验、预览复用已校验记录且 `canRefreshQuery=false`，并验证历史读取前后主账本字节一致。
+- 前端回归覆盖延迟加载、同 ID 不同代列表、分页追加、不可读数量、三项精确匹配的当前账本任务标记、计划/事件/产物/证据展示、只读预览、过期旧详情丢弃，以及旧文档省略可选字段时正常展示。
+- 本机未运行测试、构建、lint、格式、检查、安装或打包；独立 PR 与 GitHub Actions 尚未完成，当前保持进行中。该验证不涉及真实登录、账号、Cookie、Token、线上模型、数据工具或生产写入，macOS 保持暂停。
+
+## 2026-12-30 · 自动团队流程支持 Codex 会话（PR #233 已合入）
 
 - Rust 命令回归覆盖 `codex` 与旧别名 `codex-cli` 均解析为 `Cli::Codex`；后端仍对关联 ID、项目、tool ID、运行状态、revision、generation、不允许的 Agy 和旧式派发边界做完整拒绝校验。
 - Codex 团队协议回归覆盖结构化 JSONL 完整轮次成功，以及半行事件、非法 JSON、事件乱序、完成后的尾随事件或缺少完成标记进入 `UnverifiedReport`；团队接力按所选 CLI 解码回报。
 - 隔离假 CLI 团队流程核对 `--sandbox read-only`、`--web-search disabled`、`--no-subagents`、`--json`、标准输入 `-`，按规划者、两个分工和最终审查顺序运行，四个会话哈希互不相同且原始线程 ID 不落盘；最终只进入等待人工处理，不宣称任务完成。
 - 前端回归覆盖 Codex 自动拆解、等待补充后提交回复、恢复后继续、所选 CLI 的费用提示，以及 Agy、会话 ID 或工具不匹配、跨项目、旧 revision 等拒绝路径。测试不调用真实 CLI，不读取真实会话或日志，不需要真实登录、账号、Cookie、Token 或线上模型；macOS 保持暂停。
-- [PR #233](https://github.com/SophiaData/AgentTerm/pull/233) 的源码提交 `26221f18a11db3aea6362249b3d9ed73ace4668e` 已通过 [Project quality 52648893589](https://github.com/SophiaData/AgentTerm/actions/runs/52648893589)：`changes`、`frontend`、`rust-windows` 全部启用项成功，macOS 按配置跳过，等待主会话复审与合并。本机未运行测试、构建、lint、格式、检查、安装或打包。
+- [PR #233](https://github.com/SophiaData/AgentTerm/pull/233) 已合入 `main`（`83c5247f136eacadcc06c30bb075e909fe0fd439`）；最终源码提交 `d8920a81d4abb6233d8ab16a027b14cb404daee3` 的 [Project quality 52650855394](https://github.com/SophiaData/AgentTerm/actions/runs/52650855394) 与主线 [Project quality 52651843734](https://github.com/SophiaData/AgentTerm/actions/runs/52651843734) 全部启用项成功，macOS 按配置跳过。本机未运行测试、构建、lint、格式、检查、安装或打包。
 
 ## 2026-12-30 · 外部 Codex 在途提交容量修复（待 GitHub Actions 验证）
 

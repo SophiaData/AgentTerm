@@ -24,6 +24,16 @@ export type AttemptEvent = {
   stepId: string;
   state: "running" | "reported" | "blocked" | "failed" | "unknown";
   summary: string;
+  processIdentity?: {
+    pid: number;
+    executable: string;
+    startToken?: string | null;
+  } | null;
+  stop?: {
+    requested: boolean;
+    confirmed: boolean;
+    reason: string;
+  } | null;
   /** Present only on automatic team-flow events; older records omit it. */
   team?: TeamRecord | null;
 };
@@ -111,6 +121,49 @@ export type WorkbenchView = {
   dispatchActive?: boolean;
   /** Added by newer backends; old snapshots omit it. */
   queue?: QueueItem[] | null;
+};
+export type TaskHistoryCursor = {
+  modifiedAtMs: number;
+  fileName: string;
+};
+export type TaskHistoryEvidenceState =
+  | "notRecorded"
+  | "recorded"
+  | "unverified"
+  | "verified";
+export type TaskHistoryItem = {
+  taskId: string;
+  generation: number;
+  revision: number;
+  projectId: string;
+  goal: string;
+  owner: string;
+  scope: string;
+  modifiedAtMs: number;
+  latestEventState: AttemptEvent["state"] | null;
+  eventCount: number;
+  artifactCount: number;
+  evidenceState: TaskHistoryEvidenceState;
+};
+export type TaskHistoryPage = {
+  items: TaskHistoryItem[];
+  nextCursor?: TaskHistoryCursor | null;
+  total: number;
+  unreadableCount?: number;
+};
+export type TaskHistoryArtifact = {
+  artifactId: string;
+  state: "verified" | "unverified";
+};
+export type TaskHistoryDetail = {
+  document: TaskDocument;
+  evidenceState: TaskHistoryEvidenceState;
+  artifacts: TaskHistoryArtifact[];
+};
+export type CurrentHistoryIdentity = {
+  taskId: string;
+  generation: number;
+  projectId: string;
 };
 export type RecoveryAttempt = {
   attemptId: string;
@@ -219,6 +272,37 @@ export const attemptLabels: Record<AttemptEvent["state"], string> = {
   failed: "此步骤未通过",
   unknown: "结果待核实",
 };
+
+export const historyEvidenceLabels: Record<TaskHistoryEvidenceState, string> = {
+  notRecorded: "未记录证据",
+  recorded: "已记录证据 · 详情可核验",
+  unverified: "证据核验未通过",
+  verified: "证据已核验",
+};
+
+export function historyItemKey(
+  item: Pick<TaskHistoryItem, "taskId" | "generation">,
+): string {
+  return `${item.taskId}:${item.generation}`;
+}
+
+export function isCurrentHistoryItem(
+  item: Pick<TaskHistoryItem, "taskId" | "generation" | "projectId">,
+  current: CurrentHistoryIdentity | null | undefined,
+): boolean {
+  return (
+    current != null &&
+    item.taskId === current.taskId &&
+    item.generation === current.generation &&
+    item.projectId === current.projectId
+  );
+}
+
+export function historyLatestStateLabel(
+  state: AttemptEvent["state"] | null | undefined,
+): string {
+  return state ? (attemptLabels[state] ?? "未知状态 · 待核实") : "尚无事件记录";
+}
 
 export const recoveryObservationLabels: Record<
   RecoveryAttempt["observation"],

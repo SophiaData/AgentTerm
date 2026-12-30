@@ -492,6 +492,115 @@ h1 {
   font-size: 14px;
   overflow-wrap: anywhere;
 }
+.task-history {
+  margin-top: 16px;
+  padding: 20px 24px;
+  border: 1px solid var(--color-border);
+  border-radius: 12px;
+  background: var(--color-surface);
+}
+.task-history h2 {
+  margin: 0;
+  font-size: 18px;
+}
+.task-history-heading,
+.history-toolbar,
+.history-item-heading,
+.history-title-line,
+.history-event-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+}
+.history-toolbar {
+  color: var(--color-muted);
+  font-size: 12px;
+}
+.task-history-body {
+  margin-top: 16px;
+  padding-top: 16px;
+  border-top: 1px solid var(--color-border);
+}
+.history-summary,
+.history-empty,
+.history-loading {
+  margin: 14px 0 0;
+  color: var(--color-muted);
+  font-size: 12px;
+  line-height: 1.6;
+}
+.history-list,
+.history-events {
+  display: grid;
+  gap: 10px;
+  padding: 0;
+  margin: 14px 0 0;
+  list-style: none;
+}
+.history-item,
+.history-events li {
+  padding: 14px;
+  border: 1px solid var(--color-border);
+  border-radius: 10px;
+  background: var(--color-surface-subtle);
+}
+.history-item-selected {
+  border-color: var(--color-accent-border);
+  background: var(--color-accent-surface);
+}
+.history-title-line {
+  justify-content: flex-start;
+}
+.history-title-line strong {
+  overflow-wrap: anywhere;
+}
+.history-scope {
+  margin: 6px 0 0;
+  color: var(--color-text-secondary);
+  font-size: 13px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.history-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  margin-top: 10px;
+  color: var(--color-muted);
+  font-size: 12px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.history-detail {
+  margin-top: 24px;
+  padding-top: 20px;
+  border-top: 1px solid var(--color-border);
+}
+.history-detail h3 {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.history-event-heading {
+  justify-content: flex-start;
+}
+.history-events p {
+  margin: 8px 0 4px;
+  color: var(--color-text-secondary);
+  font-size: 13px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.history-events small {
+  color: var(--color-muted);
+  font-family: "SFMono-Regular", Consolas, monospace;
+  overflow-wrap: anywhere;
+}
+.history-detail .artifact-preview {
+  margin-top: 16px;
+}
 .task-id,
 .task-path,
 .task-artifacts small {

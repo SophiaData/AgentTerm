@@ -28,6 +28,7 @@ import {
 import { TaskCard } from "./TaskCard";
 import { QueueList } from "./QueueList";
 import { PlanForm } from "./PlanForm";
+import TaskHistory from "./TaskHistory";
 import type { ModelingInput } from "./ModelingDraftForm";
 
 export { TaskCard, QueueList, PlanForm };
@@ -608,6 +609,17 @@ export default function TaskWorkbench({
           {...cardActions}
         />
       )}
+      <TaskHistory
+        currentTask={
+          view && !readError && active
+            ? {
+                taskId: active.taskId,
+                generation: view.ledger.generation,
+                projectId: active.projectId,
+              }
+            : null
+        }
+      />
       {active?.recoveryRequired &&
         isReservation(active.phase) &&
         !projects.some((project) => project.id === active.projectId) && (
