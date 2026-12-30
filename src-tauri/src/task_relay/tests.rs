@@ -7,7 +7,10 @@ use super::runner::{
 };
 use super::team::{run_team_with_binary, team_next_step};
 use super::*;
-use crate::task_document::{AttemptEvent, AttemptState, DocumentStore};
+use crate::data_mcp::QueryEvidence;
+use crate::task_document::{
+    AttemptEvent, AttemptState, DiagnosticReportInput, DocumentStore,
+};
 use crate::task_ledger::{Ledger, Phase};
 use crate::task_process::{self, ProcessControl, ProcessError, ProcessSpec};
 use std::path::PathBuf;
@@ -1321,6 +1324,140 @@ fn team_flow_advances_in_order_and_leaves_review_waiting_for_people() {
     assert!(
         hash.bytes()
             .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+    );
+}
+
+#[test]
+fn team_reviewer_pass_is_forced_blocked_then_retried_after_report_backfill() {
+    let (ledger, ticket, plan, _) = fixture();
+    let store = team_store(&ticket, &plan);
+    let task_id = ticket.task_id.clone();
+    let generation = ticket.generation;
+    let running = QueryEvidence {
+        queried_at: "2026-12-30T08:00:00Z".into(),
+        engine: "maxcompute".into(),
+        scope: "dwd.table dt=20261230".into(),
+        sql_sha256: "a".repeat(64),
+        job_code: Some("diag-job".into()),
+        status: "RUNNING".into(),
+        total_rows: None,
+        total_chars: None,
+        result_sha256: None,
+        error: None,
+    };
+    let (with_query, _) = store
+        .record_query_evidence_without_notification(1, &running, None)
+        .unwrap();
+    let running_id = with_query.readonly_query_evidence[0].artifact_id.clone();
+
+    let assignments = team_plan_assignments();
+    let prompts = std::cell::RefCell::new(Vec::new());
+    let mut execute =
+        |spec: ProcessSpec, _timeout: Duration, event_id: &str| -> Result<Vec<u8>, RelayError> {
+            let input = String::from_utf8(spec.input).unwrap();
+            if event_id.contains(":7:start") {
+                prompts.borrow_mut().push(input);
+            }
+            let role = event_id.split(':').nth(2).unwrap();
+            let (step, status, summary, items) = match role {
+                "2" => (
+                    "planner",
+                    "ready",
+                    "形成两项有序规划",
+                    Some(assignments.clone()),
+                ),
+                "3" => ("agent-1", "ready", "第一项已完成", None),
+                "4" => ("agent-2", "ready", "第二项已完成", None),
+                "7" => ("team-reviewer", "pass", "审查意见：材料齐全", None),
+                other => panic!("unexpected role {other}"),
+            };
+            let session = format!("diag-session-{event_id}");
+            Ok(team_wire(
+                &task_id, generation, event_id, step, status, summary, items, &session,
+            ))
+        };
+    run_team_with_binary(
+        &ledger,
+        &ticket,
+        &plan,
+        &store,
+        PathBuf::from("claude.exe"),
+        None,
+        &mut execute,
+    )
+    .unwrap();
+
+    let snapshot = ledger.snapshot().unwrap();
+    assert_eq!(snapshot.active.as_ref().unwrap().phase, Phase::WaitingInput);
+    let blocked = store.snapshot().unwrap();
+    let blocked_review = blocked.events.last().unwrap();
+    assert_eq!(blocked_review.step_id, "team-reviewer");
+    assert_eq!(blocked_review.state, AttemptState::Blocked);
+    assert!(blocked_review.summary.contains("后端诊断材料门禁未通过"));
+    assert!(blocked.evidence.is_none());
+    assert_eq!(prompts.borrow().len(), 1);
+    assert!(prompts.borrow()[0].contains("\"canPass\":false"));
+
+    let success = QueryEvidence {
+        status: "SUCCESS".into(),
+        total_rows: Some(3),
+        total_chars: Some(30),
+        result_sha256: Some("b".repeat(64)),
+        ..running
+    };
+    let (with_success, _) = store
+        .record_query_evidence_without_notification(
+            blocked.revision,
+            &success,
+            Some(&running_id),
+        )
+        .unwrap();
+    let success_id = with_success.readonly_query_evidence[1].artifact_id.clone();
+    let (with_report, _) = store
+        .write_diagnostic_report_without_notification(
+            with_success.revision,
+            &task_id,
+            generation,
+            &with_success.plan.project_id,
+            &DiagnosticReportInput {
+                evidence_artifact_ids: vec![running_id, success_id],
+                conclusion: "查询已成功并完成人工核对".into(),
+                limitations: Vec::new(),
+                pending_items: Vec::new(),
+            },
+        )
+        .unwrap();
+    assert!(with_report.diagnostic_reports.len() == 1);
+
+    let retry_ticket = Ticket {
+        task_id: task_id.clone(),
+        owner_id: ticket.owner_id.clone(),
+        generation,
+        revision: snapshot.revision,
+    };
+    run_team_with_binary(
+        &ledger,
+        &retry_ticket,
+        &plan,
+        &store,
+        PathBuf::from("claude.exe"),
+        Some("已补充完整排障报告".into()),
+        &mut execute,
+    )
+    .unwrap();
+
+    assert_eq!(prompts.borrow().len(), 2);
+    assert!(prompts.borrow()[1].contains("\"canPass\":true"));
+    assert!(prompts.borrow()[1].contains("已补充完整排障报告"));
+    let completed = store.snapshot().unwrap();
+    let latest = completed.events.last().unwrap();
+    assert_eq!(latest.step_id, "team-reviewer");
+    assert_eq!(latest.state, AttemptState::Reported);
+    assert!(completed.evidence.is_some());
+    assert!(store.evidence_valid_for_document(&completed));
+    assert_eq!(
+        ledger.snapshot().unwrap().active.unwrap().phase,
+        Phase::WaitingInput
     );
 }
 

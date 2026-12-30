@@ -24,11 +24,17 @@ use validation::{
     validate_external_receipt, validate_manual_reconciliation, validate_plan,
     validate_process_identity, validate_roots, validate_session_link,
 };
-pub(crate) use validation::{team_next_step, team_review_input_sha256, validate_assignments};
+pub(crate) use validation::{
+    team_next_step, team_review_input_sha256, team_review_input_sha256_v2,
+    validate_assignments,
+};
 pub use diagnostic::{
     DiagnosticArtifactView, DiagnosticEvidenceClue, DiagnosticEvidenceGroup,
     DiagnosticReportInput, DiagnosticReportView, DiagnosticSourceIdentityView,
     derive_diagnostic_evidence_groups,
+};
+pub(crate) use diagnostic::{
+    ReviewerDiagnosticInput, ReviewerDiagnosticReport, reviewer_diagnostic_input,
 };
 
 const HEADER: &str = "AGENTTERM_TASK_DOCUMENT\t1\n";
@@ -813,6 +819,14 @@ impl DocumentStore {
         let document = self.update(|document| {
             if let Some(existing) = document.events.iter().find(|event| event.id == passed.id) {
                 if existing != &passed && existing != &rejected {
+                    let diagnostics = diagnostic::reviewer_diagnostic_input(document)?;
+                    if !diagnostics.blockers.is_empty() {
+                        let blocked =
+                            reviewer_diagnostic_blocked_event(&passed, &diagnostics.blockers);
+                        if existing == &blocked {
+                            return Ok(false);
+                        }
+                    }
                     return Err("事件标识已存在但内容不同，拒绝覆盖".into());
                 }
                 accepted = existing == &passed
@@ -832,10 +846,21 @@ impl DocumentStore {
                 .ok_or_else(invalid)?;
             let team = start.team.as_ref().ok_or_else(invalid)?;
             let bound = team.input_sha256.as_deref().ok_or_else(invalid)?;
-            let current =
-                team_review_input_sha256(document, start.sequence, team.reply.as_deref())?;
-            let inputs_current = current == bound && self.artifacts_verified(document);
+            let inputs_current = validation::team_review_input_matches(
+                document,
+                start.sequence,
+                team.reply.as_deref(),
+                bound,
+            ) && self.artifacts_verified(document);
             if inputs_current {
+                let diagnostics = diagnostic::reviewer_diagnostic_input(document)?;
+                if !diagnostics.blockers.is_empty() {
+                    let blocked = reviewer_diagnostic_blocked_event(&passed, &diagnostics.blockers);
+                    if !append_event(document, blocked)? {
+                        return Err("最终审查结果已存在，拒绝重复写入".into());
+                    }
+                    return Ok(true);
+                }
                 let mut candidate = document.clone();
                 if !append_event(&mut candidate, passed.clone())? {
                     return Err("最终审查结果已存在，拒绝重复写入".into());
@@ -1500,6 +1525,51 @@ fn evidence_gate(
         reviewer_passed,
     })
 }
+
+fn reviewer_diagnostic_blocked_event(
+    passed: &AttemptEvent,
+    blockers: &[String],
+) -> AttemptEvent {
+    let mut blocked = passed.clone();
+    blocked.state = AttemptState::Blocked;
+    blocked.summary = diagnostic_review_blocker_summary(blockers);
+    blocked
+}
+
+fn diagnostic_review_blocker_summary(blockers: &[String]) -> String {
+    const LIMIT: usize = 2048;
+    let prefix = "后端诊断材料门禁未通过，不能记为通过：";
+    let suffix = "。请刷新或重跑未完成查询，生成包含当前相关证据且待核实为空的新排障报告，再回复当前最终审查重试。";
+    let mut middle = String::new();
+    for blocker in blockers {
+        let blocker = agentterm_core::automation::redact_sensitive_text(blocker);
+        let separator = if middle.is_empty() { "" } else { "；" };
+        let summary_len =
+            prefix.len() + middle.len() + separator.len() + blocker.len() + suffix.len();
+        if summary_len <= LIMIT {
+            middle.push_str(separator);
+            middle.push_str(&blocker);
+            continue;
+        }
+        if middle.is_empty() {
+            let available = LIMIT
+                .saturating_sub(prefix.len() + suffix.len())
+                .max(3);
+            let mut clipped = String::new();
+            for character in blocker.chars() {
+                if clipped.len() + character.len_utf8() > available - 1 {
+                    break;
+                }
+                clipped.push(character);
+            }
+            clipped.push('…');
+            middle = clipped;
+        }
+        break;
+    }
+    format!("{prefix}{middle}{suffix}")
+}
+
 fn encoded_record(document: &Document) -> Result<Vec<u8>, String> {
     let encoded = serde_json::to_vec(document).map_err(io_error)?;
     let record = Record {
@@ -3368,6 +3438,247 @@ mod tests {
             team_review_input_sha256(&document, 100, Some("补充答复")).unwrap(),
             base
         );
+    }
+
+    #[test]
+    fn team_review_digest_v2_binds_authorizations_query_and_diagnostic_records() {
+        let (store, plan) = fixture();
+        store.create(plan).unwrap();
+        let document = store.snapshot().unwrap();
+        let base = team_review_input_sha256_v2(&document, 100, None).unwrap();
+
+        let mut changed_authorization = document.clone();
+        changed_authorization.authorizations.push(AuthorizationRecord {
+            authorization_id: "auth-1".into(),
+            idempotency_key: "key-1".into(),
+            user: "operator".into(),
+            object: "target".into(),
+            action: "read".into(),
+            scope: "one task".into(),
+            artifact_binding_sha256: "a".repeat(64),
+            granted_at_ms: 1,
+            expires_at_ms: None,
+        });
+        assert_ne!(
+            team_review_input_sha256_v2(&changed_authorization, 100, None).unwrap(),
+            base
+        );
+
+        let mut changed_query = document.clone();
+        changed_query
+            .readonly_query_evidence
+            .push(ReadonlyQueryEvidenceRegistration {
+                artifact_id: "b".repeat(64),
+                origin: ReadonlyQueryEvidenceOrigin::Query,
+                parent_artifact_id: None,
+                job_code: "job-1".into(),
+            });
+        assert_ne!(
+            team_review_input_sha256_v2(&changed_query, 100, None).unwrap(),
+            base
+        );
+
+        let mut changed_report = document.clone();
+        changed_report
+            .diagnostic_reports
+            .push(DiagnosticReportRecord {
+                artifact_id: "c".repeat(64),
+                evidence_artifact_ids: vec!["b".repeat(64)],
+                conclusion: "人工结论".into(),
+                limitations: Vec::new(),
+                pending_items: Vec::new(),
+                pending_review: true,
+            });
+        assert_ne!(
+            team_review_input_sha256_v2(&changed_report, 100, None).unwrap(),
+            base
+        );
+    }
+
+    #[test]
+    fn team_review_rejects_authorization_added_during_review_without_writing_evidence() {
+        let (store, plan) = fixture();
+        store.create(plan).unwrap();
+        let (prefix, start_sequence) = record_team_prefix(&store);
+        let bound = team_review_input_sha256_v2(&prefix, start_sequence, None).unwrap();
+        store
+            .record(team_event(
+                4,
+                "team-reviewer",
+                AttemptState::Running,
+                TeamRecord {
+                    input_sha256: Some(bound),
+                    ..Default::default()
+                },
+            ))
+            .unwrap();
+        store
+            .record_authorization(AuthorizationRecord {
+                authorization_id: "auth-1".into(),
+                idempotency_key: "key-1".into(),
+                user: "operator".into(),
+                object: "target".into(),
+                action: "read".into(),
+                scope: "one task".into(),
+                artifact_binding_sha256: "a".repeat(64),
+                granted_at_ms: 1,
+                expires_at_ms: None,
+            })
+            .unwrap();
+        let passed = team_result_event(
+            4,
+            "team-reviewer",
+            AttemptState::Reported,
+            TeamRecord {
+                session_hash: Some("2".repeat(64)),
+                ..Default::default()
+            },
+        );
+        let mut rejected = passed.clone();
+        rejected.state = AttemptState::Unknown;
+        rejected.team = Some(TeamRecord::default());
+
+        let (document, accepted) = store
+            .record_team_review_result(passed, rejected, start_sequence)
+            .unwrap();
+        assert!(!accepted);
+        let last = document.events.last().unwrap();
+        assert_eq!(last.step_id, "team-reviewer");
+        assert_eq!(last.state, AttemptState::Unknown);
+        assert!(document.evidence.is_none());
+        assert!(!store.evidence_valid_for_document(&document));
+    }
+
+    #[test]
+    fn reviewer_pass_is_forced_to_blocked_until_a_new_complete_report_is_recorded() {
+        use crate::data_mcp::QueryEvidence;
+
+        let (store, plan) = fixture();
+        store.create(plan).unwrap();
+        let running = QueryEvidence {
+            queried_at: "2026-12-30T08:00:00Z".into(),
+            engine: "maxcompute".into(),
+            scope: "dwd.table dt=20261230".into(),
+            sql_sha256: "a".repeat(64),
+            job_code: Some("job-1".into()),
+            status: "RUNNING".into(),
+            total_rows: None,
+            total_chars: None,
+            result_sha256: None,
+            error: None,
+        };
+        let (with_query, _) = store
+            .record_query_evidence_without_notification(1, &running, None)
+            .unwrap();
+        let running_id = with_query.readonly_query_evidence[0].artifact_id.clone();
+        let (prefix, start_sequence) = record_team_prefix(&store);
+        let bound = team_review_input_sha256_v2(&prefix, start_sequence, None).unwrap();
+        store
+            .record(team_event(
+                4,
+                "team-reviewer",
+                AttemptState::Running,
+                TeamRecord {
+                    input_sha256: Some(bound),
+                    ..Default::default()
+                },
+            ))
+            .unwrap();
+        let passed = team_result_event(
+            4,
+            "team-reviewer",
+            AttemptState::Reported,
+            TeamRecord {
+                session_hash: Some("2".repeat(64)),
+                ..Default::default()
+            },
+        );
+        let mut rejected = passed.clone();
+        rejected.state = AttemptState::Unknown;
+        rejected.team = Some(TeamRecord::default());
+        let (blocked_document, accepted) = store
+            .record_team_review_result(passed.clone(), rejected.clone(), start_sequence)
+            .unwrap();
+        assert!(!accepted);
+        let blocked = blocked_document.events.last().unwrap();
+        assert_eq!(blocked.state, AttemptState::Blocked);
+        assert!(blocked.summary.contains("后端诊断材料门禁未通过"));
+        assert!(blocked_document.evidence.is_none());
+
+        let (again, accepted) = store
+            .record_team_review_result(passed, rejected, start_sequence)
+            .unwrap();
+        assert!(!accepted);
+        assert_eq!(again, blocked_document);
+
+        let success = QueryEvidence {
+            status: "SUCCESS".into(),
+            total_rows: Some(3),
+            total_chars: Some(30),
+            result_sha256: Some("b".repeat(64)),
+            ..running
+        };
+        let (with_success, _) = store
+            .record_query_evidence_without_notification(
+                blocked_document.revision,
+                &success,
+                Some(&running_id),
+            )
+            .unwrap();
+        let success_id = with_success.readonly_query_evidence[1].artifact_id.clone();
+        let input = DiagnosticReportInput {
+            evidence_artifact_ids: vec![running_id, success_id],
+            conclusion: "查询已成功并核对当前范围".into(),
+            limitations: Vec::new(),
+            pending_items: Vec::new(),
+        };
+        let (with_report, changed) = store
+            .write_diagnostic_report_without_notification(
+                with_success.revision,
+                &with_success.plan.task_id,
+                with_success.plan.generation,
+                &with_success.plan.project_id,
+                &input,
+            )
+            .unwrap();
+        assert!(changed);
+        assert_eq!(
+            team_next_step(&with_report, Some("已补充完整排障报告")).unwrap(),
+            "team-reviewer"
+        );
+
+        let retry_reply = "已补充完整排障报告";
+        let retry_bound = team_review_input_sha256_v2(&with_report, 10, Some(retry_reply)).unwrap();
+        store
+            .record(team_event(
+                5,
+                "team-reviewer",
+                AttemptState::Running,
+                TeamRecord {
+                    reply: Some(retry_reply.into()),
+                    input_sha256: Some(retry_bound),
+                    ..Default::default()
+                },
+            ))
+            .unwrap();
+        let retry_passed = team_result_event(
+            5,
+            "team-reviewer",
+            AttemptState::Reported,
+            TeamRecord {
+                session_hash: Some("3".repeat(64)),
+                ..Default::default()
+            },
+        );
+        let mut retry_rejected = retry_passed.clone();
+        retry_rejected.state = AttemptState::Unknown;
+        retry_rejected.team = Some(TeamRecord::default());
+        let (completed, accepted) = store
+            .record_team_review_result(retry_passed, retry_rejected, 10)
+            .unwrap();
+        assert!(accepted);
+        assert!(completed.evidence.is_some());
+        assert!(store.evidence_valid_for_document(&completed));
     }
 
     #[test]

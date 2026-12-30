@@ -1017,7 +1017,7 @@ export function TaskCardView({
                 <div className="artifact-form">
                   <p className="tool-detail">
                     从当前任务已登记且文件未变化的查询证据生成统一
-                    Markdown。人工结论与查询事实分开呈现，报告固定标记为待复核，不会完成任务、解锁或重发查询。
+                    Markdown。最新报告会完整替代旧报告送入最终审查，请包含当前全部相关查询事实并把已解决事项从待核实中移除。人工结论与查询事实分开呈现，报告固定标记为待复核，不会完成任务、解锁或重发查询。
                   </p>
                   <fieldset disabled={reportBlocked}>
                     <legend>选择查询证据</legend>
