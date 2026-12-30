@@ -182,9 +182,7 @@ describe("task history", () => {
     render(<TaskHistory />);
     fireEvent.click(screen.getByRole("button", { name: "查看历史" }));
     await waitFor(() =>
-      expect(
-        screen.getByText("当前没有可回看的任务文档日志。"),
-      ).toBeTruthy(),
+      expect(screen.getByText("当前没有可回看的任务文档日志。")).toBeTruthy(),
     );
     expect(screen.queryByText(/累计跳过/)).toBeNull();
     expect(screen.queryByRole("button", { name: "加载更多" })).toBeNull();
@@ -295,9 +293,7 @@ describe("task history", () => {
       await oldDetail;
     });
     expect(screen.queryByText("过期旧详情")).toBeNull();
-    expect(
-      screen.getByRole("heading", { name: "历史任务 B" }),
-    ).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "历史任务 B" })).toBeTruthy();
 
     invoke.mockResolvedValueOnce({
       id: "artifact-1",
@@ -454,9 +450,7 @@ describe("task history", () => {
       }),
     );
     await waitFor(() =>
-      expect(
-        screen.getByRole("heading", { name: "任务 A 详情" }),
-      ).toBeTruthy(),
+      expect(screen.getByRole("heading", { name: "任务 A 详情" })).toBeTruthy(),
     );
     const latePreview = deferred<Preview>();
     invoke.mockImplementationOnce(() => latePreview.promise);
@@ -475,9 +469,7 @@ describe("task history", () => {
       }),
     );
     await waitFor(() =>
-      expect(
-        screen.getByRole("heading", { name: "任务 B 详情" }),
-      ).toBeTruthy(),
+      expect(screen.getByRole("heading", { name: "任务 B 详情" })).toBeTruthy(),
     );
     await act(async () => {
       latePreview.resolve({
@@ -487,9 +479,7 @@ describe("task history", () => {
       });
       await latePreview.promise;
     });
-    expect(
-      screen.getByRole("heading", { name: "任务 B 详情" }),
-    ).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "任务 B 详情" })).toBeTruthy();
     expect(screen.queryByText("过期预览")).toBeNull();
   });
 });
