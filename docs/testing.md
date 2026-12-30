@@ -24,6 +24,7 @@
 - 退出后只读解析任务文档与账本：两份固定 `pendingReview` 报告和十二份产物真实哈希一致，新报告完整替代旧待核实事项；事件链为 planner/agent 回报、首轮 reviewer 被后端写成 `blocked`、只重试 reviewer 后回报 `pass`；四个会话哈希互不相同，两次 reviewer 输入摘要不同，最终证据为 `team-evidence-v1`，流程结束仍为 `waitingInput`。
 - 人工确认后核对账本最后一条为 idle 且仅释放一次，人工完成决定绑定精确任务/代次/项目、文档 revision、等待账本 revision、当前证据、完整产物 ID 序列与 `serde_json::to_vec` 等价格式摘要，并重新计算 `decisionId`；历史界面显示人工决定、人工确认完成、人工已确认本地验收与证据已核验。测试仅使用合成数据与本地回环服务，不访问真实账号、凭据、线上模型或业务数据。
 - 本机未运行测试、构建、lint、格式、检查、安装或打包；完整验证由独立 PR 的 GitHub Actions 与仅 Windows `Build packages` 完成。
+- Windows 数据工作台的“自动拆解并派发”关键按钮须等待布局稳定后以真实坐标单击一次；实测 UIA `InvokePattern` 可能返回成功却未触发 WebView `onClick`，不可据此判定后端派发结果，也不得在无反馈时补点重放。
 
 ## 2026-12-30 · 人工确认完成与人工结束的可回看证据（任务 61，待验证）
 

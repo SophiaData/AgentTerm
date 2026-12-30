@@ -178,6 +178,37 @@ function Invoke-DataButton($window, [string] $name) {
   throw "Data workbench button did not become invokable: $name"
 }
 
+function Click-DataButtonOnce($window, [string] $name) {
+  $button = Wait-Button $window $name 30
+  if ([ProbeWindow]::GetForegroundWindow() -ne $desktop.MainWindowHandle) {
+    [void] [ProbeWindow]::SetForegroundWindow($desktop.MainWindowHandle)
+    Start-Sleep -Milliseconds 250
+  }
+  $scroll = $null
+  if ($button.TryGetCurrentPattern([System.Windows.Automation.ScrollItemPattern]::Pattern, [ref]$scroll)) {
+    $scroll.ScrollIntoView()
+  }
+  Start-Sleep -Milliseconds 500
+  $deadline = (Get-Date).AddSeconds(15)
+  do {
+    if ([ProbeWindow]::GetForegroundWindow() -ne $desktop.MainWindowHandle) {
+      [void] [ProbeWindow]::SetForegroundWindow($desktop.MainWindowHandle)
+      Start-Sleep -Milliseconds 200
+    }
+    $button = Find-Button $window $name $false
+    if ($button -and -not $button.Current.IsOffscreen) {
+      $point = New-Object System.Windows.Point
+      if ($button.TryGetClickablePoint([ref]$point) -and
+          [ProbeWindow]::ClickWithinWindow($desktop.MainWindowHandle, [int]$point.X, [int]$point.Y)) {
+        Write-Output "Windows data workbench invoked: $name"
+        return
+      }
+    }
+    Start-Sleep -Milliseconds 200
+  } while ((Get-Date) -lt $deadline)
+  throw "Data workbench button could not be clicked after layout settled: $name"
+}
+
 function Set-FormText($window, [string] $name, [string] $value) {
   $field = Find-FormField $window $name
   $pattern = $null
@@ -624,13 +655,7 @@ function Test-DataWorkbench($window) {
   Write-Output 'Windows Teambition diagnostic report was generated once, previewed from its artifact, and remained pending review on the same active task'
 
   Invoke-DataButton $window '关闭文件预览'
-  $dispatchButton = Wait-Button $window '自动拆解并派发' 30
-  $scroll = $null
-  if ($dispatchButton.TryGetCurrentPattern([System.Windows.Automation.ScrollItemPattern]::Pattern, [ref]$scroll)) {
-    $scroll.ScrollIntoView()
-  }
-  Invoke-Button $dispatchButton
-  Write-Output 'Windows data workbench invoked: 自动拆解并派发'
+  Click-DataButtonOnce $window '自动拆解并派发'
   $dispatchDeadline = (Get-Date).AddSeconds(20)
   $dispatchAccepted = $false
   do {
