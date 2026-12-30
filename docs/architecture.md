@@ -39,9 +39,13 @@ DSH 作为普通工具的 ACP 会话接入，以及既有终端、任务记录�
 
 - 定时任务由当前 Agent 在对话中发起，不在前端做自然语言规则解析。每个交互会话启动时获得随机会话令牌，并通过会话级 MCP 配置连接本进程内的 `agentterm_scheduler`。
 - Claude Code 与 Codex 通过各自启动参数注入 MCP。Agy 不识别 `--settings.mcpServers`，因此 AgentTerm 仅在 Agy 会话运行期间向 Agy 标准 `~/.gemini/config/mcp_config.json` 合并 `agentterm_scheduler` 条目，多个 Agy 会话共享该静态条目并通过各自环境变量中的 `AGENTTERM_SCHEDULE_TOKEN` 隔离身份；调度配置锁内按活跃 Agy 会话状态串行维护，仅当最后一个 Agy 会话退出时移除该条目并保留其他 MCP。
-- MCP HTTP 服务只监听 `127.0.0.1` 的随机端口；项目、CLI 与来源会话由后端按令牌绑定，Agent 只能提交任务名称、完整执行指令、排期、可选模型与超时。
+- MCP HTTP 服务只监听 `127.0.0.1` 的随机端口；项目、CLI 与来源会话由后端按令牌绑定，Agent 只能提交任务名称、完整执行指令或精确 Playbook 绑定、排期、可选模型与超时。
+- 本地 Playbook 保存为独立 `agentterm-playbooks.json` 追加快照日志，每个逻辑 Playbook 由服务端生成 ID，版本号与 revision 单调递增；编辑只追加新版本，既有版本内容永不修改。每个版本只允许最多 8 个有界文本参数与 `{{name}}` 字面量占位符，模板和参数均拒绝控制字符、隐藏/双向控制字符、未声明/未使用参数、超限展开及明显凭据样式。
+- Playbook 展开集中由 Rust 后端执行：先校验精确版本、revision、参数数量/名称/类型/长度，再单遍替换字面量，不重新解析参数中的占位符，不执行表达式、脚本或 shell。前端只展示后端预览和操作反馈。
+- 定时任务草稿可携带 Playbook ID、版本、revision 与参数；后端重新展开并保存绑定快照、参数摘要、模板摘要、展开指令摘要以及现有 `prompt` 字段。运行开始时复制同一快照到 `ScheduledRun.playbook`，确保任务详情和运行历史能证明实际使用的来源；新 Playbook 版本不会改写已有任务或在途运行。可选绑定字段使用默认/省略序列化，旧任务、旧运行与旧摘要校验保持兼容。
+- 自动化空间提供 Playbook 保存、版本选择、参数填写、后端展开预览和从当前精确版本创建定时任务的入口；Agent 的 `schedule_task` 也可提交精确 Playbook 绑定并省略自由文本 prompt。Playbook 不携带工具权限，不改变 CLI 参数、审批状态或外部系统授权；Autopilot 规则不接受 Playbook 绑定。
 - AgentTerm 的 `Scheduler` 是唯一持久化与执行源。Claude Code、Codex、Agy 不各建一套独立定时器；到点后仍由 AgentTerm 启动对应 CLI。
-- 会话关闭时撤销令牌。任务管理面板只读取 `Scheduler` 并调用暂停、立即运行、删除等管理命令，不提供自然语言创建入口；创建事件会通知已打开的面板刷新。
+- 会话关闭时撤销令牌。任务管理面板只读取 `Scheduler` 并调用暂停、立即运行、删除等管理命令，不解析自然语言；Playbook 入口可创建绑定精确版本的通用定时任务，创建事件会通知已打开的面板刷新。
 - 实现使用标准库回环 TCP 与现有 `serde_json`，没有新增网络依赖或云服务。
   URL 不含令牌，请求使用 `Authorization: Bearer`，令牌只通过会话子进程环境变量
   传递；服务端使用 OS CSPRNG、请求截止时间、并发上限与失败限流。该接口不扩大

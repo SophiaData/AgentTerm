@@ -37,6 +37,33 @@ function taskSchedule(task: ScheduledTask) {
   );
 }
 
+function shortDigest(value: string) {
+  return value ? value.slice(0, 12) : "未知";
+}
+
+function RunPlaybookSource({
+  source,
+}: {
+  source: NonNullable<ScheduledTask["runs"][number]["playbook"]>;
+}) {
+  return (
+    <div className="schedule-playbook-provenance">
+      <strong>
+        {`Playbook ${source.playbookId} · v${source.version} · r${source.revision}`}
+      </strong>
+      <p>
+        参数摘要 {shortDigest(source.parametersSha256)} · 指令摘要{" "}
+        {shortDigest(source.promptSha256)}
+      </p>
+      <details>
+        <summary>查看参数与展开指令</summary>
+        <pre>{JSON.stringify(source.parameters, null, 2)}</pre>
+        <pre>{source.prompt}</pre>
+      </details>
+    </div>
+  );
+}
+
 export default function ScheduledTasks({ onClose, onNotice }: Props) {
   const [tasks, setTasks] = useState<ScheduledTask[]>([]);
   const [busy, setBusy] = useState(false);
@@ -177,6 +204,11 @@ export default function ScheduledTasks({ onClose, onNotice }: Props) {
                   {toolName(task.toolId)}
                   {task.model ? ` · ${task.model}` : ""}
                 </p>
+                {task.playbook ? (
+                  <p className="schedule-playbook">
+                    {`Playbook ${task.playbook.playbookId} · v${task.playbook.version} · r${task.playbook.revision}`}
+                  </p>
+                ) : null}
                 <p className="schedule-next">
                   {runningId === task.id
                     ? "正在运行…"
@@ -276,6 +308,9 @@ export default function ScheduledTasks({ onClose, onNotice }: Props) {
                       最近 {task.runs[0].status} ·{" "}
                       {timeText(task.runs[0].finishedAtMs)}
                     </summary>
+                    {task.runs[0].playbook ? (
+                      <RunPlaybookSource source={task.runs[0].playbook} />
+                    ) : null}
                     <pre>{task.runs[0].output || "无输出"}</pre>
                   </details>
                 ) : (

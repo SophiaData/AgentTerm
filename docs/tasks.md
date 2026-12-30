@@ -42,6 +42,8 @@
 | PR-1 底线止血         | 已合入     | [PR #172](https://github.com/SophiaData/AgentTerm/pull/172)（merge `038a1e0`）：后端 14 个命令异步化，PTY/ACP 合帧节流，终端 rAF 写入 + 四个 xterm addon，Issue #126 附件路径粘贴；复审 5 高 / 8 中 / 6 低已修复，CI 四项全绿后合入 main |
 | PR-2 壳子大减法       | 已合入     | [PR #173](https://github.com/SophiaData/AgentTerm/pull/173) 覆盖紧凑会话顶栏、可调侧栏与抽屉、ACP 长会话阅读和协议日志、命令面板及一键启动。                                                                                             |
 
+任务 67 在自动化空间加入本地版本化 Playbook：精确选择不可变版本、填写有界文本参数并查看后端展开预览，再从该版本创建默认停用的通用定时任务；任务与运行记录保存 ID、版本、revision、参数、摘要和实际指令内容。新版本不影响既有排期或在途运行，旧任务和旧运行继续兼容，Playbook 不改变工具/数据/网络或审批权限。实现与回归位于独立分支，PR 与 GitHub Actions 结果待回填。
+
 产品工作使用 `P-xx`，基础设施切片使用 `I-xx`，避免一个编号对应两项能力。
 
 ## 编号对照

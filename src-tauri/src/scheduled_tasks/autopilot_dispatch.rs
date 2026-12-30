@@ -26,6 +26,7 @@ pub(crate) fn execute_task_with_cancel(
             status: if code == 0 { "成功" } else { "失败" }.into(),
             exit_code: Some(code),
             output,
+            playbook: run_playbook_source(task),
         },
         Err(error) if is_head_rule(task) && error.contains("idempotencyKey=") => ScheduledRun {
             started_at_ms: trigger_ms,
@@ -33,6 +34,7 @@ pub(crate) fn execute_task_with_cancel(
             status: "待核实".into(),
             exit_code: None,
             output: error,
+            playbook: run_playbook_source(task),
         },
         Err(error) => ScheduledRun {
             started_at_ms: started,
@@ -40,6 +42,7 @@ pub(crate) fn execute_task_with_cancel(
             status: "失败".into(),
             exit_code: None,
             output: error,
+            playbook: run_playbook_source(task),
         },
     }
 }
@@ -52,6 +55,14 @@ pub(crate) fn failed_run(message: &str) -> ScheduledRun {
         status: "失败".into(),
         exit_code: None,
         output: message.to_string(),
+        playbook: None,
+    }
+}
+
+pub(crate) fn failed_run_for_task(task: &ScheduledTask, message: &str) -> ScheduledRun {
+    ScheduledRun {
+        playbook: run_playbook_source(task),
+        ..failed_run(message)
     }
 }
 

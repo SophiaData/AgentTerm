@@ -189,6 +189,8 @@ pub(crate) fn hash_with_approval_field(
         tool_id: &'a str,
         model: Option<&'a str>,
         prompt: &'a str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        playbook: Option<&'a ScheduledTaskPlaybook>,
         interval_minutes: u64,
         #[serde(skip_serializing_if = "Option::is_none")]
         schedule: Option<&'a ScheduleSpec>,
@@ -210,6 +212,7 @@ pub(crate) fn hash_with_approval_field(
             tool_id: &task.tool_id,
             model: task.model.as_deref(),
             prompt: &task.prompt,
+            playbook: task.playbook.as_ref(),
             interval_minutes: task.interval_minutes,
             schedule: task.schedule.as_ref(),
             timeout_minutes: task.timeout_minutes,
@@ -239,6 +242,7 @@ pub(crate) fn validate_tasks(tasks: &[ScheduledTask]) -> Result<(), String> {
                 .git_head
                 .as_deref()
                 .is_some_and(|head| !valid_head(head))
+            || (is_autopilot_task(task) && task.playbook.is_some())
             || (is_head_rule(task)
                 && task.next_run_at_ms != u64::MAX
                 && (task.git_head.is_none() || task.last_event_at_ms.is_none()))
@@ -247,6 +251,14 @@ pub(crate) fn validate_tasks(tasks: &[ScheduledTask]) -> Result<(), String> {
                 && !(MIN_INTERVAL_MINUTES..=MAX_INTERVAL_MINUTES).contains(&task.interval_minutes))
         {
             return Err("定时任务记录无效".into());
+        }
+        if let Some(binding) = task.playbook.as_ref() {
+            validate_task_playbook(binding, &task.prompt)?;
+        }
+        for run in &task.runs {
+            if let Some(binding) = run.playbook.as_ref() {
+                validate_run_playbook(binding)?;
+            }
         }
     }
     Ok(())

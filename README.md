@@ -34,6 +34,10 @@ PR 和 Build packages 继续跟踪。macOS 验证按当前项目安排暂停。
 | MaxCompute 只读数据任务、建模草稿、任务回执和移动审批流程  | 真实业务系统写入和实际移动设备验收    |
 | Windows 安装态资源采样和 data workbench 验收               | 长时资源预算和 macOS 同等验收         |
 
+自动化空间还提供本地版本化 Playbook：模板与有界文本参数保存为不可变版本，可精确选择
+ID、版本和 revision，预览后端展开结果，再把该来源绑定到定时任务。每次运行记录同时保留
+实际使用的版本、参数摘要、展开后指令摘要和内容；新版本不会改写既有排期或在途运行。
+
 ![AgentTerm 三栏工作区](docs/images/agentterm-workspace.png)
 
 终端内可用 Ctrl/Cmd+F 搜索输出；截屏或复制文件后在终端粘贴、或把文件拖入终端时，会把转义后的临时文件路径送进 CLI（Codex CLI 可据此读取附件）。
@@ -95,6 +99,9 @@ macOS 预览包要求 Apple Silicon；当前测试版不提供 Intel Mac 包。
 AgentTerm 不读取或复制 CLI 账号凭据。Claude Code、Codex、Agy
 继续使用本机各自的原生配置、登录状态和权限策略，定时任务也不会替 Agent
 自动批准权限。
+
+Playbook 只保存本地指令文本模板和有界参数，不执行模板表达式或 shell 命令，
+不提供凭据字段，也不会自动授予工具、数据、网络或审批权限。
 
 ## 受控 CLI
 

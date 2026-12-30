@@ -1,6 +1,7 @@
 //! Scheduled tasks and Autopilot rules: types and the Scheduler facade here,
-//! with cron math in `schedule`, run/Autopilot dispatch in `autopilot_dispatch`,
-//! journal storage in `storage`, and Tauri commands at the bottom.
+//! with cron math in `schedule`, immutable Playbook versions in `playbooks`,
+//! run/Autopilot dispatch in `autopilot_dispatch`, journal storage in
+//! `storage`, and Tauri commands at the bottom.
 
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -55,6 +56,8 @@ pub struct ScheduledTask {
     pub tool_id: String,
     pub model: Option<String>,
     pub prompt: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub playbook: Option<ScheduledTaskPlaybook>,
     pub interval_minutes: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub schedule: Option<ScheduleSpec>,
@@ -82,6 +85,8 @@ pub struct ScheduledRun {
     pub status: String,
     pub exit_code: Option<i32>,
     pub output: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub playbook: Option<ScheduledRunPlaybook>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -92,6 +97,8 @@ pub struct ScheduledTaskDraft {
     pub tool_id: String,
     pub model: Option<String>,
     pub prompt: String,
+    #[serde(default)]
+    pub playbook: Option<PlaybookTaskBindingDraft>,
     pub schedule: ScheduleSpec,
     pub timeout_minutes: u64,
     pub enabled: bool,
@@ -109,7 +116,9 @@ pub struct Scheduler {
 #[derive(Default)]
 struct SchedulerInner {
     path: Option<PathBuf>,
+    playbook_path: Option<PathBuf>,
     tasks: Vec<ScheduledTask>,
+    playbooks: Vec<Playbook>,
     running: bool,
     /// Empty when idle; otherwise the task id currently executing.
     running_task: String,
@@ -142,15 +151,16 @@ impl Scheduler {
         if inner.path.is_some() {
             return Err("定时任务存储已经配置，不能切换".into());
         }
-        let parent = path
-            .parent()
-            .filter(|parent| parent.is_dir())
-            .ok_or_else(|| "定时任务存储父目录必须已经存在".to_string())?;
-        let parent = parent.canonicalize().map_err(storage_error)?;
-        let name = path
-            .file_name()
-            .ok_or_else(|| "定时任务存储路径无效".to_string())?;
-        inner.path = Some(parent.join(name));
+        inner.path = Some(canonical_store_path(&path, "定时任务")?);
+        Ok(())
+    }
+
+    pub fn configure_playbooks(&self, path: PathBuf) -> Result<(), String> {
+        let mut inner = self.lock()?;
+        if inner.playbook_path.is_some() {
+            return Err("Playbook 存储已经配置，不能切换".into());
+        }
+        inner.playbook_path = Some(canonical_store_path(&path, "Playbook")?);
         Ok(())
     }
 
@@ -181,6 +191,110 @@ impl Scheduler {
 
     fn projects_handle(&self) -> Result<Option<ProjectStore>, String> {
         Ok(self.lock()?.projects.clone())
+    }
+
+    pub fn list_playbooks(&self) -> Result<Vec<Playbook>, String> {
+        let mut inner = self.lock()?;
+        load_playbooks_if_configured(&mut inner)?;
+        Ok(inner.playbooks.clone())
+    }
+
+    pub fn create_playbook(&self, draft: PlaybookDraft) -> Result<Playbook, String> {
+        let normalized = normalize_playbook_draft(&draft)?;
+        let mut inner = self.lock()?;
+        load_playbooks_if_configured(&mut inner)?;
+        let id = new_playbook_id(&inner.playbooks)?;
+        let version = PlaybookVersion {
+            version: 1,
+            revision: 1,
+            name: normalized.name,
+            description: normalized.description,
+            template: normalized.template,
+            parameters: normalized.parameters,
+            created_at_ms: now_ms(),
+        };
+        let playbook = Playbook {
+            id,
+            revision: 1,
+            versions: vec![version],
+        };
+        let mut next = inner.playbooks.clone();
+        next.push(playbook.clone());
+        validate_playbooks(&next)?;
+        inner.playbooks = next;
+        persist_playbooks(&inner)?;
+        let notify = inner.notifier.clone();
+        drop(inner);
+        notify_changed(notify);
+        Ok(playbook)
+    }
+
+    pub fn update_playbook(
+        &self,
+        id: &str,
+        expected_revision: u64,
+        draft: PlaybookDraft,
+    ) -> Result<Playbook, String> {
+        let normalized = normalize_playbook_draft(&draft)?;
+        let mut inner = self.lock()?;
+        load_playbooks_if_configured(&mut inner)?;
+        let index = inner
+            .playbooks
+            .iter()
+            .position(|playbook| playbook.id == id)
+            .ok_or_else(|| "Playbook 不存在".to_string())?;
+        let current = inner.playbooks[index].clone();
+        if current.revision != expected_revision {
+            return Err("Playbook revision 已过期，请刷新后再编辑".into());
+        }
+        if current.versions.len() >= PLAYBOOK_VERSION_LIMIT {
+            return Err(format!(
+                "每个 Playbook 最多保留 {PLAYBOOK_VERSION_LIMIT} 个版本"
+            ));
+        }
+        let next_version = current
+            .versions
+            .last()
+            .and_then(|version| version.version.checked_add(1))
+            .ok_or_else(|| "Playbook 版本号已耗尽".to_string())?;
+        let next_revision = current
+            .revision
+            .checked_add(1)
+            .ok_or_else(|| "Playbook revision 已耗尽".to_string())?;
+        let version = PlaybookVersion {
+            version: next_version,
+            revision: next_revision,
+            name: normalized.name,
+            description: normalized.description,
+            template: normalized.template,
+            parameters: normalized.parameters,
+            created_at_ms: now_ms(),
+        };
+        let mut next = inner.playbooks.clone();
+        next[index].revision = next_revision;
+        next[index].versions.push(version);
+        validate_playbooks(&next)?;
+        inner.playbooks = next;
+        persist_playbooks(&inner)?;
+        let updated = inner.playbooks[index].clone();
+        let notify = inner.notifier.clone();
+        drop(inner);
+        notify_changed(notify);
+        Ok(updated)
+    }
+
+    pub fn preview_playbook(
+        &self,
+        id: &str,
+        version: u64,
+        revision: u64,
+        parameters: &std::collections::BTreeMap<String, String>,
+    ) -> Result<PlaybookExpansion, String> {
+        let mut inner = self.lock()?;
+        load_playbooks_if_configured(&mut inner)?;
+        let (playbook, stored) =
+            find_playbook_version(&inner.playbooks, id, version, revision)?;
+        render_playbook(playbook, stored, parameters)
     }
 
     pub fn list(&self) -> Result<Vec<ScheduledTask>, String> {
@@ -223,9 +337,12 @@ impl Scheduler {
     }
 
     pub fn save(&self, draft: ScheduledTaskDraft) -> Result<ScheduledTask, String> {
-        let mut task = normalize_draft(draft, None)?;
         let mut inner = self.lock()?;
         load_if_configured(&mut inner)?;
+        if draft.playbook.is_some() {
+            load_playbooks_if_configured(&mut inner)?;
+        }
+        let mut task = normalize_draft_with_playbooks(draft, None, &inner.playbooks)?;
         if inner.tasks.len() >= TASK_LIMIT {
             return Err(format!("定时任务最多 {TASK_LIMIT} 个"));
         }
@@ -244,6 +361,9 @@ impl Scheduler {
     pub fn update(&self, id: &str, draft: ScheduledTaskDraft) -> Result<ScheduledTask, String> {
         let mut inner = self.lock()?;
         load_if_configured(&mut inner)?;
+        if draft.playbook.is_some() {
+            load_playbooks_if_configured(&mut inner)?;
+        }
         let existing = inner
             .tasks
             .iter()
@@ -253,7 +373,8 @@ impl Scheduler {
         if is_head_rule(&existing) && existing.runs.iter().any(|run| run.status == "待核实") {
             return Err("Git 事件存在待核实的派发，请先核对原运行".into());
         }
-        let mut updated = normalize_draft(draft, Some(&existing))?;
+        let mut updated =
+            normalize_draft_with_playbooks(draft, Some(&existing), &inner.playbooks)?;
         if is_head_rule(&updated) || is_head_rule(&existing) {
             // Any edit of an event rule requires explicit re-enablement.
             updated.enabled = false;
@@ -406,7 +527,7 @@ impl Scheduler {
         if let Err(error) = spawn {
             self.complete_run(
                 &task.id,
-                failed_run(&format!("无法启动定时任务：{error}")),
+                failed_run_for_task(&task, &format!("无法启动定时任务：{error}")),
                 false,
                 None,
             );
@@ -649,10 +770,16 @@ impl Scheduler {
 }
 
 fn load_if_configured(inner: &mut SchedulerInner) -> Result<(), String> {
-    let Some(path) = inner.path.clone() else {
-        return Ok(());
-    };
-    inner.tasks = read_store(&path)?;
+    if let Some(path) = inner.path.clone() {
+        inner.tasks = read_store(&path)?;
+    }
+    Ok(())
+}
+
+fn load_playbooks_if_configured(inner: &mut SchedulerInner) -> Result<(), String> {
+    if let Some(path) = inner.playbook_path.clone() {
+        inner.playbooks = read_playbook_store(&path)?;
+    }
     Ok(())
 }
 
@@ -663,15 +790,68 @@ fn persist(inner: &SchedulerInner) -> Result<(), String> {
     write_store(path, &inner.tasks)
 }
 
+fn persist_playbooks(inner: &SchedulerInner) -> Result<(), String> {
+    let Some(path) = &inner.playbook_path else {
+        return Ok(());
+    };
+    write_playbook_store(path, &inner.playbooks)
+}
+
+fn canonical_store_path(path: &std::path::Path, label: &str) -> Result<PathBuf, String> {
+    let parent = path
+        .parent()
+        .filter(|parent| parent.is_dir())
+        .ok_or_else(|| format!("{label}存储父目录必须已经存在"))?;
+    let parent = parent.canonicalize().map_err(storage_error)?;
+    let name = path
+        .file_name()
+        .ok_or_else(|| format!("{label}存储路径无效"))?;
+    Ok(parent.join(name))
+}
+
+#[cfg(test)]
 fn normalize_draft(
     draft: ScheduledTaskDraft,
     existing: Option<&ScheduledTask>,
 ) -> Result<ScheduledTask, String> {
+    normalize_draft_with_playbooks(draft, existing, &[])
+}
+
+fn normalize_draft_with_playbooks(
+    mut draft: ScheduledTaskDraft,
+    existing: Option<&ScheduledTask>,
+    playbooks: &[Playbook],
+) -> Result<ScheduledTask, String> {
     let name = clean_text(&draft.name, "任务名称", 80)?;
-    let prompt = clean_text(&draft.prompt, "任务指令", TEXT_LIMIT)?;
-    if prompt.starts_with('-') {
-        return Err("任务指令不能以命令选项符号 - 开头".into());
-    }
+    let (prompt, playbook) = match draft.playbook.take() {
+        Some(binding) => {
+            if draft.tool_id == AUTOPILOT_TOOL_ID {
+                return Err("Autopilot 规则不支持绑定 Playbook".into());
+            }
+            let (stored_playbook, stored_version) = find_playbook_version(
+                playbooks,
+                &binding.playbook_id,
+                binding.version,
+                binding.revision,
+            )?;
+            let expansion =
+                render_playbook(stored_playbook, stored_version, &binding.parameters)?;
+            if !draft.prompt.trim().is_empty() && draft.prompt != expansion.prompt {
+                return Err("Playbook 展开预览已过期，请重新预览后再保存".into());
+            }
+            (
+                expansion.prompt.clone(),
+                Some(task_binding_from_expansion(&expansion)),
+            )
+        }
+        None => {
+            let prompt = clean_text(&draft.prompt, "任务指令", TEXT_LIMIT)?;
+            if prompt.starts_with('-') {
+                return Err("任务指令不能以命令选项符号 - 开头".into());
+            }
+            (prompt, None)
+        }
+    };
     let model = match draft
         .model
         .as_deref()
@@ -727,6 +907,7 @@ fn normalize_draft(
         tool_id: draft.tool_id,
         model,
         prompt,
+        playbook,
         interval_minutes,
         schedule: Some(draft.schedule),
         timeout_minutes: draft.timeout_minutes,
@@ -743,12 +924,22 @@ fn normalize_draft(
 
 mod autopilot_dispatch;
 mod git_events;
+mod playbooks;
 mod schedule;
 mod storage;
 
 pub(crate) use autopilot_dispatch::*;
 use git_events::{GIT_HEAD_EVENT, event_intent, lookup_event_run, valid_head};
 pub(crate) use git_events::{is_head_rule, registered_head};
+pub use playbooks::{
+    Playbook, PlaybookDraft, PlaybookExpansion, PlaybookParameter, PlaybookParameterKind,
+    PlaybookTaskBindingDraft, PlaybookVersion, ScheduledRunPlaybook, ScheduledTaskPlaybook,
+};
+pub(crate) use playbooks::{
+    PLAYBOOK_VERSION_LIMIT, find_playbook_version, new_playbook_id, normalize_playbook_draft,
+    read_playbook_store, render_playbook, run_playbook_source, task_binding_from_expansion,
+    validate_playbooks, validate_run_playbook, validate_task_playbook, write_playbook_store,
+};
 pub(crate) use schedule::*;
 pub(crate) use storage::*;
 
@@ -767,6 +958,51 @@ pub fn scheduled_tasks_snapshot(
     state: tauri::State<'_, Scheduler>,
 ) -> Result<(Vec<ScheduledTask>, Option<String>), String> {
     state.snapshot_generic()
+}
+
+#[tauri::command(async)]
+pub fn playbook_list(state: tauri::State<'_, Scheduler>) -> Result<Vec<Playbook>, String> {
+    state.list_playbooks()
+}
+
+#[tauri::command(async)]
+pub fn playbook_create(
+    state: tauri::State<'_, Scheduler>,
+    draft: PlaybookDraft,
+) -> Result<Playbook, String> {
+    state.create_playbook(draft)
+}
+
+#[tauri::command(async)]
+pub fn playbook_update(
+    state: tauri::State<'_, Scheduler>,
+    id: String,
+    expected_revision: u64,
+    draft: PlaybookDraft,
+) -> Result<Playbook, String> {
+    state.update_playbook(&id, expected_revision, draft)
+}
+
+#[tauri::command(async)]
+pub fn playbook_preview(
+    state: tauri::State<'_, Scheduler>,
+    id: String,
+    version: u64,
+    revision: u64,
+    parameters: std::collections::BTreeMap<String, String>,
+) -> Result<PlaybookExpansion, String> {
+    state.preview_playbook(&id, version, revision, &parameters)
+}
+
+#[tauri::command(async)]
+pub fn create_scheduled_task(
+    state: tauri::State<'_, Scheduler>,
+    draft: ScheduledTaskDraft,
+) -> Result<ScheduledTask, String> {
+    if draft.tool_id == AUTOPILOT_TOOL_ID {
+        return Err(AUTOPILOT_GENERIC_REJECTION.into());
+    }
+    state.save(draft)
 }
 
 #[tauri::command(async)]
