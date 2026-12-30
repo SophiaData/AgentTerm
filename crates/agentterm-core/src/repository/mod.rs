@@ -12,6 +12,7 @@ mod dependencies;
 mod migration;
 mod review;
 mod snapshot;
+mod source;
 mod store;
 mod workflow;
 
@@ -206,6 +207,17 @@ pub struct BoardTask {
     pub writer_lease_id: Option<String>,
     pub created_at: u64,
     pub updated_at: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TeambitionPlanSource {
+    pub board_task_id: String,
+    pub project_id: String,
+    pub source_organization_id: String,
+    pub source_project_id: String,
+    pub source_task_id: String,
+    pub title: String,
+    pub description: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

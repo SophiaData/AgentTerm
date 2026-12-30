@@ -505,4 +505,51 @@ describe("task history", () => {
     expect(screen.getByRole("heading", { name: "任务 B 详情" })).toBeTruthy();
     expect(screen.queryByText("过期预览")).toBeNull();
   });
+
+  it("shows read-only Teambition source identity in history details", async () => {
+    invoke.mockResolvedValueOnce({
+      items: [item("task-a", 2, { goal: "来源历史任务" })],
+      total: 1,
+    });
+    render(<TaskHistory />);
+    fireEvent.click(screen.getByRole("button", { name: "查看历史" }));
+    await waitFor(() => expect(screen.getByText("来源历史任务")).toBeTruthy());
+    const sourced = detail(["来源报告"]);
+    sourced.document.source = {
+      boardTaskId: "board-task-1",
+      sourceSystem: "teambition",
+      sourceOrganizationId: "org1",
+      sourceProjectId: "project1",
+      sourceTaskId: "task1",
+      title: "排查昨日订单下降",
+      description: "来源原文，只读",
+    };
+    invoke.mockResolvedValueOnce(sourced);
+    fireEvent.click(
+      screen.getByRole("button", { name: "查看任务 task-a 第 2 代历史" }),
+    );
+    await waitFor(() => expect(screen.getByText("来源任务")).toBeTruthy());
+    expect(screen.getByText("org1/project1/task1")).toBeTruthy();
+    expect(screen.getByText("排查昨日订单下降")).toBeTruthy();
+    expect(screen.getByText("来源原文，只读")).toBeTruthy();
+    expect(screen.getByText("只读资料")).toBeTruthy();
+  });
+
+  it("keeps legacy history details without source readable and silent about source", async () => {
+    invoke.mockResolvedValueOnce({
+      items: [item("task-a", 2, { goal: "旧历史任务" })],
+      total: 1,
+    });
+    render(<TaskHistory />);
+    fireEvent.click(screen.getByRole("button", { name: "查看历史" }));
+    await waitFor(() => expect(screen.getByText("旧历史任务")).toBeTruthy());
+    invoke.mockResolvedValueOnce(detail(["旧报告"]));
+    fireEvent.click(
+      screen.getByRole("button", { name: "查看任务 task-a 第 2 代历史" }),
+    );
+    await waitFor(() => expect(screen.getByText("证据已核验")).toBeTruthy());
+    expect(screen.queryByText("只读资料")).toBeNull();
+    expect(screen.queryByText("来源任务")).toBeNull();
+    expect(screen.getByText("核对历史计划、事件与产物")).toBeTruthy();
+  });
 });

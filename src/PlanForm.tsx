@@ -1,34 +1,56 @@
 import { useState, type FormEvent } from "react";
 import type { Project } from "./projects/types";
-import { planProblem, selectedProject, type PlanInput } from "./workbenchState";
+import {
+  planProblem,
+  selectedProject,
+  type PlanInput,
+  type TeambitionPlanSource,
+} from "./workbenchState";
 
 export function PlanForm({
   projects,
   busy,
   projectBusy,
   activeProject,
+  source,
+  blocker,
   draft,
   onDraftChange,
   onAddProject,
+  onCancelSource,
   onSubmit,
 }: {
   projects: Project[];
   busy: boolean;
   projectBusy: boolean;
   activeProject?: string;
+  source?: TeambitionPlanSource | null;
+  blocker?: string | null;
   draft: PlanInput;
   onDraftChange: (input: PlanInput) => void;
   onAddProject: () => void;
+  onCancelSource?: () => void;
   onSubmit: (input: PlanInput) => void;
 }) {
   const [problem, setProblem] = useState<string | null>(null);
-  const projectId = selectedProject(draft, projects, activeProject);
+  const [confirmed, setConfirmed] = useState(false);
+  const projectId =
+    source?.projectId ?? selectedProject(draft, projects, activeProject);
   function change(field: keyof PlanInput, value: string) {
     setProblem(null);
+    setConfirmed(false);
     onDraftChange({ ...draft, [field]: value });
   }
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (blocker) {
+      setProblem(blocker);
+      return;
+    }
+    if (source && !confirmed) {
+      setProblem("请先确认负责人、工作范围和已有交付目录。");
+      return;
+    }
     const input = {
       ...draft,
       projectId,
@@ -44,14 +66,79 @@ export function PlanForm({
     }
     onSubmit(input);
   }
+  const ownerAndOutput = (
+    <div className="form-options-grid">
+      <label>
+        负责人
+        <input
+          name="owner"
+          value={draft.owner}
+          onChange={(event) => change("owner", event.target.value)}
+          maxLength={60}
+          disabled={busy}
+        />
+      </label>
+      <label>
+        交付目录
+        <input
+          name="output"
+          value={draft.outputDir}
+          onChange={(event) => change("outputDir", event.target.value)}
+          disabled={busy}
+          aria-describedby="output-hint"
+        />
+      </label>
+    </div>
+  );
   return (
-    <div className="plan-layout">
+    <div
+      className="plan-layout"
+      id={source ? "teambition-plan-form" : undefined}
+    >
       <form className="task-form" onSubmit={submit}>
         <div>
-          <p className="eyebrow">{activeProject ? "继续整理" : "新任务"}</p>
-          <h2>{activeProject ? "补全任务计划" : "安排下一项工作"}</h2>
-          <p className="tool-detail">写清目标和范围，让计划与交付放在一起。</p>
+          <p className="eyebrow">
+            {source ? "来源任务排障" : activeProject ? "继续整理" : "新任务"}
+          </p>
+          <h2>
+            {source
+              ? "确认本地排障计划"
+              : activeProject
+                ? "补全任务计划"
+                : "安排下一项工作"}
+          </h2>
+          <p className="tool-detail">
+            {source
+              ? "来源标题与原文仅作为只读资料，请自行确认本地目标、范围和交付边界。"
+              : "写清目标和范围，让计划与交付放在一起。"}
+          </p>
         </div>
+        {source ? (
+          <section className="task-section" aria-label="来源任务资料">
+            <div className="board-section-heading">
+              <h4>来源任务资料（只读）</h4>
+              <span>{source.sourceSystem}</span>
+            </div>
+            <dl className="task-facts">
+              <dt>看板任务</dt>
+              <dd className="task-id">{source.boardTaskId}</dd>
+              <dt>来源身份</dt>
+              <dd className="task-id">
+                {`${source.sourceOrganizationId}/${source.sourceProjectId}/${source.sourceTaskId}`}
+              </dd>
+              <dt>原标题</dt>
+              <dd>{source.title}</dd>
+            </dl>
+            {source.description ? (
+              <pre className="board-detail-source">{source.description}</pre>
+            ) : (
+              <p className="tool-detail">来源任务无备注原文。</p>
+            )}
+            <p className="tool-detail">
+              来源资料不会自动作为执行指令、外部授权或写回依据。
+            </p>
+          </section>
+        ) : null}
         <div className="project-picker">
           <label>
             所属项目
@@ -59,7 +146,7 @@ export function PlanForm({
               name="project"
               value={projectId}
               onChange={(event) => change("projectId", event.target.value)}
-              disabled={busy || projectBusy || !!activeProject}
+              disabled={busy || projectBusy || !!activeProject || !!source}
               required
             >
               <option value="">
@@ -68,6 +155,10 @@ export function PlanForm({
               {activeProject &&
                 !projects.some((project) => project.id === activeProject) && (
                   <option value={activeProject}>{activeProject}</option>
+                )}
+              {source &&
+                !projects.some((project) => project.id === source.projectId) && (
+                  <option value={source.projectId}>{source.projectId}</option>
                 )}
               {projects.map((project) => (
                 <option value={project.id} key={project.id}>
@@ -79,14 +170,14 @@ export function PlanForm({
           <button
             type="button"
             className="ghost-button"
-            disabled={busy || projectBusy}
+            disabled={busy || projectBusy || !!source}
             onClick={onAddProject}
           >
             {projectBusy ? "正在读取…" : "添加项目"}
           </button>
         </div>
         <label>
-          任务目标
+          {source ? "本地任务目标（可修改）" : "任务目标"}
           <textarea
             name="goal"
             value={draft.goal}
@@ -111,46 +202,68 @@ export function PlanForm({
             rows={2}
           />
         </label>
-        <details className="plan-options">
-          <summary>负责人和交付目录</summary>
-          <div className="form-options-grid">
+        {source ? (
+          <div className="plan-options">
+            <p className="eyebrow">本地人工确认</p>
+            {ownerAndOutput}
             <label>
-              负责人
               <input
-                name="owner"
-                value={draft.owner}
-                onChange={(event) => change("owner", event.target.value)}
-                maxLength={60}
+                type="checkbox"
+                checked={confirmed}
+                onChange={(event) => setConfirmed(event.target.checked)}
                 disabled={busy}
+                required
               />
-            </label>
-            <label>
-              交付目录
-              <input
-                name="output"
-                value={draft.outputDir}
-                onChange={(event) => change("outputDir", event.target.value)}
-                disabled={busy}
-                aria-describedby="output-hint"
-              />
+              我已确认负责人、工作范围和已有交付目录，并同意只创建本地预留
             </label>
           </div>
+        ) : (
+          <details className="plan-options">
+            <summary>负责人和交付目录</summary>
+            {ownerAndOutput}
+          </details>
+        )}
+        {!source ? (
           <small id="output-hint">
             默认使用项目目录（.）。也可填写项目内已有的相对目录。
           </small>
-        </details>
-        {problem && (
+        ) : (
+          <small id="output-hint">
+            交付目录必须已经存在于来源项目内；工作范围仅填写本次允许处理的边界。
+          </small>
+        )}
+        {(blocker || problem) && (
           <p className="form-error" role="alert">
-            {problem}
+            {blocker ?? problem}
           </p>
         )}
         <div className="form-submit">
           <button
             className="primary-button"
-            disabled={busy || projectBusy || projects.length === 0}
+            disabled={
+              busy ||
+              projectBusy ||
+              projects.length === 0 ||
+              Boolean(blocker) ||
+              Boolean(source && !confirmed)
+            }
           >
-            {busy ? "正在处理…" : "保存任务计划"}
+            {busy
+              ? "正在处理…"
+              : source
+                ? "确认并预留排障计划"
+                : "保存任务计划"}
           </button>
+          {source && onCancelSource ? (
+            <button
+              type="button"
+              className="ghost-button"
+              disabled={busy}
+              onClick={onCancelSource}
+            >
+              取消来源计划
+            </button>
+          ) : null}
           <span>暂存内容在切换页面后保留，关闭应用后不保留。</span>
         </div>
       </form>

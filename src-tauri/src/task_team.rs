@@ -624,6 +624,7 @@ mod tests {
                     },
                 ],
             },
+            source: None,
             events: Vec::new(),
             artifacts: Vec::new(),
             evidence: None,

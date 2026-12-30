@@ -944,7 +944,7 @@ impl SqliteBoardRepository {
         let connection =
             Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         connection.busy_timeout(std::time::Duration::from_secs(5))?;
-        Ok(occupied_runs(&connection)? > 0)
+        has_occupied_workflow(&connection)
     }
 
     /// Count every active operation, including pending approvals and retained
@@ -959,6 +959,10 @@ impl SqliteBoardRepository {
         let already_active = read_active_run_for_issue(&connection, issue_id)?.is_some();
         Ok((occupied, already_active))
     }
+}
+
+pub(crate) fn has_occupied_workflow(connection: &Connection) -> Result<bool, RepositoryError> {
+    Ok(occupied_runs(connection)? > 0)
 }
 
 fn update_dispatched_task(

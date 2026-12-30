@@ -10,6 +10,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import BoardPanel from "./BoardPanel";
+import type { BoardTask } from "./types";
 
 type BoardChangedPayload = {
   revision?: number | null;
@@ -225,6 +226,58 @@ async function openTask() {
     screen.getByRole("button", { name: /实现看板.*1 个 Worktree/ }),
   );
   return screen.findByRole("dialog", { name: "实现看板 任务详情" });
+}
+
+const teambitionTask = {
+  ...snapshot.tasks[0],
+  id: "tb-1",
+  title: "排查昨日订单下降",
+  sourceSystem: "teambition",
+  sourceTaskId: "org1/project1/task1",
+  sourceDescription: "来源原文，只读",
+  status: "Todo",
+  activeAttemptId: null,
+  writerLeaseId: null,
+};
+
+async function openTeambitionTask(options: {
+  tasks: unknown[];
+  snapshot?: Record<string, unknown>;
+  onStartTeambitionPlan?: (task: BoardTask, revision: number) => void;
+  boundTeambitionTaskId?: string | null;
+}) {
+  mocks.invoke.mockImplementation((command: string) =>
+    Promise.resolve(
+      command === "workflow_snapshot"
+        ? emptyWorkflowSnapshot
+        : {
+            ...snapshot,
+            revision: 7,
+            tasks: options.tasks,
+            worktrees: [],
+            attempts: [],
+            taskEvents: [],
+            reviewComments: [],
+            ...(options.snapshot ?? {}),
+          },
+    ),
+  );
+  render(
+    <BoardPanel
+      projects={[project]}
+      draft={draft}
+      defaultExpanded
+      onStartTeambitionPlan={options.onStartTeambitionPlan}
+      boundTeambitionTaskId={options.boundTeambitionTaskId}
+      onOpenWorktreeReview={mocks.openWorktreeReview}
+    />,
+  );
+  fireEvent.click(
+    await screen.findByRole("button", { name: /排查昨日订单下降/ }),
+  );
+  return screen.findByRole("dialog", {
+    name: "排查昨日订单下降 任务详情",
+  });
 }
 
 describe("BoardPanel", () => {
@@ -1026,5 +1079,79 @@ describe("BoardPanel", () => {
         screen.queryByRole("dialog", { name: "实现看板 任务详情" }),
       ).toBeNull(),
     );
+  });
+
+  it("starts a Teambition source plan from the drawer with the displayed revision", async () => {
+    const startPlan = vi.fn();
+    const drawer = await openTeambitionTask({
+      tasks: [teambitionTask],
+      onStartTeambitionPlan: startPlan,
+    });
+    const start = within(drawer).getByRole("button", {
+      name: "进入工作台排障计划",
+    });
+    expect((start as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(start);
+    expect(startPlan).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: "tb-1",
+        sourceTaskId: "org1/project1/task1",
+      }),
+      7,
+    );
+  });
+
+  it("shows a bound Teambition plan without allowing another entry", async () => {
+    const drawer = await openTeambitionTask({
+      tasks: [teambitionTask],
+      onStartTeambitionPlan: () => {},
+      boundTeambitionTaskId: "tb-1",
+    });
+    const bound = within(drawer).getByRole("button", {
+      name: "已在工作台排障计划中",
+    });
+    expect((bound as HTMLButtonElement).disabled).toBe(true);
+    expect(
+      within(drawer).getByText("当前来源任务已绑定工作台计划。"),
+    ).toBeTruthy();
+  });
+
+  it.each([
+    {
+      label: "非 Todo 状态",
+      task: { ...teambitionTask, status: "InProgress" },
+      tasks: null,
+      snapshot: undefined,
+    },
+    {
+      label: "已有执行占用",
+      task: { ...teambitionTask, activeAttemptId: "attempt-9" },
+      tasks: null,
+      snapshot: undefined,
+    },
+    {
+      label: "前置任务未终审",
+      task: teambitionTask,
+      tasks: [
+        teambitionTask,
+        { ...teambitionTask, id: "tb-prereq", title: "前置来源任务" },
+      ],
+      snapshot: { taskDependencies: { "tb-1": ["tb-prereq"] } },
+    },
+  ])("disables the Teambition plan entry for $label", async (item) => {
+    const drawer = await openTeambitionTask({
+      tasks: item.tasks ?? [item.task],
+      snapshot: item.snapshot,
+      onStartTeambitionPlan: () => {},
+    });
+    const start = within(drawer).getByRole("button", {
+      name: "进入工作台排障计划",
+    });
+    expect((start as HTMLButtonElement).disabled).toBe(true);
+    expect(
+      within(drawer).getByText(
+        "仅 Todo、无占用且前置任务已通过的任务可进入。",
+      ),
+    ).toBeTruthy();
   });
 });

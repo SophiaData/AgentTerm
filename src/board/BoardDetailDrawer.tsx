@@ -23,6 +23,7 @@ import {
 } from "./types";
 import type { WorktreeReviewLocation } from "../worktree/types";
 import { isReactImeComposing } from "../keyboard";
+import { parseTeambitionSourceId } from "../workbenchState";
 import {
   deliveryEvidence,
   deriveBoardDetailView,
@@ -44,6 +45,8 @@ function BoardDetailDrawer({
   parallelActive = false,
   busy,
   mutate,
+  onStartTeambitionPlan,
+  boundTeambitionTaskId,
   onOpenWorktree,
   onClose,
 }: {
@@ -62,6 +65,8 @@ function BoardDetailDrawer({
     args: Record<string, unknown>,
     success?: string,
   ) => Promise<boolean>;
+  onStartTeambitionPlan?: (task: BoardTask, revision: number) => void;
+  boundTeambitionTaskId?: string | null;
   onOpenWorktree: (
     worktree: WorktreeRecord,
     location?: WorktreeReviewLocation,
@@ -79,6 +84,22 @@ function BoardDetailDrawer({
   const prerequisites = tasks.filter((item) =>
     taskDependencies[task.id]?.includes(item.id),
   );
+  const teambitionSource = parseTeambitionSourceId(task.sourceTaskId);
+  const prerequisitesReady = (taskDependencies[task.id] ?? []).every((id) => {
+    const prerequisite = tasks.find((item) => item.id === id);
+    return prerequisite
+      ? prerequisite.status === "Done" && prerequisite.humanApproved
+      : false;
+  });
+  const canStartTeambitionPlan =
+    task.sourceSystem === "teambition" &&
+    Boolean(teambitionSource) &&
+    task.status === "Todo" &&
+    !task.activeAttemptId &&
+    !task.writerLeaseId &&
+    !parallelActive &&
+    prerequisitesReady;
+  const teambitionPlanBound = boundTeambitionTaskId === task.id;
   const dependencyCandidates = tasks.filter(
     (item) => item.projectId === task.projectId && item.id !== task.id,
   );
@@ -471,6 +492,29 @@ function BoardDetailDrawer({
               <pre className="board-detail-source">
                 {task.sourceDescription}
               </pre>
+            ) : null}
+            {task.sourceSystem === "teambition" && onStartTeambitionPlan ? (
+              <div className="board-form-actions">
+                <button
+                  type="button"
+                  className="primary-button"
+                  disabled={
+                    busy || !canStartTeambitionPlan || teambitionPlanBound
+                  }
+                  onClick={() => onStartTeambitionPlan(task, revision)}
+                >
+                  {teambitionPlanBound
+                    ? "已在工作台排障计划中"
+                    : "进入工作台排障计划"}
+                </button>
+                {teambitionPlanBound ? (
+                  <p role="status">当前来源任务已绑定工作台计划。</p>
+                ) : !canStartTeambitionPlan ? (
+                  <p role="status">
+                    仅 Todo、无占用且前置任务已通过的任务可进入。
+                  </p>
+                ) : null}
+              </div>
             ) : null}
             {task.sourceUrl ? (
               <button

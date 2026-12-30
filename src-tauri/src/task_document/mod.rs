@@ -23,6 +23,7 @@ use validation::{
     validate_process_identity, validate_roots, validate_session_link,
 };
 pub(crate) use validation::{team_next_step, team_review_input_sha256, validate_assignments};
+pub(crate) use validation::validate_source_identity;
 
 const HEADER: &str = "AGENTTERM_TASK_DOCUMENT\t1\n";
 const JOURNAL_LIMIT: u64 = 8 * 1024 * 1024;
@@ -30,6 +31,7 @@ const FILE_LIMIT: u64 = 1024 * 1024;
 const RECORD_LIMIT: usize = 512 * 1024;
 const HISTORY_SCAN_LIMIT: usize = 4096;
 const HISTORY_FILE_PREFIX: &str = "agentterm-task-";
+pub const TEAMBITION_PLAN_TASK_PREFIX: &str = "teambition-plan:";
 
 pub const EVIDENCE_CHECKER_VERSION: &str = "evidence-gate-v1";
 pub const TEAM_EVIDENCE_CHECKER_VERSION: &str = "team-evidence-v1";
@@ -62,6 +64,19 @@ pub struct TaskPlan {
     pub scope: String,
     pub output_dir: String,
     pub steps: Vec<Step>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TaskSourceIdentity {
+    pub board_task_id: String,
+    pub source_system: String,
+    pub source_organization_id: String,
+    pub source_project_id: String,
+    pub source_task_id: String,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -230,6 +245,8 @@ impl ExternalReceipt {
 pub struct Document {
     pub revision: u64,
     pub plan: TaskPlan,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<TaskSourceIdentity>,
     pub events: Vec<AttemptEvent>,
     pub artifacts: Vec<Artifact>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -355,7 +372,15 @@ impl DocumentStore {
     }
 
     pub fn create(&self, plan: TaskPlan) -> Result<Document, String> {
-        let (document, created) = self.create_without_notification(plan)?;
+        self.create_with_source(plan, None)
+    }
+
+    pub fn create_with_source(
+        &self,
+        plan: TaskPlan,
+        source: Option<TaskSourceIdentity>,
+    ) -> Result<Document, String> {
+        let (document, created) = self.create_with_source_without_notification(plan, source)?;
         if created {
             self.notify_change();
         }
@@ -369,13 +394,27 @@ impl DocumentStore {
         &self,
         plan: TaskPlan,
     ) -> Result<(Document, bool), String> {
+        self.create_with_source_without_notification(plan, None)
+    }
+
+    pub(crate) fn create_with_source_without_notification(
+        &self,
+        plan: TaskPlan,
+        source: Option<TaskSourceIdentity>,
+    ) -> Result<(Document, bool), String> {
         validate_plan(&plan)?;
+        if let Some(source) = &source {
+            validation::validate_source_identity(source)?;
+            if plan.task_id != teambition_plan_task_id(&source.board_task_id) {
+                return Err("来源看板任务与本地任务计划不匹配".into());
+            }
+        }
         validate_roots(&plan)?;
         let (document, created) = {
             let _guard = self.lock(true)?;
             if self.exists() {
                 let existing = read(&mut self.open()?)?;
-                if existing.plan != plan {
+                if existing.plan != plan || existing.source != source {
                     return Err("任务文档已经存在，不能覆盖原计划".into());
                 }
                 (existing, false)
@@ -383,6 +422,7 @@ impl DocumentStore {
                 let document = Document {
                     revision: 1,
                     plan,
+                    source,
                     events: vec![],
                     artifacts: vec![],
                     evidence: None,
@@ -1127,6 +1167,7 @@ fn read(file: &mut File) -> Result<Document, String> {
         if let Some(before) = &last {
             if record.document.revision != before.revision + 1
                 || record.document.plan != before.plan
+                || record.document.source != before.source
                 || !session_link_history_preserved(before, &record.document)
                 || !authorization_history_preserved(before, &record.document)
                 || !receipt_history_preserved(before, &record.document)
@@ -1172,6 +1213,20 @@ fn history_file_parts(name: &str) -> Option<(String, u64)> {
 
 pub fn valid_history_file_name(name: &str) -> bool {
     history_file_parts(name).is_some()
+}
+
+pub fn teambition_plan_task_id(board_task_id: &str) -> String {
+    let digest = hash(format!("teambition-plan\0{board_task_id}").as_bytes());
+    format!("{TEAMBITION_PLAN_TASK_PREFIX}{digest}")
+}
+
+pub fn is_teambition_plan_task_id(task_id: &str) -> bool {
+    task_id.strip_prefix(TEAMBITION_PLAN_TASK_PREFIX).is_some_and(|digest| {
+        digest.len() == 64
+            && digest
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    })
 }
 
 fn modified_millis(metadata: &fs::Metadata) -> u64 {
@@ -3780,6 +3835,7 @@ mod tests {
         assert_eq!(snapshot.revision, 2);
         assert_eq!(snapshot.events.len(), 1);
         assert_eq!(snapshot.events[0].team, None);
+        assert_eq!(snapshot.source, None);
         assert_eq!(snapshot.events[0].step_id, "worker");
         assert_eq!(serde_json::to_string(&snapshot).unwrap(), legacy_document);
 
@@ -3797,5 +3853,84 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    #[test]
+    fn sourced_document_keeps_source_immutable_against_overwrite_and_tampering() {
+        let root = std::env::temp_dir().canonicalize().unwrap();
+        let board_task_id = format!(
+            "board-source-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        let task_id = teambition_plan_task_id(&board_task_id);
+        let store = DocumentStore::at(&root, &task_id, 1).unwrap();
+        let plan = TaskPlan {
+            task_id: task_id.clone(),
+            generation: 1,
+            project_id: root.to_string_lossy().into_owned(),
+            goal: "核对来源任务".into(),
+            owner: "owner".into(),
+            scope: "local only".into(),
+            output_dir: root.to_string_lossy().into_owned(),
+            steps: vec![
+                Step {
+                    id: "worker".into(),
+                    title: "执行".into(),
+                    assignee: "执行者".into(),
+                },
+                Step {
+                    id: "reviewer".into(),
+                    title: "审查".into(),
+                    assignee: "验收者".into(),
+                },
+            ],
+        };
+        let source = TaskSourceIdentity {
+            board_task_id: board_task_id.clone(),
+            source_system: "teambition".into(),
+            source_organization_id: "org1".into(),
+            source_project_id: "project1".into(),
+            source_task_id: "task1".into(),
+            title: "排查来源任务".into(),
+            description: Some("只读来源原文".into()),
+        };
+        let created = store
+            .create_with_source(plan.clone(), Some(source.clone()))
+            .unwrap();
+        assert_eq!(created.source, Some(source.clone()));
+        assert!(serde_json::to_string(&created).unwrap().contains("\"source\""));
+
+        let mut changed_plan = plan.clone();
+        changed_plan.goal = "另一目标".into();
+        assert!(
+            store
+                .create_with_source(changed_plan, Some(source.clone()))
+                .is_err()
+        );
+        let mut changed_source = source.clone();
+        changed_source.title = "被替换的标题".into();
+        assert!(
+            store
+                .create_with_source(plan.clone(), Some(changed_source))
+                .is_err()
+        );
+        assert!(store.create_with_source(plan.clone(), None).is_err());
+        assert_eq!(
+            store
+                .create_with_source(plan.clone(), Some(source.clone()))
+                .unwrap(),
+            created
+        );
+
+        let mut tampered = created.clone();
+        tampered.revision = 2;
+        tampered.source.as_mut().unwrap().title = "被篡改的标题".into();
+        let mut file = OpenOptions::new().append(true).open(&store.path).unwrap();
+        file.write_all(&encoded_record(&tampered).unwrap()).unwrap();
+        assert!(store.snapshot().is_err());
     }
 }

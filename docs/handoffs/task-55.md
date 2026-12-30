@@ -1,6 +1,6 @@
 # 待核实外部回执的人工核对与解锁（任务 55）
 
-- 状态：源码、回归与文档已完成，独立 PR 待创建；GitHub Actions 待验证。
+- 状态：源码、回归与文档已完成并合入 `main`；PR 与主线 GitHub Actions 均已通过。
 - 负责人：DeepSeek Flash 为执行者；主代理负责规划、只读审查、GitHub Actions 跟踪与后续合并。
 - 分支与基线：`feat/task55-reconcile-20261230`，基线 `origin/main` `1c023484c6cfc30ea56540ccc6481a5f3a1d04aa`。
 - 修改范围：任务文档模型与校验、账本带锁资格判断、任务命令状态与派发门禁、Tauri 命令注册、工作台前端模型与界面、Rust/前端回归，以及 README、CHANGELOG、PRD、架构、任务台账、测试记录和任务日志。
@@ -27,5 +27,6 @@
 
 ## 验证状态
 
-- 本机未运行测试、构建、lint、格式、检查、安装或打包；独立 PR、GitHub Actions 与最终 head 由主会话跟踪回填。
+- 本机未运行测试、构建、lint、格式、检查、安装或打包，完整验证均通过 GitHub Actions 完成。
+- 最终结果：PR head `809549b374d3f0cb77381c115b63c55a010713ef` 的 PR CI `52685165141` 成功（Rust 461 passed / 7 ignored，前端 67 文件，`taskWorkbench` 70 项、`taskCardModel` 10 项，真实 CLI 与 HTTPS 通过）；已合入 `main`（`067a1fbbaf0d37361caaece8e5807ad2a4b3b937`）。主线 CI `52686248874` 的 `changes`、`frontend`、`rust-windows` 通过，macOS 按暂停策略跳过。
 - 真实业务数据、真实外部写入、实际移动设备、真实在线模型/账号证据、签名、公证与 macOS 真机不属于本任务验收范围，macOS 保持暂停。
