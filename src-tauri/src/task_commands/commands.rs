@@ -594,6 +594,7 @@ pub fn dispatch_controlled_task(
 }
 
 #[tauri::command(async)]
+#[allow(clippy::too_many_arguments)] // Tauri injects state beside the IPC args.
 pub fn dispatch_team_task(
     state: tauri::State<'_, TaskLedgerState>,
     sessions: tauri::State<'_, SessionManager>,
