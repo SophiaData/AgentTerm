@@ -159,9 +159,17 @@ function Wait-TextContaining($window, [string] $text, [int] $seconds = 30) {
 
 function Invoke-DataButton($window, [string] $name) {
   $deadline = (Get-Date).AddSeconds(30)
+  $clickDeadline = $null
   do {
     $button = Find-Button $window $name $false
     if ($button) {
+      if (-not $clickDeadline) {
+        $clickDeadline = (Get-Date).AddSeconds(3)
+      }
+      if ([ProbeWindow]::GetForegroundWindow() -ne $desktop.MainWindowHandle) {
+        [void] [ProbeWindow]::SetForegroundWindow($desktop.MainWindowHandle)
+        Start-Sleep -Milliseconds 150
+      }
       $scroll = $null
       if ($button.TryGetCurrentPattern([System.Windows.Automation.ScrollItemPattern]::Pattern, [ref]$scroll)) {
         $scroll.ScrollIntoView()
@@ -171,6 +179,20 @@ function Invoke-DataButton($window, [string] $name) {
           [ProbeWindow]::ClickWithinWindow($desktop.MainWindowHandle, [int]$point.X, [int]$point.Y)) {
         Write-Output "Windows data workbench invoked: $name"
         return
+      }
+      if ((Get-Date) -ge $clickDeadline) {
+        $invoke = $null
+        if ($button.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$invoke)) {
+          $invoke.Invoke()
+          Write-Output "Windows data workbench invoked: $name"
+          return
+        }
+        $toggle = $null
+        if ($button.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$toggle)) {
+          $toggle.Toggle()
+          Write-Output "Windows data workbench invoked: $name"
+          return
+        }
       }
     }
     Start-Sleep -Milliseconds 250

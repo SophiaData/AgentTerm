@@ -24,4 +24,5 @@
 - Project quality 在 `e2874860de6a3fa90e691749a500c0db11caaaab` 上的 attempt 2 已通过，其中 `changes`、`frontend`、`rust-windows` 成功，首轮唯一失败为既有 Windows Job 超时用例且重跑通过；同步最新 `main` 后需对最终 head 再跑。
 - 首次 Build packages 已进入 `windows-data-workbench`，Claude 场景完成来源、查询、建模、待核实报告和自动团队规划/分工/最终审查回报，首轮 reviewer 被后端正确强制阻塞；随后脚本误等禁用的空回复提交按钮。已改为等待“回复当前步骤”表单，修复提交为 `e287486`。
 - 修复后的 Build packages attempt 1、2 均未进入任务 62 作业：先因既有桌面退出清理断言 `Windows desktop process tree survived normal exit` 失败，重跑后在既有参考验收的 `Missing model receipt for session-a-continued` 超时，均与本分支代码无关；待同步最新 `main` 后重新触发完整 Windows 链路。
+- `d71bd553dce82dd8e51e2ac6a29bec4eeb6c7682` 的 Project quality 在 attempt 2 全绿；Build packages 前置 Windows 作业均通过，`windows-data-workbench` 中 Claude 场景完整通过。Codex 场景经空树重启后，在启用态的“关联当前会话”按钮上遇到 WebView 坐标点击 30 秒不可用；已让 `Invoke-DataButton` 重设前台并保留 3 秒真实点击，再由 UIA `InvokePattern` / `TogglePattern` 激活，待重新验证。
 - PR 创建后运行 Project quality 与仅 Windows 的 `Build packages`（`platform=windows`、`include_tui=false`、`publish_npm=false`、`publish_prerelease=false`），最终结果待回填；macOS 保持暂停。
