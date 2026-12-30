@@ -388,7 +388,9 @@ export function replyProblem(text: string): string | null {
   return null;
 }
 
-function supportedTeamCliName(toolId: string | null | undefined): string | null {
+function supportedTeamCliName(
+  toolId: string | null | undefined,
+): string | null {
   switch (toolId) {
     case "claude":
       return "Claude Code";
