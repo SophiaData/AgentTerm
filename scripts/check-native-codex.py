@@ -2293,6 +2293,8 @@ def check_desktop_data_for_cli(base_root, cli_name, claude_bin, codex_bin, gatew
     project = root / "project"
     root.mkdir()
     project.mkdir()
+    if cli_name == "codex":
+        subprocess.run(["git", "init", "--quiet", str(project)], check=True)
     register_desktop_fixture_project(root, project)
     fixture_dir, fixture_calls = build_teambition_fixture(root)
     fixture_type = WindowsTeamClaudeFixture if cli_name == "claude" else WindowsTeamCodexFixture
