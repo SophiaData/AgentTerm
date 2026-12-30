@@ -9,11 +9,15 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import TaskWorkbench, { PlanForm, QueueList, TaskCard } from "./TaskWorkbench";
 
-const { invoke } = vi.hoisted(() => ({ invoke: vi.fn() }));
+const { invoke, listen } = vi.hoisted(() => ({
+  invoke: vi.fn(),
+  listen: vi.fn(),
+}));
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
+vi.mock("@tauri-apps/api/event", () => ({ listen }));
 import {
   acceptSnapshot,
   actionsBlocked,
@@ -85,6 +89,10 @@ const end: AttemptEvent = {
   state: "reported",
   summary: "结果已提交",
 };
+beforeEach(() => {
+  listen.mockReset();
+  listen.mockResolvedValue(() => {});
+});
 afterEach(() => {
   cleanup();
   invoke.mockReset();
@@ -103,6 +111,21 @@ const callbacks = {
   onDispatch: () => {},
   onStop: () => {},
 };
+function workbenchElement() {
+  return (
+    <TaskWorkbench
+      projects={[]}
+      projectBusy={false}
+      projectError={null}
+      draft={emptyPlan()}
+      onDraftChange={() => {}}
+      onAddProject={() => {}}
+      onRefreshProjects={() => {}}
+      currentSession={null}
+      onOpenWorktreeReview={() => {}}
+    />
+  );
+}
 const linkedSession = {
   id: "session-1",
   toolId: "claude",
@@ -1533,6 +1556,540 @@ describe("task workbench", () => {
     expect(unknownHtml).not.toContain("提交回复并重试当前步骤");
     expect(unknownHtml).not.toContain("自动拆解并派发");
   });
+  it("coalesces empty workbench change signals into one authoritative refresh", async () => {
+    vi.useFakeTimers();
+    let onChanged: ((event: unknown) => void) | undefined;
+    listen.mockImplementation(async (eventName: string, handler: unknown) => {
+      if (eventName === "workbench:changed") {
+        onChanged = handler as (event: unknown) => void;
+      }
+      return vi.fn();
+    });
+    const initial = view();
+    const ended: WorkbenchView = {
+      ledger: { revision: 6, generation: 1, active: null },
+      document: null,
+      dispatchActive: false,
+      queue: [],
+    };
+    invoke.mockResolvedValueOnce(initial).mockResolvedValueOnce(ended);
+    try {
+      await act(async () => {
+        render(workbenchElement());
+      });
+      expect(invoke).toHaveBeenCalledTimes(1);
+      await act(async () => {
+        onChanged?.({ payload: { phase: "reported" } });
+        onChanged?.({ payload: { completed: true } });
+      });
+      expect(invoke).toHaveBeenCalledTimes(1);
+      await act(async () => vi.advanceTimersByTimeAsync(119));
+      expect(invoke).toHaveBeenCalledTimes(1);
+      await act(async () => vi.advanceTimersByTimeAsync(1));
+      expect(invoke).toHaveBeenCalledTimes(2);
+      expect(screen.getByText("可以安排新任务")).toBeTruthy();
+      expect(screen.queryByText("核对 SQL 草稿")).toBeNull();
+    } finally {
+      cleanup();
+      invoke.mockReset();
+      vi.useRealTimers();
+    }
+  });
+
+  it("queues a trailing pull when another change arrives during a slow refresh", async () => {
+    vi.useFakeTimers();
+    let onChanged: ((event: unknown) => void) | undefined;
+    listen.mockImplementation(async (eventName: string, handler: unknown) => {
+      if (eventName === "workbench:changed") {
+        onChanged = handler as (event: unknown) => void;
+      }
+      return vi.fn();
+    });
+    const initial = view();
+    const updated = view();
+    updated.ledger.revision = 6;
+    updated.document!.revision = 5;
+    updated.document!.plan.goal = "延迟后的权威状态";
+    let resolveSlow!: (value: unknown) => void;
+    const slow = new Promise((resolve) => {
+      resolveSlow = resolve;
+    });
+    invoke
+      .mockResolvedValueOnce(initial)
+      .mockReturnValueOnce(slow as never)
+      .mockResolvedValueOnce(updated);
+    try {
+      await act(async () => {
+        render(workbenchElement());
+      });
+      await act(async () => onChanged?.({}));
+      await act(async () => vi.advanceTimersByTimeAsync(120));
+      expect(invoke).toHaveBeenCalledTimes(2);
+      await act(async () => onChanged?.({}));
+      await act(async () => vi.advanceTimersByTimeAsync(120));
+      expect(invoke).toHaveBeenCalledTimes(2);
+      await act(async () => {
+        resolveSlow(initial);
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(invoke).toHaveBeenCalledTimes(3);
+      expect(screen.getByText("延迟后的权威状态")).toBeTruthy();
+    } finally {
+      cleanup();
+      invoke.mockReset();
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not drop an explicit action behind a silent refresh", async () => {
+    vi.useFakeTimers();
+    let onChanged: ((event: unknown) => void) | undefined;
+    listen.mockImplementation(async (eventName: string, handler: unknown) => {
+      if (eventName === "workbench:changed") {
+        onChanged = handler as (event: unknown) => void;
+      }
+      return vi.fn();
+    });
+    const queued = view();
+    queued.ledger = { revision: 7, generation: 0, active: null };
+    queued.document = null;
+    queued.queue = [
+      {
+        position: 1,
+        state: "queued",
+        taskId: "queued-ipc",
+        requestId: "request-ipc",
+        summary: "等待补全计划",
+      },
+    ];
+    let resolveSilent!: (value: unknown) => void;
+    const silent = new Promise((resolve) => {
+      resolveSilent = resolve;
+    });
+    let snapshots = 0;
+    invoke.mockImplementation((command: string) => {
+      if (command === "workbench_snapshot") {
+        snapshots += 1;
+        return snapshots === 1
+          ? Promise.resolve(queued)
+          : snapshots === 2
+            ? silent
+            : Promise.resolve(queued);
+      }
+      if (command === "prepare_and_promote_next_queued_workbench_task") {
+        return Promise.resolve(queued);
+      }
+      return Promise.resolve(undefined);
+    });
+    try {
+      await act(async () => {
+        render(workbenchElement());
+      });
+      await act(async () => onChanged?.({}));
+      await act(async () => vi.advanceTimersByTimeAsync(120));
+      expect(snapshots).toBe(2);
+      await act(async () => {
+        fireEvent.click(
+          screen.getByRole("button", { name: "补全计划并预留" }),
+        );
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(invoke).toHaveBeenCalledWith(
+        "prepare_and_promote_next_queued_workbench_task",
+        { expectedRevision: 7, input: emptyPlan() },
+      );
+      expect(snapshots).toBe(3);
+      await act(async () => {
+        resolveSilent(queued);
+        await Promise.resolve();
+      });
+      expect(snapshots).toBe(3);
+    } finally {
+      cleanup();
+      invoke.mockReset();
+      vi.useRealTimers();
+    }
+  });
+
+  it("repulls after preview cancels a silent refresh and ignores the stale response", async () => {
+    vi.useFakeTimers();
+    let onChanged: ((event: unknown) => void) | undefined;
+    listen.mockImplementation(async (eventName: string, handler: unknown) => {
+      if (eventName === "workbench:changed") {
+        onChanged = handler as (event: unknown) => void;
+      }
+      return vi.fn();
+    });
+    const initial = view();
+    const updated = view();
+    updated.ledger.revision = 6;
+    updated.document!.revision = 5;
+    updated.document!.plan.goal = "预览后补拉的权威状态";
+    const stale = view();
+    stale.document!.plan.goal = "旧静默回包";
+    let resolveSilent!: (value: unknown) => void;
+    let resolveTrailing!: (value: unknown) => void;
+    let resolvePreview!: (value: unknown) => void;
+    const silent = new Promise((resolve) => {
+      resolveSilent = resolve;
+    });
+    const trailing = new Promise((resolve) => {
+      resolveTrailing = resolve;
+    });
+    const preview = new Promise((resolve) => {
+      resolvePreview = resolve;
+    });
+    let snapshots = 0;
+    invoke.mockImplementation((command: string) => {
+      if (command === "workbench_snapshot") {
+        snapshots += 1;
+        if (snapshots === 1) return Promise.resolve(initial);
+        if (snapshots === 2) return silent;
+        return trailing;
+      }
+      if (command === "preview_task_artifact") return preview;
+      return Promise.resolve(undefined);
+    });
+    try {
+      await act(async () => {
+        render(workbenchElement());
+      });
+      await act(async () => onChanged?.({}));
+      await act(async () => vi.advanceTimersByTimeAsync(120));
+      expect(snapshots).toBe(2);
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "查看内容" }));
+      });
+      await act(async () => {
+        resolvePreview({
+          id: "artifact-1",
+          sha256: "abc123",
+          content: "当前预览内容",
+        });
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(snapshots).toBe(3);
+      await act(async () => {
+        resolveTrailing(updated);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(screen.getByText("预览后补拉的权威状态")).toBeTruthy();
+      await act(async () => {
+        resolveSilent(stale);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(screen.getByText("预览后补拉的权威状态")).toBeTruthy();
+      expect(screen.queryByText("旧静默回包")).toBeNull();
+    } finally {
+      cleanup();
+      invoke.mockReset();
+      vi.useRealTimers();
+    }
+  });
+
+  it("repulls after a change during preview and hides a preview from the old task", async () => {
+    vi.useFakeTimers();
+    let onChanged: ((event: unknown) => void) | undefined;
+    listen.mockImplementation(async (eventName: string, handler: unknown) => {
+      if (eventName === "workbench:changed") {
+        onChanged = handler as (event: unknown) => void;
+      }
+      return vi.fn();
+    });
+    const initial = view();
+    const switched: WorkbenchView = {
+      ...view(),
+      ledger: {
+        revision: 6,
+        generation: 2,
+        active: {
+          ...initial.ledger.active!,
+          taskId: "task-2",
+        },
+      },
+      document: {
+        ...initial.document!,
+        revision: 1,
+        plan: {
+          ...initial.document!.plan,
+          taskId: "task-2",
+          generation: 2,
+          goal: "切换后的任务",
+        },
+        artifacts: initial.document!.artifacts.map((item) => ({ ...item })),
+      },
+      dispatchActive: false,
+    };
+    let resolvePreview!: (value: unknown) => void;
+    let resolveSwitch!: (value: unknown) => void;
+    const pendingPreview = new Promise((resolve) => {
+      resolvePreview = resolve;
+    });
+    const pendingSwitch = new Promise((resolve) => {
+      resolveSwitch = resolve;
+    });
+    let snapshots = 0;
+    invoke.mockImplementation((command: string) => {
+      if (command === "workbench_snapshot") {
+        snapshots += 1;
+        return snapshots === 1 ? Promise.resolve(initial) : pendingSwitch;
+      }
+      if (command === "preview_task_artifact") return pendingPreview;
+      return Promise.resolve(undefined);
+    });
+    try {
+      await act(async () => {
+        render(workbenchElement());
+      });
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "查看内容" }));
+      });
+      await act(async () => onChanged?.({}));
+      await act(async () => vi.advanceTimersByTimeAsync(120));
+      expect(snapshots).toBe(1);
+      await act(async () => {
+        resolvePreview({
+          id: "artifact-1",
+          sha256: "abc123",
+          content: "旧任务预览内容",
+        });
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(snapshots).toBe(2);
+      expect(screen.getByText("旧任务预览内容")).toBeTruthy();
+      await act(async () => {
+        resolveSwitch(switched);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(screen.queryByText("旧任务预览内容")).toBeNull();
+      expect(screen.getByText("切换后的任务")).toBeTruthy();
+    } finally {
+      cleanup();
+      invoke.mockReset();
+      vi.useRealTimers();
+    }
+  });
+
+  it("hides a preview when a pushed snapshot advances the artifact version", async () => {
+    vi.useFakeTimers();
+    let onChanged: ((event: unknown) => void) | undefined;
+    listen.mockImplementation(async (eventName: string, handler: unknown) => {
+      if (eventName === "workbench:changed") {
+        onChanged = handler as (event: unknown) => void;
+      }
+      return vi.fn();
+    });
+    const initial = view();
+    const changed = view();
+    changed.ledger.revision = 6;
+    changed.document!.revision = 5;
+    changed.document!.artifacts = [
+      {
+        ...initial.document!.artifacts[0],
+        version: 2,
+        sha256: "def456",
+      },
+    ];
+    let snapshots = 0;
+    invoke.mockImplementation((command: string) => {
+      if (command === "workbench_snapshot") {
+        snapshots += 1;
+        return Promise.resolve(snapshots === 1 ? initial : changed);
+      }
+      if (command === "preview_task_artifact") {
+        return Promise.resolve({
+          id: "artifact-1",
+          sha256: "abc123",
+          content: "旧版本预览内容",
+        });
+      }
+      return Promise.resolve(undefined);
+    });
+    try {
+      await act(async () => {
+        render(workbenchElement());
+      });
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "查看内容" }));
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(screen.getByText("旧版本预览内容")).toBeTruthy();
+      await act(async () => onChanged?.({}));
+      await act(async () => vi.advanceTimersByTimeAsync(120));
+      expect(snapshots).toBe(2);
+      expect(screen.queryByText("旧版本预览内容")).toBeNull();
+    } finally {
+      cleanup();
+      invoke.mockReset();
+      vi.useRealTimers();
+    }
+  });
+
+  it("updates after poll expiry without restarting the 350ms polling loop", async () => {
+    vi.useFakeTimers();
+    let onChanged: ((event: unknown) => void) | undefined;
+    listen.mockImplementation(async (eventName: string, handler: unknown) => {
+      if (eventName === "workbench:changed") {
+        onChanged = handler as (event: unknown) => void;
+      }
+      return vi.fn();
+    });
+    const active = { ...view(), dispatchActive: true };
+    const updated = view();
+    updated.ledger.revision = 6;
+    updated.document!.revision = 5;
+    updated.document!.plan.goal = "到期后事件更新";
+    updated.dispatchActive = true;
+    let resolvePending!: (value: unknown) => void;
+    const pending = new Promise((resolve) => {
+      resolvePending = resolve;
+    });
+    invoke
+      .mockResolvedValueOnce(active)
+      .mockReturnValueOnce(pending as never)
+      .mockResolvedValueOnce(updated);
+    try {
+      await act(async () => {
+        render(workbenchElement());
+      });
+      await act(async () => vi.advanceTimersByTimeAsync(350));
+      expect(invoke).toHaveBeenCalledTimes(2);
+      await act(async () => vi.advanceTimersByTimeAsync(1_899_650));
+      expect(screen.queryByText(/1900 秒上限/)).toBeNull();
+      await act(async () => vi.advanceTimersByTimeAsync(150));
+      expect(screen.getByText(/1900 秒上限/)).toBeTruthy();
+      await act(async () => onChanged?.({}));
+      await act(async () => vi.advanceTimersByTimeAsync(120));
+      expect(invoke).toHaveBeenCalledTimes(2);
+      await act(async () => {
+        resolvePending(active);
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(invoke).toHaveBeenCalledTimes(3);
+      expect(screen.getByText("到期后事件更新")).toBeTruthy();
+      expect(screen.getByText(/实时状态推送仍保持订阅/)).toBeTruthy();
+      await act(async () => vi.advanceTimersByTimeAsync(700));
+      expect(invoke).toHaveBeenCalledTimes(3);
+    } finally {
+      cleanup();
+      invoke.mockReset();
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps snapshots readable and refreshable when event subscription fails", async () => {
+    listen.mockRejectedValueOnce(new Error("event bridge unavailable"));
+    const initial = view();
+    const manual = view();
+    manual.ledger.revision = 6;
+    manual.document!.revision = 5;
+    manual.document!.plan.goal = "手动刷新目标";
+    const focused = view();
+    focused.ledger.revision = 7;
+    focused.document!.revision = 6;
+    focused.document!.plan.goal = "激活刷新目标";
+    invoke
+      .mockResolvedValueOnce(initial)
+      .mockResolvedValueOnce(manual)
+      .mockResolvedValueOnce(focused);
+    try {
+      await act(async () => {
+        render(workbenchElement());
+      });
+      await waitFor(() =>
+        expect(screen.getByText("核对 SQL 草稿")).toBeTruthy(),
+      );
+      expect(screen.getAllByText(/实时状态推送不可用/)).toHaveLength(1);
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "刷新状态" }));
+      });
+      await waitFor(() =>
+        expect(screen.getByText("手动刷新目标")).toBeTruthy(),
+      );
+      expect(screen.getAllByText(/实时状态推送不可用/)).toHaveLength(1);
+      await act(async () => {
+        window.dispatchEvent(new Event("focus"));
+      });
+      await waitFor(() =>
+        expect(screen.getByText("激活刷新目标")).toBeTruthy(),
+      );
+    } finally {
+      cleanup();
+      invoke.mockReset();
+    }
+  });
+
+  it("invalidates a pending confirmation on pushed revisions without clearing task drafts", async () => {
+    vi.useFakeTimers();
+    let onChanged: ((event: unknown) => void) | undefined;
+    listen.mockImplementation(async (eventName: string, handler: unknown) => {
+      if (eventName === "workbench:changed") {
+        onChanged = handler as (event: unknown) => void;
+      }
+      return vi.fn();
+    });
+    const initial = view();
+    const documentChanged = view();
+    documentChanged.document!.revision = 5;
+    const ledgerChanged = view();
+    ledgerChanged.ledger.revision = 6;
+    ledgerChanged.document!.revision = 5;
+    invoke
+      .mockResolvedValueOnce(initial)
+      .mockResolvedValueOnce(documentChanged)
+      .mockResolvedValueOnce(ledgerChanged);
+    try {
+      await act(async () => {
+        render(workbenchElement());
+      });
+      const scope = screen.getByPlaceholderText(
+        "源表与分区范围",
+      ) as HTMLInputElement;
+      fireEvent.change(scope, { target: { value: "保留查询范围" } });
+      fireEvent.click(
+        screen.getByRole("button", { name: "确认完成并释放任务" }),
+      );
+      expect(screen.getByText("确认任务已完成并释放占用？")).toBeTruthy();
+
+      await act(async () => onChanged?.({}));
+      await act(async () => vi.advanceTimersByTimeAsync(120));
+      expect(invoke).toHaveBeenCalledTimes(2);
+      expect(screen.queryByText("确认任务已完成并释放占用？")).toBeNull();
+      expect(
+        (screen.getByPlaceholderText("源表与分区范围") as HTMLInputElement)
+          .value,
+      ).toBe("保留查询范围");
+
+      fireEvent.click(
+        screen.getByRole("button", { name: "确认完成并释放任务" }),
+      );
+      expect(screen.getByText("确认任务已完成并释放占用？")).toBeTruthy();
+      await act(async () => onChanged?.({}));
+      await act(async () => vi.advanceTimersByTimeAsync(120));
+      expect(invoke).toHaveBeenCalledTimes(3);
+      expect(screen.queryByText("确认任务已完成并释放占用？")).toBeNull();
+      expect(
+        (screen.getByPlaceholderText("源表与分区范围") as HTMLInputElement)
+          .value,
+      ).toBe("保留查询范围");
+    } finally {
+      cleanup();
+      invoke.mockReset();
+      vi.useRealTimers();
+    }
+  });
+
   it("bounds automatic polling to 1900 seconds and resumes with a manual refresh", async () => {
     vi.useFakeTimers();
     try {

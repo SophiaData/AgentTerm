@@ -1,4 +1,5 @@
 use std::path::PathBuf;
+use std::sync::mpsc::SyncSender;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -18,26 +19,71 @@ pub(crate) struct ActiveDispatch {
 #[derive(Clone)]
 pub(crate) struct DispatchRuntime {
     pub(crate) active: Arc<Mutex<Option<ActiveDispatch>>>,
+    change_notifier: Option<SyncSender<()>>,
 }
 
 impl Default for DispatchRuntime {
     fn default() -> Self {
         Self {
             active: Arc::new(Mutex::new(None)),
+            change_notifier: None,
         }
     }
 }
 
 impl DispatchRuntime {
+    pub(crate) fn with_change_notifier(sender: SyncSender<()>) -> Self {
+        Self {
+            active: Arc::new(Mutex::new(None)),
+            change_notifier: Some(sender),
+        }
+    }
+
     pub(crate) fn lock_active(&self) -> std::sync::MutexGuard<'_, Option<ActiveDispatch>> {
         self.active
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
+
+    fn notify_change(&self) {
+        if let Some(sender) = &self.change_notifier {
+            let _ = sender.try_send(());
+        }
+    }
+
+    fn activate(&self, dispatch: ActiveDispatch) -> Result<(), String> {
+        {
+            let mut active = self.lock_active();
+            if active.is_some() {
+                return Err("已有受控派发正在运行，请先核对当前状态".into());
+            }
+            *active = Some(dispatch);
+        }
+        self.notify_change();
+        Ok(())
+    }
+
+    fn clear_active(&self, token: u128, task_id: &str, generation: u64) -> bool {
+        let cleared = {
+            let mut active = self.lock_active();
+            if active.as_ref().is_some_and(|item| {
+                item.token == token && item.task_id == task_id && item.generation == generation
+            }) {
+                *active = None;
+                true
+            } else {
+                false
+            }
+        };
+        if cleared {
+            self.notify_change();
+        }
+        cleared
+    }
 }
 
 struct DispatchLease {
-    active: Arc<Mutex<Option<ActiveDispatch>>>,
+    runtime: DispatchRuntime,
     token: u128,
     task_id: String,
     generation: u64,
@@ -45,17 +91,8 @@ struct DispatchLease {
 
 impl Drop for DispatchLease {
     fn drop(&mut self) {
-        let mut active = self
-            .active
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if active.as_ref().is_some_and(|item| {
-            item.token == self.token
-                && item.task_id == self.task_id
-                && item.generation == self.generation
-        }) {
-            *active = None;
-        }
+        self.runtime
+            .clear_active(self.token, &self.task_id, self.generation);
     }
 }
 
@@ -140,22 +177,16 @@ impl TaskLedgerState {
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_nanos();
-        {
-            let mut active = self.runtime.lock_active();
-            if active.is_some() {
-                return Err("已有受控派发正在运行，请先核对当前状态".into());
-            }
-            *active = Some(ActiveDispatch {
-                token,
-                task_id: ticket.task_id.clone(),
-                generation: ticket.generation,
-                control: control.clone(),
-            });
-        }
+        self.runtime.activate(ActiveDispatch {
+            token,
+            task_id: ticket.task_id.clone(),
+            generation: ticket.generation,
+            control: control.clone(),
+        })?;
         let task_id = ticket.task_id.clone();
         let generation = ticket.generation;
         let lease = DispatchLease {
-            active: self.runtime.active.clone(),
+            runtime: self.runtime.clone(),
             token,
             task_id: task_id.clone(),
             generation,
@@ -173,14 +204,7 @@ impl TaskLedgerState {
                 }
             })
             .map_err(|_| {
-                let mut active = self.runtime.lock_active();
-                if active.as_ref().is_some_and(|dispatch| {
-                    dispatch.token == token
-                        && dispatch.task_id == task_id
-                        && dispatch.generation == generation
-                }) {
-                    *active = None;
-                }
+                self.runtime.clear_active(token, &task_id, generation);
                 "无法启动受控派发线程，任务继续占用".to_string()
             })?;
         Ok(())
@@ -199,22 +223,16 @@ impl TaskLedgerState {
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_nanos();
-        {
-            let mut active = self.runtime.lock_active();
-            if active.is_some() {
-                return Err("已有受控派发正在运行，请先核对当前状态".into());
-            }
-            *active = Some(ActiveDispatch {
-                token,
-                task_id: ticket.task_id.clone(),
-                generation: ticket.generation,
-                control: control.clone(),
-            });
-        }
+        self.runtime.activate(ActiveDispatch {
+            token,
+            task_id: ticket.task_id.clone(),
+            generation: ticket.generation,
+            control: control.clone(),
+        })?;
         let task_id = ticket.task_id.clone();
         let generation = ticket.generation;
         let lease = DispatchLease {
-            active: self.runtime.active.clone(),
+            runtime: self.runtime.clone(),
             token,
             task_id: task_id.clone(),
             generation,
@@ -232,14 +250,7 @@ impl TaskLedgerState {
                 }
             })
             .map_err(|_| {
-                let mut active = self.runtime.lock_active();
-                if active.as_ref().is_some_and(|dispatch| {
-                    dispatch.token == token
-                        && dispatch.task_id == task_id
-                        && dispatch.generation == generation
-                }) {
-                    *active = None;
-                }
+                self.runtime.clear_active(token, &task_id, generation);
                 "无法启动受控团队派发线程，任务继续占用".to_string()
             })?;
         Ok(())
@@ -374,7 +385,8 @@ pub(crate) fn validate_controlled_dispatch(
 
 #[cfg(test)]
 mod tests {
-    use super::DispatchRuntime;
+    use super::{ActiveDispatch, DispatchLease, DispatchRuntime};
+    use crate::task_process::ProcessControl;
 
     #[test]
     fn dispatch_lock_recovers_after_poison() {
@@ -387,6 +399,67 @@ mod tests {
         .join();
 
         assert!(runtime.active.is_poisoned());
+        assert!(runtime.lock_active().is_none());
+    }
+
+    #[test]
+    fn dispatch_runtime_notifies_on_acquire_and_terminal_release() {
+        let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+        let runtime = DispatchRuntime::with_change_notifier(sender);
+        let dispatch = |token| ActiveDispatch {
+            token,
+            task_id: "task-1".into(),
+            generation: 1,
+            control: ProcessControl::new(),
+        };
+
+        runtime.activate(dispatch(1)).unwrap();
+        assert!(receiver.try_recv().is_ok());
+        assert!(runtime.activate(dispatch(2)).is_err());
+        assert!(receiver.try_recv().is_err());
+
+        let wrong = DispatchLease {
+            runtime: runtime.clone(),
+            token: 2,
+            task_id: "task-1".into(),
+            generation: 1,
+        };
+        drop(wrong);
+        assert!(runtime.lock_active().is_some());
+        assert!(receiver.try_recv().is_err());
+
+        let lease = DispatchLease {
+            runtime: runtime.clone(),
+            token: 1,
+            task_id: "task-1".into(),
+            generation: 1,
+        };
+        drop(lease);
+        assert!(runtime.lock_active().is_none());
+        assert!(receiver.try_recv().is_ok());
+        assert!(receiver.try_recv().is_err());
+    }
+
+    #[test]
+    fn dispatch_notifications_do_not_block_terminal_cleanup() {
+        let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+        drop(receiver);
+        let runtime = DispatchRuntime::with_change_notifier(sender);
+        runtime
+            .activate(ActiveDispatch {
+                token: 1,
+                task_id: "task-1".into(),
+                generation: 1,
+                control: ProcessControl::new(),
+            })
+            .unwrap();
+        let lease = DispatchLease {
+            runtime: runtime.clone(),
+            token: 1,
+            task_id: "task-1".into(),
+            generation: 1,
+        };
+        drop(lease);
         assert!(runtime.lock_active().is_none());
     }
 }

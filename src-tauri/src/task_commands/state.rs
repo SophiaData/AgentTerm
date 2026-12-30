@@ -11,6 +11,7 @@ use crate::task_document::{
 };
 use crate::task_ledger::{Ledger, LedgerError, Phase, QueueSnapshot, Snapshot};
 use std::path::PathBuf;
+use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -19,10 +20,13 @@ pub struct TaskLedgerState {
     workflow_database: Mutex<Option<PathBuf>>,
     pub(crate) owner_id: String,
     pub(crate) runtime: DispatchRuntime,
+    workbench_change_sender: SyncSender<()>,
+    workbench_change_receiver: Mutex<Option<Receiver<()>>>,
 }
 
 impl Default for TaskLedgerState {
     fn default() -> Self {
+        let (workbench_change_sender, workbench_change_receiver) = sync_channel(1);
         Self {
             path: Mutex::new(None),
             workflow_database: Mutex::new(None),
@@ -35,12 +39,26 @@ impl Default for TaskLedgerState {
                     .unwrap_or_default()
                     .as_nanos()
             ),
-            runtime: DispatchRuntime::default(),
+            runtime: DispatchRuntime::with_change_notifier(workbench_change_sender.clone()),
+            workbench_change_sender,
+            workbench_change_receiver: Mutex::new(Some(workbench_change_receiver)),
         }
     }
 }
 
 impl TaskLedgerState {
+    pub(crate) fn take_workbench_change_receiver(
+        &self,
+    ) -> Result<(Receiver<()>, SyncSender<()>), String> {
+        let receiver = self
+            .workbench_change_receiver
+            .lock()
+            .map_err(|_| "任务工作台变更通知不可用".to_string())?
+            .take()
+            .ok_or_else(|| "任务工作台变更通知已经订阅".to_string())?;
+        Ok((receiver, self.workbench_change_sender.clone()))
+    }
+
     /// Backend-only; the frontend cannot choose another ledger or owner ID.
     pub fn configure(&self, path: PathBuf) -> Result<(), String> {
         let mut configured = self
@@ -103,7 +121,9 @@ impl TaskLedgerState {
             .map_err(|_| "任务账本配置不可用".to_string())?
             .clone()
             .ok_or_else(|| "账本位置不可用，请检查本机数据目录".to_string())?;
-        Ledger::at(&path).map_err(|error| error.to_string())
+        Ledger::at(&path)
+            .map(|ledger| ledger.with_change_notifier(self.workbench_change_sender.clone()))
+            .map_err(|error| error.to_string())
     }
 
     pub(super) fn view(&self, snapshot: Snapshot) -> TaskLedgerView {
@@ -177,6 +197,7 @@ impl TaskLedgerState {
             .and_then(|path| path.parent())
             .ok_or_else(|| "任务文档位置不可用".to_string())?;
         DocumentStore::at(directory, task_id, generation)
+            .map(|store| store.with_change_notifier(self.workbench_change_sender.clone()))
     }
 
     fn history_directory(&self) -> Result<PathBuf, String> {

@@ -30,6 +30,10 @@ import { QueueList } from "./QueueList";
 import { PlanForm } from "./PlanForm";
 import TaskHistory from "./TaskHistory";
 import type { ModelingInput } from "./ModelingDraftForm";
+import {
+  EVENT_RELOAD_DEBOUNCE_MS,
+  useDebouncedEventRefresh,
+} from "./shared/async/useDebouncedEventRefresh";
 
 export { TaskCard, QueueList, PlanForm };
 
@@ -47,6 +51,13 @@ function message(error: unknown): string {
 function isTauriBridgeUnavailable(error: string): boolean {
   return /reading ['"]invoke['"]/.test(error);
 }
+
+type PreviewBinding = {
+  value: Preview;
+  taskId: string;
+  generation: number;
+  artifactVersion: number;
+};
 
 export default function TaskWorkbench({
   projects,
@@ -81,49 +92,104 @@ export default function TaskWorkbench({
   const [notice, setNotice] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
-  const [preview, setPreview] = useState<Preview | null>(null);
+  const [preview, setPreview] = useState<PreviewBinding | null>(null);
   const [updated, setUpdated] = useState<string | null>(null);
   const [pollExpired, setPollExpired] = useState(false);
+  const [pushSubscribed, setPushSubscribed] = useState(false);
+  const [subscriptionError, setSubscriptionError] = useState<string | null>(
+    null,
+  );
   const order = useRef(requestOrder());
   const mutation = useRef(false);
-  const reading = useRef(false);
+  const blockingRead = useRef(false);
+  const loadRequest = useRef<number | null>(null);
   const mounted = useRef(true);
+  const trailingRefresh = useRef(false);
+  const loadRef = useRef<
+    ((quiet?: boolean, allowDuringMutation?: boolean) => Promise<boolean>) | null
+  >(null);
   const draftRef = useRef(draft);
   useLayoutEffect(() => {
     draftRef.current = draft;
   }, [draft]);
   const statusPoll = useRef<ReturnType<typeof setInterval> | null>(null);
   const statusPollInFlight = useRef(false);
-  const load = useCallback(async (): Promise<boolean> => {
-    const request = order.current.next();
-    reading.current = true;
-    setLoading(true);
-    setPreview(null);
-    try {
-      const next = await invoke<WorkbenchView>("workbench_snapshot");
-      if (!mounted.current || !order.current.current(request)) return false;
-      setView((previous) => acceptSnapshot(previous, next));
-      setReadError(null);
-      if (next.dispatchActive) setPollExpired(false);
-      setUpdated(
-        new Date().toLocaleTimeString([], {
-          hour: "2-digit",
-          minute: "2-digit",
-          second: "2-digit",
-        }),
-      );
-      return true;
-    } catch (cause) {
-      if (mounted.current && order.current.current(request))
-        setReadError(message(cause));
-      return false;
-    } finally {
-      if (mounted.current && order.current.current(request)) {
-        reading.current = false;
-        setLoading(false);
-      }
-    }
+  const flushQueuedRefresh = useCallback(() => {
+    if (
+      !mounted.current ||
+      mutation.current ||
+      blockingRead.current ||
+      loadRequest.current !== null ||
+      statusPollInFlight.current ||
+      !trailingRefresh.current
+    )
+      return;
+    trailingRefresh.current = false;
+    void loadRef.current?.(true);
   }, []);
+  const load = useCallback(
+    async (
+      quiet = false,
+      allowDuringMutation = false,
+    ): Promise<boolean> => {
+      if (!mounted.current) return false;
+      if (!quiet && blockingRead.current) {
+        trailingRefresh.current = true;
+        return false;
+      }
+      if (
+        quiet &&
+        (loadRequest.current !== null ||
+          blockingRead.current ||
+          mutation.current ||
+          statusPollInFlight.current)
+      ) {
+        trailingRefresh.current = true;
+        return false;
+      }
+      if (!quiet && mutation.current && !allowDuringMutation) {
+        trailingRefresh.current = true;
+        return false;
+      }
+      trailingRefresh.current = false;
+      const request = order.current.next();
+      loadRequest.current = request;
+      if (!quiet) {
+        blockingRead.current = true;
+        setLoading(true);
+      }
+      try {
+        const next = await invoke<WorkbenchView>("workbench_snapshot");
+        if (!mounted.current || !order.current.current(request)) return false;
+        setView((previous) => acceptSnapshot(previous, next));
+        setReadError(null);
+        if (!quiet && next.dispatchActive) setPollExpired(false);
+        setUpdated(
+          new Date().toLocaleTimeString([], {
+            hour: "2-digit",
+            minute: "2-digit",
+            second: "2-digit",
+          }),
+        );
+        return true;
+      } catch (cause) {
+        if (mounted.current && order.current.current(request))
+          setReadError(message(cause));
+        return false;
+      } finally {
+        if (mounted.current && loadRequest.current === request) {
+          loadRequest.current = null;
+          if (!quiet) {
+            blockingRead.current = false;
+            setLoading(false);
+          }
+        }
+        flushQueuedRefresh();
+      }
+    },
+    [flushQueuedRefresh],
+  );
+  loadRef.current = load;
   const stopStatusPolling = useCallback(() => {
     if (statusPoll.current !== null) {
       clearInterval(statusPoll.current);
@@ -134,7 +200,7 @@ export default function TaskWorkbench({
     if (
       !mounted.current ||
       statusPollInFlight.current ||
-      reading.current ||
+      loadRequest.current !== null ||
       mutation.current
     )
       return;
@@ -151,8 +217,9 @@ export default function TaskWorkbench({
         setReadError(message(cause));
     } finally {
       statusPollInFlight.current = false;
+      flushQueuedRefresh();
     }
-  }, []);
+  }, [flushQueuedRefresh]);
   const pollingTask =
     view?.dispatchActive && view.ledger.active
       ? `${view.ledger.active.taskId}:${view.ledger.generation}`
@@ -173,16 +240,34 @@ export default function TaskWorkbench({
     }, STATUS_POLL_INTERVAL_MS);
     return stopStatusPolling;
   }, [pollingTask, pollExpired, pollStatus, stopStatusPolling]);
+  const refreshForEvent = useCallback(() => {
+    trailingRefresh.current = true;
+    flushQueuedRefresh();
+  }, [flushQueuedRefresh]);
+  useDebouncedEventRefresh(["workbench:changed"], refreshForEvent, {
+    delayMs: EVENT_RELOAD_DEBOUNCE_MS,
+    onSubscribed: () => {
+      setPushSubscribed(true);
+      setSubscriptionError(null);
+      void loadRef.current?.();
+    },
+    onError: (cause) => {
+      setPushSubscribed(false);
+      setSubscriptionError(message(cause));
+      void loadRef.current?.();
+    },
+  });
   useEffect(() => {
     mounted.current = true;
-    void load();
     const requests = order.current;
     const refreshOnFocus = () => {
-      if (!mutation.current && !reading.current) void load();
+      if (!mutation.current && !blockingRead.current) void load();
     };
     window.addEventListener("focus", refreshOnFocus);
     return () => {
       mounted.current = false;
+      loadRequest.current = null;
+      blockingRead.current = false;
       stopStatusPolling();
       requests.next();
       window.removeEventListener("focus", refreshOnFocus);
@@ -194,31 +279,36 @@ export default function TaskWorkbench({
       args?: Record<string, unknown>,
       success = "操作已保存。",
     ) => {
-      if (mutation.current || reading.current) return;
+      if (mutation.current || blockingRead.current) return;
       mutation.current = true;
       setBusy(true);
       setActionError(null);
       setNotice(null);
       setPreview(null);
       order.current.next();
+      if (loadRequest.current !== null || statusPollInFlight.current) {
+        trailingRefresh.current = true;
+      }
+      loadRequest.current = null;
       try {
         await invoke(command, args);
         if (!mounted.current) return;
-        if (await load()) {
+        if (await load(false, true)) {
           setNotice(success);
           return true;
         }
       } catch (cause) {
         if (!mounted.current) return;
-        await load();
+        await load(false, true);
         if (mounted.current) setActionError(message(cause));
       } finally {
         mutation.current = false;
         if (mounted.current) setBusy(false);
+        flushQueuedRefresh();
       }
       return false;
     },
-    [load],
+    [flushQueuedRefresh, load],
   );
   const ticket = useCallback(() => {
     if (!view?.ledger.active) return {};
@@ -230,33 +320,73 @@ export default function TaskWorkbench({
   }, [view]);
   const showPreview = useCallback(
     async (id: string) => {
-      if (mutation.current || reading.current) return;
+      if (mutation.current || blockingRead.current) return;
       mutation.current = true;
       const request = order.current.next();
+      if (loadRequest.current !== null || statusPollInFlight.current) {
+        trailingRefresh.current = true;
+      }
+      loadRequest.current = null;
       setPreview(null);
       setActionError(null);
       setNotice(null);
       setBusy(true);
+      const currentTicket = ticket();
+      const activeTask = view?.ledger.active;
+      const generation = view?.ledger.generation;
+      const artifactVersion = view?.document?.artifacts.find(
+        (item) => item.id === id,
+      )?.version;
       try {
         const value = await invoke<Preview>("preview_task_artifact", {
-          ...ticket(),
+          ...currentTicket,
           artifactId: id,
         });
-        if (mounted.current && order.current.current(request))
-          setPreview(value);
+        if (
+          mounted.current &&
+          order.current.current(request) &&
+          activeTask &&
+          generation !== undefined &&
+          artifactVersion !== undefined
+        ) {
+          setPreview({
+            value,
+            taskId: activeTask.taskId,
+            generation,
+            artifactVersion,
+          });
+        }
       } catch (cause) {
         if (mounted.current && order.current.current(request)) {
-          await load();
+          await load(false, true);
           if (mounted.current) setActionError(message(cause));
         }
       } finally {
         mutation.current = false;
         if (mounted.current) setBusy(false);
+        flushQueuedRefresh();
       }
     },
-    [ticket, load],
+    [flushQueuedRefresh, load, ticket, view],
   );
   const active = view?.ledger.active;
+  const visiblePreview =
+    preview &&
+    active &&
+    view &&
+    preview.taskId === active.taskId &&
+    preview.generation === view.ledger.generation &&
+    view.document?.artifacts.some(
+      (item) =>
+        item.id === preview.value.id &&
+        item.version === preview.artifactVersion &&
+        item.sha256 === preview.value.sha256,
+    )
+      ? preview.value
+      : null;
+  useEffect(() => {
+    if (preview && !visiblePreview) setPreview(null);
+  }, [preview, visiblePreview]);
   const ledgerRevision = view?.ledger.revision;
   const canPlan =
     !!view &&
@@ -266,6 +396,13 @@ export default function TaskWorkbench({
         !active.recoveryRequired));
   const blocked = actionsBlocked(busy, loading, readError);
   const needsSetup = readError?.includes("尚未初始化");
+  const syncMessage = loading
+    ? "正在读取任务…"
+    : updated
+      ? `最近核对 ${updated} · ${
+          pushSubscribed ? "实时状态推送已连接" : "返回窗口时自动核对"
+        }`
+      : "等待读取任务";
 
   const queueActions = useMemo(() => {
     return {
@@ -426,7 +563,7 @@ export default function TaskWorkbench({
 
   const planSubmit = useCallback(
     (input: PlanInput) => {
-      if (mutation.current || reading.current) return;
+      if (mutation.current || blockingRead.current) return;
       onDraftChange({ ...input });
       void act(
         active ? "attach_task_plan" : "create_workbench_task",
@@ -473,12 +610,13 @@ export default function TaskWorkbench({
         </div>
       </div>
       <p className="sync-status" role="status">
-        {loading
-          ? "正在读取任务…"
-          : updated
-            ? `最近核对 ${updated} · 返回窗口时自动核对`
-            : "等待读取任务"}
+        {syncMessage}
       </p>
+      {subscriptionError && (
+        <p className="feedback feedback-error" role="status">
+          实时状态推送不可用；任务仍可只读核对，请手动刷新或返回窗口时重试。
+        </p>
+      )}
       <BoardPanel
         projects={projects}
         draft={draft}
@@ -504,7 +642,9 @@ export default function TaskWorkbench({
       />
       {pollExpired && (
         <p className="feedback feedback-error" role="status">
-          自动轮询已达到 1900 秒上限并停止，请手动点击“刷新状态”重新核对。
+          {pushSubscribed
+            ? "自动轮询已达到 1900 秒上限并停止；实时状态推送仍保持订阅。"
+            : "自动轮询已达到 1900 秒上限并停止，请手动点击“刷新状态”重新核对。"}
         </p>
       )}
       {needsSetup ? (
@@ -601,7 +741,7 @@ export default function TaskWorkbench({
           key={active ? `${active.taskId}:${view.ledger.generation}` : "idle"}
           view={view}
           busy={blocked}
-          preview={preview}
+          preview={visiblePreview}
           projectName={
             projects.find((project) => project.id === active?.projectId)?.name
           }

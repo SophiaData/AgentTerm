@@ -11,9 +11,13 @@ import { useState, type ComponentProps } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const counts = vi.hoisted(() => ({ cardRenders: 0, queueRenders: 0 }));
-const { invoke } = vi.hoisted(() => ({ invoke: vi.fn() }));
+const { invoke, listen } = vi.hoisted(() => ({
+  invoke: vi.fn(),
+  listen: vi.fn(async () => () => {}),
+}));
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
+vi.mock("@tauri-apps/api/event", () => ({ listen }));
 vi.mock("./board/BoardPanel", () => ({ default: () => null }));
 
 vi.mock("./TaskCard", async () => {

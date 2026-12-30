@@ -132,6 +132,76 @@ fn create_task_saves_plan_and_refuses_another_task() {
         view.document.unwrap()
     );
 }
+
+#[test]
+fn task_ledger_state_notifies_real_writes_without_read_or_idempotent_loops() {
+    let (_workdir, state, projects, project) = configured();
+    let (changes, _wake) = state.take_workbench_change_receiver().unwrap();
+    let _ = changes.try_recv();
+
+    state.workbench().unwrap();
+    assert!(changes.try_recv().is_err());
+
+    state
+        .create_task(&projects, input(project.clone()))
+        .unwrap();
+    assert!(changes.try_recv().is_ok());
+    assert!(changes.try_recv().is_err());
+    state.workbench().unwrap();
+    assert!(changes.try_recv().is_err());
+
+    assert!(state
+        .create_task(&projects, input(project.clone()))
+        .is_err());
+    assert!(changes.try_recv().is_err());
+
+    let queued = state
+        .enqueue(
+            &projects,
+            "queued-task",
+            &project,
+            "request-1",
+            "等待执行",
+        )
+        .unwrap();
+    assert!(changes.try_recv().is_ok());
+    let duplicate = state
+        .enqueue(
+            &projects,
+            "queued-task",
+            &project,
+            "request-1",
+            "等待执行",
+        )
+        .unwrap();
+    assert_eq!(duplicate.ledger.revision, queued.ledger.revision);
+    assert!(changes.try_recv().is_err());
+    assert!(state
+        .cancel_queued("missing", "request-1", queued.ledger.revision)
+        .is_err());
+    assert!(changes.try_recv().is_err());
+    state.workbench().unwrap();
+    assert!(changes.try_recv().is_err());
+}
+
+#[test]
+fn task_ledger_state_notifies_once_on_explicit_initialization() {
+    let state = TaskLedgerState::default();
+    let (changes, _wake) = state.take_workbench_change_receiver().unwrap();
+    let root = std::env::temp_dir().canonicalize().unwrap();
+    let directory = root.join(format!("workbench-init-{}", state.owner_id));
+    std::fs::create_dir(&directory).unwrap();
+    let _fixture = WorkbenchFixture(directory.clone());
+    state.configure(directory.join("ledger.log")).unwrap();
+
+    state.ledger().unwrap().initialize().unwrap();
+    assert!(changes.try_recv().is_ok());
+    state.ledger().unwrap().initialize().unwrap();
+    assert!(changes.try_recv().is_err());
+    state.ledger().unwrap().snapshot().unwrap();
+    assert!(changes.try_recv().is_err());
+}
+
 #[test]
 fn history_pages_multiple_generations_without_writing_the_ledger() {
     let (workdir, state, _projects, project) = configured();

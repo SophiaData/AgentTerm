@@ -4,6 +4,7 @@ use sha2::{Digest, Sha256};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
+use std::sync::mpsc::SyncSender;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::document_preview::{
@@ -243,6 +244,7 @@ pub struct ArtifactPreview {
 pub struct DocumentStore {
     path: PathBuf,
     guard: PathBuf,
+    change_notifier: Option<SyncSender<()>>,
 }
 
 fn io_error(_: impl std::fmt::Display) -> String {
@@ -283,7 +285,24 @@ impl DocumentStore {
         );
         let path = directory.join(&name);
         let guard = directory.join(format!("{name}.lock"));
-        Ok(Self { path, guard })
+        Ok(Self {
+            path,
+            guard,
+            change_notifier: None,
+        })
+    }
+
+    /// Optional native change signal. Sending is best effort and never part
+    /// of a document write's success contract.
+    pub fn with_change_notifier(mut self, sender: SyncSender<()>) -> Self {
+        self.change_notifier = Some(sender);
+        self
+    }
+
+    fn notify_change(&self) {
+        if let Some(sender) = &self.change_notifier {
+            let _ = sender.try_send(());
+        }
     }
     fn lock(&self, create: bool) -> Result<journal::JournalLock, String> {
         if self.guard.exists() || fs::symlink_metadata(&self.guard).is_ok() {
@@ -312,30 +331,37 @@ impl DocumentStore {
     pub fn create(&self, plan: TaskPlan) -> Result<Document, String> {
         validate_plan(&plan)?;
         validate_roots(&plan)?;
-        let _guard = self.lock(true)?;
-        if self.exists() {
-            let existing = read(&mut self.open()?)?;
-            if existing.plan == plan {
-                return Ok(existing);
+        let (document, created) = {
+            let _guard = self.lock(true)?;
+            if self.exists() {
+                let existing = read(&mut self.open()?)?;
+                if existing.plan != plan {
+                    return Err("任务文档已经存在，不能覆盖原计划".into());
+                }
+                (existing, false)
+            } else {
+                let document = Document {
+                    revision: 1,
+                    plan,
+                    events: vec![],
+                    artifacts: vec![],
+                    evidence: None,
+                    session_link: None,
+                    session_link_history: Vec::new(),
+                    authorizations: Vec::new(),
+                    external_receipts: Vec::new(),
+                };
+                let line = encoded_record(&document)?;
+                let mut bytes = Vec::with_capacity(HEADER.len() + line.len());
+                bytes.extend_from_slice(HEADER.as_bytes());
+                bytes.extend_from_slice(&line);
+                journal::append(&self.path, &bytes, true).map_err(io_error)?;
+                (document, true)
             }
-            return Err("任务文档已经存在，不能覆盖原计划".into());
-        }
-        let document = Document {
-            revision: 1,
-            plan,
-            events: vec![],
-            artifacts: vec![],
-            evidence: None,
-            session_link: None,
-            session_link_history: Vec::new(),
-            authorizations: Vec::new(),
-            external_receipts: Vec::new(),
         };
-        let line = encoded_record(&document)?;
-        let mut bytes = Vec::with_capacity(HEADER.len() + line.len());
-        bytes.extend_from_slice(HEADER.as_bytes());
-        bytes.extend_from_slice(&line);
-        journal::append(&self.path, &bytes, true).map_err(io_error)?;
+        if created {
+            self.notify_change();
+        }
         Ok(document)
     }
     pub fn snapshot(&self) -> Result<Document, String> {
@@ -506,14 +532,22 @@ impl DocumentStore {
         &self,
         apply: impl FnOnce(&mut Document) -> Result<bool, String>,
     ) -> Result<Document, String> {
-        let _guard = self.lock(false)?;
-        let mut file = self.open()?;
-        let mut document = read(&mut file)?;
-        if apply(&mut document)? {
-            document.revision = document.revision.checked_add(1).ok_or_else(invalid)?;
-            validate_document(&document)?;
-            drop(file);
-            append_or_compact(&self.path, &document)?;
+        let (document, changed) = {
+            let _guard = self.lock(false)?;
+            let mut file = self.open()?;
+            let mut document = read(&mut file)?;
+            if apply(&mut document)? {
+                document.revision = document.revision.checked_add(1).ok_or_else(invalid)?;
+                validate_document(&document)?;
+                drop(file);
+                append_or_compact(&self.path, &document)?;
+                (document, true)
+            } else {
+                (document, false)
+            }
+        };
+        if changed {
+            self.notify_change();
         }
         Ok(document)
     }
@@ -1221,6 +1255,50 @@ mod tests {
         changed.goal = "different".into();
         assert!(store.create(changed).is_err());
         assert_eq!(store.snapshot().unwrap(), created);
+    }
+
+    #[test]
+    fn change_notifier_tracks_real_create_and_update_only() {
+        let (store, plan) = fixture();
+        let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+        let store = store.with_change_notifier(sender);
+
+        assert!(store.snapshot().is_err());
+        assert!(receiver.try_recv().is_err());
+        store.create(plan.clone()).unwrap();
+        assert!(receiver.try_recv().is_ok());
+        store.create(plan.clone()).unwrap();
+        store.snapshot().unwrap();
+        assert!(receiver.try_recv().is_err());
+
+        let mut conflicting = plan;
+        conflicting.goal = "different".into();
+        assert!(store.create(conflicting).is_err());
+        assert!(receiver.try_recv().is_err());
+
+        store.record(event(false)).unwrap();
+        assert!(receiver.try_recv().is_ok());
+        let duplicate = store.record(event(false)).unwrap();
+        assert_eq!(duplicate.revision, 2);
+        assert!(receiver.try_recv().is_err());
+        let reported = store.record(event(true)).unwrap();
+        assert_eq!(reported.revision, 3);
+        assert!(receiver.try_recv().is_ok());
+
+        let mut conflict = event(true);
+        conflict.summary = "different".into();
+        assert!(store.record(conflict).is_err());
+        assert!(receiver.try_recv().is_err());
+    }
+
+    #[test]
+    fn change_notifier_does_not_affect_writes_after_receiver_drop() {
+        let (store, plan) = fixture();
+        let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+        drop(receiver);
+        let store = store.with_change_notifier(sender);
+        store.create(plan).unwrap();
+        store.record(event(false)).unwrap();
     }
 
     #[test]

@@ -8,6 +8,7 @@ use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::SyncSender;
 
 use crate::journal;
 
@@ -196,6 +197,7 @@ impl From<std::io::Error> for LedgerError {
 pub struct Ledger {
     path: PathBuf,
     guard_path: PathBuf,
+    change_notifier: Option<SyncSender<()>>,
 }
 
 // Explicit unlock releases the shared open-file-description lock even when a
@@ -232,7 +234,18 @@ impl Ledger {
         if fs::symlink_metadata(&guard_path).is_ok() {
             validate_file_path(&guard_path)?;
         }
-        Ok(Self { path, guard_path })
+        Ok(Self {
+            path,
+            guard_path,
+            change_notifier: None,
+        })
+    }
+
+    /// Optional native change signal. Sending is best effort and never part
+    /// of a ledger write's success contract.
+    pub fn with_change_notifier(mut self, sender: SyncSender<()>) -> Self {
+        self.change_notifier = Some(sender);
+        self
     }
 
     /// Explicit first initialization only. Existing or empty damaged files are
@@ -244,30 +257,36 @@ impl Ledger {
     fn initialize_with(&self, after_create: impl FnOnce()) -> Result<Snapshot, LedgerError> {
         // The stable guard exists before the data file. Readers cannot enter
         // the create_new -> header-write window, even on first initialization.
-        let _guard = self.operation_guard(true)?;
-        journal::recover_interrupted(&self.path)?;
-        match OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create_new(true)
-            .open(&self.path)
-        {
-            Ok(mut file) => {
-                after_create();
-                lock(&file)?;
-                let data = DataGuard(&mut file);
-                data.0.write_all(HEADER)?;
-                data.0.sync_all()?;
-                // Persist the new directory entry on Unix as well as its data.
-                #[cfg(unix)]
-                File::open(self.path.parent().ok_or(LedgerError::InvalidPath)?)?.sync_all()?;
-                Ok(Snapshot::default())
+        let (snapshot, created) = {
+            let _guard = self.operation_guard(true)?;
+            journal::recover_interrupted(&self.path)?;
+            match OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create_new(true)
+                .open(&self.path)
+            {
+                Ok(mut file) => {
+                    after_create();
+                    lock(&file)?;
+                    let data = DataGuard(&mut file);
+                    data.0.write_all(HEADER)?;
+                    data.0.sync_all()?;
+                    // Persist the new directory entry on Unix as well as its data.
+                    #[cfg(unix)]
+                    File::open(self.path.parent().ok_or(LedgerError::InvalidPath)?)?.sync_all()?;
+                    (Snapshot::default(), true)
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                    (self.with_data_locked(|file| Ok(read_state(file)?.snapshot()))?, false)
+                }
+                Err(error) => return Err(error.into()),
             }
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                self.with_data_locked(|file| Ok(read_state(file)?.snapshot()))
-            }
-            Err(error) => Err(error.into()),
+        };
+        if created {
+            self.notify_change();
         }
+        Ok(snapshot)
     }
 
     /// Atomically check the absence of a legacy reservation while admitting a daemon run.
@@ -319,7 +338,7 @@ impl Ledger {
         validate_field(task_id)?;
         validate_field(project_id)?;
         validate_field(owner_id)?;
-        self.with_locked(|file| {
+        self.with_locked_change(|file| {
             let before = read_state(file)?;
             if before.active.is_some() {
                 return Err(LedgerError::Occupied);
@@ -340,7 +359,7 @@ impl Ledger {
                 queue: before.queue.clone(),
             };
             append(file, &after)?;
-            Ok(after.snapshot())
+            Ok((after.snapshot(), true))
         })
     }
 
@@ -374,7 +393,7 @@ impl Ledger {
         if let Some(session_id) = request_source_session_id {
             validate_field(session_id)?;
         }
-        self.with_locked(|file| {
+        self.with_locked_change(|file| {
             let before = read_state(file)?;
             if before
                 .active
@@ -394,7 +413,7 @@ impl Ledger {
                     && existing.summary == summary
                     && existing.request_source_session_id.as_deref() == request_source_session_id
                 {
-                    return Ok(before.queue_snapshot());
+                    return Ok((before.queue_snapshot(), false));
                 }
                 return Err(LedgerError::QueueConflict);
             }
@@ -416,7 +435,7 @@ impl Ledger {
                 queue,
             };
             append(file, &after)?;
-            Ok(after.queue_snapshot())
+            Ok((after.queue_snapshot(), true))
         })
     }
 
@@ -429,7 +448,7 @@ impl Ledger {
     ) -> Result<QueueSnapshot, LedgerError> {
         validate_field(task_id)?;
         validate_field(request_id)?;
-        self.with_locked(|file| {
+        self.with_locked_change(|file| {
             let before = read_state(file)?;
             if before.revision != expected_revision {
                 return Err(LedgerError::Stale);
@@ -448,7 +467,7 @@ impl Ledger {
                 queue,
             };
             append(file, &after)?;
-            Ok(after.queue_snapshot())
+            Ok((after.queue_snapshot(), true))
         })
     }
 
@@ -503,7 +522,7 @@ impl Ledger {
         validate_field(&expected_item.project_id)?;
         validate_field(&expected_item.request_id)?;
         validate_field(&expected_item.summary)?;
-        self.with_locked_without_compaction(|file| {
+        let result = self.with_locked_without_compaction(|file| {
             let before = read_state(file)?;
             if before.revision != expected_revision {
                 return Err(LedgerError::Stale);
@@ -532,7 +551,9 @@ impl Ledger {
             };
             append(file, &after)?;
             Ok(after.queue_snapshot())
-        })
+        })?;
+        self.notify_change();
+        Ok(result)
     }
 
     /// Native dispatcher integration only. Never exposed as a frontend command:
@@ -545,7 +566,7 @@ impl Ledger {
         expected_revision: u64,
         phase: Phase,
     ) -> Result<Snapshot, LedgerError> {
-        self.with_locked(|file| {
+        self.with_locked_change(|file| {
             let mut state = read_state(file)?;
             require_owner(&state, owner_id, task_id, generation, expected_revision)?;
             let task = state.active.as_mut().ok_or(LedgerError::Stale)?;
@@ -555,7 +576,7 @@ impl Ledger {
             task.phase = phase;
             state.revision = next(state.revision)?;
             append(file, &state)?;
-            Ok(state.snapshot())
+            Ok((state.snapshot(), true))
         })
     }
 
@@ -570,7 +591,7 @@ impl Ledger {
         expected_revision: u64,
     ) -> Result<Snapshot, LedgerError> {
         validate_field(new_owner)?;
-        self.with_locked(|file| {
+        self.with_locked_change(|file| {
             let mut state = read_state(file)?;
             let task = state.active.as_mut().ok_or(LedgerError::Stale)?;
             if state.generation != generation
@@ -592,7 +613,7 @@ impl Ledger {
             task.phase = Phase::RecoveredReserved;
             state.revision = next(state.revision)?;
             append(file, &state)?;
-            Ok(state.snapshot())
+            Ok((state.snapshot(), true))
         })
     }
 
@@ -630,7 +651,7 @@ impl Ledger {
         generation: u64,
         expected_revision: u64,
     ) -> Result<Snapshot, LedgerError> {
-        self.with_locked(|file| {
+        self.with_locked_change(|file| {
             let mut state = read_state(file)?;
             require_owner(&state, owner_id, task_id, generation, expected_revision)?;
             if !state
@@ -645,7 +666,7 @@ impl Ledger {
             state.active = None;
             state.revision = next(state.revision)?;
             append(file, &state)?;
-            Ok(state.snapshot())
+            Ok((state.snapshot(), true))
         })
     }
 
@@ -682,7 +703,7 @@ impl Ledger {
         F: FnOnce(&ActiveTask) -> Result<(), LedgerError>,
     {
         validate_field(new_owner)?;
-        self.with_locked(|file| {
+        self.with_locked_change(|file| {
             let mut state = read_state(file)?;
             let task = state.active.clone().ok_or(LedgerError::Stale)?;
             if state.generation != generation
@@ -702,7 +723,7 @@ impl Ledger {
             state.active = None;
             state.revision = next(state.revision)?;
             append(file, &state)?;
-            Ok(state.snapshot())
+            Ok((state.snapshot(), true))
         })
     }
 
@@ -737,7 +758,7 @@ impl Ledger {
         stopped: impl FnOnce(&str) -> bool,
     ) -> Result<Snapshot, LedgerError> {
         validate_field(new_owner)?;
-        self.with_locked(|file| {
+        self.with_locked_change(|file| {
             let mut state = read_state(file)?;
             let old = state.active.as_ref().ok_or(LedgerError::Stale)?;
             if state.generation != generation
@@ -761,8 +782,28 @@ impl Ledger {
             }
             state.revision = next(state.revision)?;
             append(file, &state)?;
-            Ok(state.snapshot())
+            Ok((state.snapshot(), true))
         })
+    }
+
+    fn notify_change(&self) {
+        if let Some(sender) = &self.change_notifier {
+            let _ = sender.try_send(());
+        }
+    }
+
+    fn with_locked_change<T>(
+        &self,
+        operation: impl FnOnce(&mut File) -> Result<(T, bool), LedgerError>,
+    ) -> Result<T, LedgerError> {
+        let (value, changed) = {
+            let _guard = self.operation_guard(false)?;
+            self.with_data_locked(operation)?
+        };
+        if changed {
+            self.notify_change();
+        }
+        Ok(value)
     }
 
     fn with_locked<T>(
@@ -963,6 +1004,72 @@ mod tests {
                 .claim("task-2", "project-b", "process-2"),
             Err(LedgerError::Occupied)
         ));
+    }
+
+    #[test]
+    fn change_notifier_tracks_real_writes_only() {
+        let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+        let ledger = Ledger::at(&fresh_path())
+            .unwrap()
+            .with_change_notifier(sender);
+
+        ledger.initialize().unwrap();
+        assert!(receiver.try_recv().is_ok());
+        ledger.initialize().unwrap();
+        assert!(receiver.try_recv().is_err());
+        ledger.snapshot().unwrap();
+        ledger.queue_snapshot().unwrap();
+        assert!(receiver.try_recv().is_err());
+
+        ledger.claim("task-1", "project-1", "owner").unwrap();
+        assert!(receiver.try_recv().is_ok());
+        assert!(ledger.claim("task-2", "project-1", "owner").is_err());
+        assert!(receiver.try_recv().is_err());
+
+        let queued = ledger
+            .enqueue("queued", "project-1", "request-1", "summary")
+            .unwrap();
+        assert!(receiver.try_recv().is_ok());
+        let duplicate = ledger
+            .enqueue("queued", "project-1", "request-1", "summary")
+            .unwrap();
+        assert_eq!(duplicate.revision, queued.revision);
+        assert!(receiver.try_recv().is_err());
+        assert!(ledger
+            .cancel_queued("missing", "request-1", queued.revision)
+            .is_err());
+        assert!(receiver.try_recv().is_err());
+
+        let running = ledger
+            .set_phase("owner", "task-1", 1, queued.revision, Phase::Running)
+            .unwrap();
+        assert!(receiver.try_recv().is_ok());
+        let waiting = ledger
+            .set_phase(
+                "owner",
+                "task-1",
+                1,
+                running.revision,
+                Phase::WaitingInput,
+            )
+            .unwrap();
+        assert!(receiver.try_recv().is_ok());
+        ledger
+            .release_completed_or_recovered("owner", "task-1", 1, waiting.revision)
+            .unwrap();
+        assert!(receiver.try_recv().is_ok());
+        assert!(receiver.try_recv().is_err());
+    }
+
+    #[test]
+    fn change_notifier_does_not_affect_writes_after_receiver_drop() {
+        let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+        drop(receiver);
+        let ledger = Ledger::at(&fresh_path())
+            .unwrap()
+            .with_change_notifier(sender);
+        ledger.initialize().unwrap();
+        ledger.claim("task-1", "project-1", "owner").unwrap();
     }
 
     #[test]
