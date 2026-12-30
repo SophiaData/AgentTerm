@@ -48,6 +48,11 @@ const installed: ToolStatus = {
   name: "Codex",
   state: { kind: "installed", path: "codex.exe", version: "1.0" },
 };
+const installedClaude: ToolStatus = {
+  id: "claude",
+  name: "Claude Code",
+  state: { kind: "installed", path: "claude.exe", version: "1.0" },
+};
 const missing: ToolStatus = {
   id: "claude",
   name: "Claude Code",
@@ -184,7 +189,7 @@ describe("WorkspaceStartView", () => {
     });
     expect(await screen.findByText("等待原会话审批")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "追加指令" }));
-    fireEvent.change(screen.getByRole("textbox"), {
+    fireEvent.change(screen.getByLabelText(/追加到会话/), {
       target: { value: "只读核对当前结果" },
     });
     vi.mocked(invoke).mockResolvedValueOnce(undefined);
@@ -221,7 +226,7 @@ describe("WorkspaceStartView", () => {
     fireEvent.click(screen.getByRole("button", { name: "连接已有会话" }));
     await screen.findByText("运行中");
     fireEvent.click(screen.getByRole("button", { name: "追加指令" }));
-    fireEvent.change(screen.getByRole("textbox"), {
+    fireEvent.change(screen.getByLabelText(/追加到会话/), {
       target: { value: "只读核对当前结果" },
     });
     fireEvent.click(screen.getByRole("button", { name: "核对并发送" }));
@@ -269,7 +274,7 @@ describe("WorkspaceStartView", () => {
     fireEvent.click(screen.getByRole("button", { name: "连接已有会话" }));
     await screen.findByText("运行中");
     fireEvent.click(screen.getByRole("button", { name: "追加指令" }));
-    fireEvent.change(screen.getByRole("textbox"), {
+    fireEvent.change(screen.getByLabelText(/追加到会话/), {
       target: { value: "核对原轮次" },
     });
     fireEvent.click(screen.getByRole("button", { name: "核对并发送" }));
@@ -306,7 +311,7 @@ describe("WorkspaceStartView", () => {
     fireEvent.click(screen.getByRole("button", { name: "连接已有会话" }));
     await screen.findByText("运行中");
     fireEvent.click(screen.getByRole("button", { name: "追加指令" }));
-    fireEvent.change(screen.getByRole("textbox"), {
+    fireEvent.change(screen.getByLabelText(/追加到会话/), {
       target: { value: "只读核对当前结果" },
     });
     fireEvent.click(screen.getByRole("button", { name: "核对并发送" }));
@@ -461,7 +466,7 @@ describe("WorkspaceStartView", () => {
       fireEvent.click(screen.getByRole("button", { name: "连接已有会话" }));
       await screen.findByText("运行中");
       fireEvent.click(screen.getByRole("button", { name: "追加指令" }));
-      fireEvent.change(screen.getByRole("textbox"), {
+      fireEvent.change(screen.getByLabelText(/追加到会话/), {
         target: { value: "只读核对当前结果" },
       });
       fireEvent.click(screen.getByRole("button", { name: "核对并发送" }));
@@ -488,7 +493,7 @@ describe("WorkspaceStartView", () => {
     fireEvent.click(screen.getByRole("button", { name: "连接已有会话" }));
     await screen.findByText("运行中");
     fireEvent.click(screen.getByRole("button", { name: "追加指令" }));
-    fireEvent.change(screen.getByRole("textbox"), {
+    fireEvent.change(screen.getByLabelText(/追加到会话/), {
       target: { value: "只读核对当前结果" },
     });
     fireEvent.click(screen.getByRole("button", { name: "核对并发送" }));
@@ -513,7 +518,7 @@ describe("WorkspaceStartView", () => {
     fireEvent.click(screen.getByRole("button", { name: "连接已有会话" }));
     await screen.findByText("运行中");
     fireEvent.click(screen.getByRole("button", { name: "追加指令" }));
-    fireEvent.change(screen.getByRole("textbox"), {
+    fireEvent.change(screen.getByLabelText(/追加到会话/), {
       target: { value: "只读核对当前结果" },
     });
     fireEvent.click(screen.getByRole("button", { name: "核对并发送" }));
@@ -555,7 +560,7 @@ describe("WorkspaceStartView", () => {
     fireEvent.click(screen.getByRole("button", { name: "连接已有会话" }));
     await screen.findByText("运行中");
     fireEvent.click(screen.getByRole("button", { name: "追加指令" }));
-    fireEvent.change(screen.getByRole("textbox"), {
+    fireEvent.change(screen.getByLabelText(/追加到会话/), {
       target: { value: "不可落盘的正文" },
     });
     fireEvent.click(screen.getByRole("button", { name: "核对并发送" }));
@@ -623,7 +628,7 @@ describe("WorkspaceStartView", () => {
     fireEvent.click(screen.getByRole("button", { name: "连接已有会话" }));
     await screen.findByText("运行中");
     fireEvent.click(screen.getByRole("button", { name: "追加指令" }));
-    fireEvent.change(screen.getByRole("textbox"), {
+    fireEvent.change(screen.getByLabelText(/追加到会话/), {
       target: { value: "未核实期间重复提交" },
     });
     fireEvent.click(screen.getByRole("button", { name: "核对并发送" }));
@@ -650,7 +655,7 @@ describe("WorkspaceStartView", () => {
 
     vi.mocked(invoke).mockClear();
     vi.mocked(invoke).mockResolvedValueOnce(undefined);
-    fireEvent.change(screen.getByRole("textbox"), {
+    fireEvent.change(screen.getByLabelText(/追加到会话/), {
       target: { value: "人工核对后重试" },
     });
     fireEvent.click(screen.getByRole("button", { name: "核对并发送" }));
@@ -747,7 +752,7 @@ describe("WorkspaceStartView", () => {
     fireEvent.click(screen.getByRole("button", { name: "连接已有会话" }));
     await screen.findByText("运行中");
     fireEvent.click(screen.getByRole("button", { name: "追加指令" }));
-    fireEvent.change(screen.getByRole("textbox"), {
+    fireEvent.change(screen.getByLabelText(/追加到会话/), {
       target: { value: "第二十一条在途请求" },
     });
     fireEvent.click(screen.getByRole("button", { name: "核对并发送" }));
@@ -843,7 +848,7 @@ describe("WorkspaceStartView", () => {
     fireEvent.click(screen.getByRole("button", { name: "连接已有会话" }));
     await screen.findByText("运行中");
     fireEvent.click(screen.getByRole("button", { name: "追加指令" }));
-    fireEvent.change(screen.getByRole("textbox"), {
+    fireEvent.change(screen.getByLabelText(/追加到会话/), {
       target: { value: "第一次提交" },
     });
     fireEvent.click(screen.getByRole("button", { name: "核对并发送" }));
@@ -866,7 +871,7 @@ describe("WorkspaceStartView", () => {
     fireEvent.click(screen.getByRole("button", { name: "连接已有会话" }));
     await screen.findByText("运行中");
     fireEvent.click(screen.getByRole("button", { name: "追加指令" }));
-    fireEvent.change(screen.getByRole("textbox"), {
+    fireEvent.change(screen.getByLabelText(/追加到会话/), {
       target: { value: "重复提交" },
     });
     fireEvent.click(screen.getByRole("button", { name: "核对并发送" }));
@@ -921,7 +926,7 @@ describe("WorkspaceStartView", () => {
     fireEvent.click(screen.getByRole("button", { name: "连接已有会话" }));
     await screen.findByText("运行中");
     fireEvent.click(screen.getByRole("button", { name: "追加指令" }));
-    fireEvent.change(screen.getByRole("textbox"), {
+    fireEvent.change(screen.getByLabelText(/追加到会话/), {
       target: { value: "同目标重试" },
     });
     fireEvent.click(screen.getByRole("button", { name: "核对并发送" }));
@@ -941,7 +946,7 @@ describe("WorkspaceStartView", () => {
     fireEvent.click(screen.getByRole("button", { name: "连接已有会话" }));
     await screen.findByText("运行中");
     fireEvent.click(screen.getByRole("button", { name: "追加指令" }));
-    fireEvent.change(screen.getByRole("textbox"), {
+    fireEvent.change(screen.getByLabelText(/追加到会话/), {
       target: { value: "第二目标" },
     });
     fireEvent.click(screen.getByRole("button", { name: "核对并发送" }));
@@ -1007,7 +1012,7 @@ describe("WorkspaceStartView", () => {
     fireEvent.click(screen.getByRole("button", { name: "连接已有会话" }));
     await screen.findByText("运行中");
     fireEvent.click(screen.getByRole("button", { name: "追加指令" }));
-    fireEvent.change(screen.getByRole("textbox"), {
+    fireEvent.change(screen.getByLabelText(/追加到会话/), {
       target: { value: "第二十一条" },
     });
     fireEvent.click(screen.getByRole("button", { name: "核对并发送" }));
@@ -1156,7 +1161,7 @@ describe("WorkspaceStartView", () => {
     fireEvent.click(screen.getByRole("button", { name: "连接已有会话" }));
     await screen.findByText("运行中");
     fireEvent.click(screen.getByRole("button", { name: "追加指令" }));
-    fireEvent.change(screen.getByRole("textbox"), {
+    fireEvent.change(screen.getByLabelText(/追加到会话/), {
       target: { value: "待移除" },
     });
     fireEvent.click(screen.getByRole("button", { name: "核对并发送" }));
@@ -1201,7 +1206,7 @@ describe("WorkspaceStartView", () => {
     fireEvent.click(screen.getByRole("button", { name: "连接已有会话" }));
     await screen.findByText("运行中");
     fireEvent.click(screen.getByRole("button", { name: "追加指令" }));
-    fireEvent.change(screen.getByRole("textbox"), {
+    fireEvent.change(screen.getByLabelText(/追加到会话/), {
       target: { value: "损坏存储" },
     });
     fireEvent.click(screen.getByRole("button", { name: "核对并发送" }));
@@ -1273,7 +1278,7 @@ describe("WorkspaceStartView", () => {
       fireEvent.click(screen.getByRole("button", { name: "连接已有会话" }));
       await screen.findByText("运行中");
       fireEvent.click(screen.getByRole("button", { name: "追加指令" }));
-      fireEvent.change(screen.getByRole("textbox"), {
+      fireEvent.change(screen.getByLabelText(/追加到会话/), {
         target: { value: "内存核对" },
       });
       fireEvent.click(screen.getByRole("button", { name: "核对并发送" }));
@@ -1717,5 +1722,144 @@ describe("WorkspaceStartView", () => {
     render(<WorkspaceStartView {...makeProps()} />);
     expect(screen.queryByRole("region", { name: "最近会话" })).toBeNull();
     expect(screen.queryByRole("heading", { name: "最近会话" })).toBeNull();
+  });
+
+  it("passes a per-session model only to fresh Claude Code and Codex sessions", () => {
+    const onStartSession = vi.fn();
+    const onSelectTool = vi.fn();
+    const view = render(
+      <WorkspaceStartView
+        {...makeProps({
+          onStartSession,
+          onSelectTool,
+          tools: [installed, installedClaude, dsh],
+        })}
+      />,
+    );
+    const options = view.container.querySelectorAll<HTMLButtonElement>(
+      ".workspace-agent-option",
+    );
+    const modelInput = screen.getByLabelText(
+      /本次会话模型/,
+    ) as HTMLInputElement;
+    expect(modelInput.value).toBe("");
+    expect(screen.getByText("可填模型 ID 或别名，仅本次生效")).toBeTruthy();
+
+    fireEvent.change(modelInput, {
+      target: { value: " openrouter/anthropic/claude-sonnet-4 " },
+    });
+    expect(screen.getByText("可填模型 ID 或别名，仅本次生效")).toBeTruthy();
+    expect(
+      screen.queryByText(/openrouter\/anthropic\/claude-sonnet-4/),
+    ).toBeNull();
+
+    fireEvent.click(options[0]);
+    expect(onStartSession).toHaveBeenLastCalledWith(
+      project,
+      installed,
+      "openrouter/anthropic/claude-sonnet-4",
+    );
+    fireEvent.click(options[1]);
+    expect(onStartSession).toHaveBeenLastCalledWith(
+      project,
+      installedClaude,
+      "openrouter/anthropic/claude-sonnet-4",
+    );
+    fireEvent.click(options[2]);
+    expect(onStartSession).toHaveBeenLastCalledWith(project, dsh);
+    expect(onStartSession.mock.calls.at(-1)).toHaveLength(2);
+
+    fireEvent.click(screen.getByRole("button", { name: "使用 CLI 默认" }));
+    expect(modelInput.value).toBe("");
+    fireEvent.change(modelInput, { target: { value: "   " } });
+    fireEvent.click(options[0]);
+    expect(onStartSession).toHaveBeenLastCalledWith(project, installed);
+    expect(onStartSession.mock.calls.at(-1)).toHaveLength(2);
+  });
+
+  it("blocks invalid model input with feedback and clears it on project change", () => {
+    const onStartSession = vi.fn();
+    const view = render(
+      <WorkspaceStartView {...makeProps({ onStartSession })} />,
+    );
+    const options = view.container.querySelectorAll<HTMLButtonElement>(
+      ".workspace-agent-option",
+    );
+    const modelInput = screen.getByLabelText(
+      /本次会话模型/,
+    ) as HTMLInputElement;
+
+    fireEvent.change(modelInput, { target: { value: "bad&whoami" } });
+    expect(screen.getByRole("alert").textContent).toBe(
+      "模型 ID 不能包含命令行特殊字符",
+    );
+    expect(modelInput.getAttribute("aria-invalid")).toBe("true");
+    fireEvent.click(options[0]);
+    expect(onStartSession).not.toHaveBeenCalled();
+    fireEvent.click(options[2]);
+    expect(onStartSession).toHaveBeenLastCalledWith(project, dsh);
+    expect(onStartSession.mock.calls.at(-1)).toHaveLength(2);
+
+    for (const invalid of ["-flag", "two words", "a".repeat(129)]) {
+      onStartSession.mockClear();
+      fireEvent.change(modelInput, { target: { value: invalid } });
+      expect(screen.getByRole("alert")).toBeTruthy();
+      fireEvent.click(options[0]);
+      expect(onStartSession).not.toHaveBeenCalled();
+    }
+
+    fireEvent.change(modelInput, { target: { value: "sonnet" } });
+    expect(screen.queryByRole("alert")).toBeNull();
+    fireEvent.click(options[0]);
+    expect(onStartSession).toHaveBeenLastCalledWith(
+      project,
+      installed,
+      "sonnet",
+    );
+
+    const otherProject = {
+      ...project,
+      id: `${project.id}-other`,
+      path: `${project.path}-other`,
+    };
+    view.rerender(
+      <WorkspaceStartView
+        {...makeProps({
+          onStartSession,
+          selectedProject: otherProject,
+        })}
+      />,
+    );
+    expect(
+      (screen.getByLabelText(/本次会话模型/) as HTMLInputElement).value,
+    ).toBe("");
+    onStartSession.mockClear();
+    fireEvent.click(
+      view.container.querySelectorAll<HTMLButtonElement>(
+        ".workspace-agent-option",
+      )[0],
+    );
+    expect(onStartSession).toHaveBeenLastCalledWith(otherProject, installed);
+    expect(onStartSession.mock.calls.at(-1)).toHaveLength(2);
+  });
+
+  it("does not forward the session model to history reopen actions", () => {
+    const onOpenHistory = vi.fn();
+    render(
+      <WorkspaceStartView
+        {...makeProps({
+          recentHistory: [record],
+          closedHistoryCount: 1,
+          onOpenHistory,
+        })}
+      />,
+    );
+    fireEvent.change(screen.getByLabelText(/本次会话模型/), {
+      target: { value: "sonnet" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "接续对话" }));
+    expect(onOpenHistory).toHaveBeenCalledWith(record, installed, true);
+    fireEvent.click(screen.getByRole("button", { name: "再次打开" }));
+    expect(onOpenHistory).toHaveBeenCalledWith(record, installed, false);
   });
 });

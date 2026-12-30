@@ -267,6 +267,34 @@ describe("independent CLI sessions", () => {
     ]);
   });
 
+  it("passes a per-session model override only to one fresh start", async () => {
+    const { store, invoke } = fixture();
+    await store.start(project, tool, { modelOverride: "sonnet" });
+    expect(invoke).toHaveBeenCalledWith(
+      "start_session",
+      expect.objectContaining({
+        toolId: "claude",
+        projectPath: project.path,
+        modelOverride: "sonnet",
+      }),
+    );
+
+    invoke.mockClear();
+    await store.start(other, tool);
+    expect(invoke.mock.calls[0][1]).not.toHaveProperty("modelOverride");
+
+    invoke.mockClear();
+    await store.start(project, tool, {
+      resume: true,
+      cliSessionId: "01234567-89ab-4cde-8123-456789abcdef",
+    });
+    expect(invoke.mock.calls[0][1]).not.toHaveProperty("modelOverride");
+
+    invoke.mockClear();
+    await store.start(other, tool, { modelOverride: "" });
+    expect(invoke.mock.calls[0][1]).not.toHaveProperty("modelOverride");
+  });
+
   it("a double click starts only one process while opening is pending", async () => {
     const { store, invoke } = fixture();
     const pending = deferred<unknown>();

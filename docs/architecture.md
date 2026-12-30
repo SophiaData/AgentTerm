@@ -359,6 +359,12 @@ Windows 手动 PTY 启动通过仓库内最小修补的 `portable-pty` 路径创
 
 `session_history` 为每条历史记录返回后端计算的 `recoveryAllowed` 与 `recoveryReason`。正常结束记录沿用明确 `cliSessionId` 续接；异常未结束记录必须同时满足合法 CLI 会话 ID、无同工具同 CLI 的活跃会话、Windows Kill-on-Close Job 隔离证明、旧根进程 PID/启动 token 可核实为 `Exited` 或 `Reused`，才允许用户点击「确认接续」。只有点击异常记录时前端才把源历史记录 ID 传给 `start_session`；`reserve_start` 在同一次预留内读取最新匹配历史，只要存在同工具、同项目、同 CLI 会话的未结束记录，就必须与该来源 ID 完全一致，拒绝旧记录、旧快照、空 ID 和已结束记录的误确认。正常结束历史与更新自动恢复不传该 ID，并在历史读取或门禁失败时继续阻断。更新恢复快照会过滤未结束记录及被同一对话较新异常覆盖的项。启动入口复用该次预留已经解析的来源 ID，不再次读取历史查找不同记录；启动失败保留原「结果待核实」记录，只有显式续接成功启动新 PTY 后才把原记录写为「已确认接续，原结果待核实」，这不代表任务成功。强制终止后不自动续接或自动重发原请求。该机制独立于 `task_ledger` 与 `task_document`，不占用单主任务槽，也不接管外部终端。
 
+### 新建会话的本次模型选择（2026-12-30）
+
+`WorkspaceStartView` 为新建手动 Claude Code / Codex 会话提供可选的「本次会话模型」输入与「使用 CLI 默认」清空入口；值只保存在启动页组件内，切换项目或重新进入新建页即清空，不写全局 CLI 配置、不请求在线模型列表，也不进入 `SessionInfo`、历史记录或其他会话状态。留空/空白值与默认一键启动相同，`start_session` 新增可选 `modelOverride`，仅在该次新建调用中传递。
+
+`start_session` 在 `with_registered_project` 项目登记校验通过后、`reserve_start` 与 `schedule_mcp.issue_session` 之前校验非空覆盖：仅允许 `claude`/`codex` 新建会话，历史接续、`agy`/`dsh` 及其他工具直接拒绝；模型 ID 最多 128 字符，拒绝以 `-`/`/` 开头、空白或控制字符及 Windows cmd 元字符（含引号、重定向、管道、转义、变量展开、分隔符与通配符等）。校验通过后作为独立 argv `--model <value>` 插入现有参数组：Claude 新建为 `--session-id <uuid> --permission-mode manual --model <value>`，Codex 新建为 `--sandbox workspace-write --ask-for-approval on-request --model <value>`，随后再附加 MCP bridge 参数；历史接续不接受模型覆盖并保持原参数。后端验证在颁发 MCP 会话权限前完成，不拼接命令行、不增加其他开关；启动失败沿用现有错误提示。
+
 ### Windows Codex 启动与终端乱码修复（2026-11-21）
 
 - `tools.rs` 在 Windows 上跳过无扩展名 POSIX shell 包装（例如 npm `codex`）及 `.ps1`，优先解析 `.exe`/`.com`，其次 `.cmd`/`.bat`；对 `.cmd`/`.bat` 的版本检测通过 `cmd.exe /D /C` 并加 `CREATE_NO_WINDOW` 执行。
