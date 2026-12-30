@@ -2,6 +2,11 @@
 
 > 给老板看的白话流水账：每完成一个功能记一条，新条目在最上面。
 
+## 未发布：Playbook 版本选择测试时序修复（任务 69，PR #252 已合入）
+
+- 修复任务 67 旧版本编辑回归的异步时序竞争：等待 `版本` select 中 `v1 · r1 · 旧版` option 挂载且可交互后再选择旧版本，不使用 sleep，不修改产品状态。
+- 最终结果：PR #252 最终 head `d72f971c58f713fccac5d46d5c08d9cf45e77d32` 的 [Project quality `52803093440`](https://github.com/SophiaData/AgentTerm/actions/runs/52803093440) 通过（`changes`、`frontend`、`rust-windows` 成功，macOS 跳过）；[PR #252](https://github.com/SophiaData/AgentTerm/pull/252) 已合入 `main`（`fb7a58b53c60edaa1dce48a039360828dada736e`），macOS 保持暂停。
+
 ## 未发布：Windows 安装态自动团队与可回看证据验收（任务 62，PR #246 已合入）
 
 - 复用现有 `windows-data-workbench` 安装态作业，在临时目录安装并校验官方 `@anthropic-ai/claude-code@2.1.358` 与 `@openai/codex@0.180.0`，通过独立环境变量注入隔离 CLI 路径；不新增打包作业、不发布 npm，macOS 保持暂停。

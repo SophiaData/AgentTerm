@@ -1,5 +1,11 @@
 # Testing policy
 
+## 2026-12-30 · Playbook 版本选择测试时序修复（任务 69，PR #252 已合入）
+
+- `PlaybookWorkspace.dom.test.tsx` 的旧版本编辑回归改为先等待异步加载后的 `版本` select 中 `v1 · r1 · 旧版` option 实际挂载，并确认 select 与 option 均未禁用后再选择；通过 option 元素交互，不使用固定 sleep，也不修改产品状态。
+- 该用例继续覆盖编辑旧版本、保留参数说明、以当前 aggregate revision 提交 `playbook_update` 并追加第三版。
+- 最终结果：PR #252 最终 head `d72f971c58f713fccac5d46d5c08d9cf45e77d32` 的 [Project quality `52803093440`](https://github.com/SophiaData/AgentTerm/actions/runs/52803093440) 通过（`changes`、`frontend`、`rust-windows` 成功，`quality (macos-latest)` 按暂停策略跳过）；[PR #252](https://github.com/SophiaData/AgentTerm/pull/252) 已合入 `main`（`fb7a58b53c60edaa1dce48a039360828dada736e`）。本机未运行测试、构建、lint、格式、检查、安装或打包，macOS 保持暂停。
+
 ## 2026-12-30 · Windows 安装态自动团队与可回看证据验收（任务 62，PR #246 已合入）
 
 - 复用 `windows-data-workbench` 与仅 Windows 的 `Build packages`，在 GitHub hosted Windows runner 临时安装并校验官方 Claude Code 2.1.358 与 Codex 0.180.0；不新增打包作业、不发布 npm、不恢复 macOS。
