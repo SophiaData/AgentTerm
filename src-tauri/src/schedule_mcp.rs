@@ -1116,10 +1116,8 @@ mod tests {
         AgentContext, McpState, ScheduleMcp, SessionBridge, create_schedule, list_schedules,
         process_request,
     };
-    use crate::scheduled_tasks::{
-        PlaybookDraft, PlaybookParameter, PlaybookParameterKind, ScheduleSpec, ScheduledTaskDraft,
-        Scheduler,
-    };
+    use crate::scheduled_tasks::playbooks::{PlaybookParameter, PlaybookParameterKind};
+    use crate::scheduled_tasks::{PlaybookDraft, ScheduleSpec, ScheduledTaskDraft, Scheduler};
     use serde_json::{Value, json};
     use std::collections::HashMap;
     use std::path::PathBuf;
