@@ -10,10 +10,11 @@ use serde::Serialize;
 
 use super::{
     Artifact, Assignment, AttemptEvent, AttemptState, AuthorizationRecord, DiagnosticReportRecord,
-    Document, EVIDENCE_CHECKER_VERSION, ExternalReceipt, FILE_LIMIT, MANUAL_VERIFIED_FAILED,
-    MANUAL_VERIFIED_SUCCEEDED, ManualReconciliation, ProcessIdentity, ReadonlyQueryEvidenceOrigin,
+    Document, EVIDENCE_CHECKER_VERSION, EvidenceGate, ExternalReceipt, FILE_LIMIT,
+    MANUAL_VERIFIED_FAILED, MANUAL_VERIFIED_SUCCEEDED, ManualDecisionKind, ManualReconciliation,
+    ManualReleaseDecision, ProcessIdentity, ReadonlyQueryEvidenceOrigin,
     ReadonlyQueryEvidenceRegistration, SessionLink, TEAM_EVIDENCE_CHECKER_VERSION, TaskPlan,
-    TaskSourceIdentity, hash, invalid, io_error, safe_relative, text,
+    TaskSourceIdentity, hash, invalid, io_error, manual_decision_id, safe_relative, text,
 };
 
 fn valid_sha(value: &str) -> bool {
@@ -35,6 +36,20 @@ fn is_team_document(document: &Document) -> bool {
         .events
         .iter()
         .any(|event| event.team.is_some() || is_team_step(&event.step_id))
+}
+
+fn valid_evidence_gate(evidence: &EvidenceGate) -> bool {
+    text(&evidence.checker_version, 120)
+        && evidence.generated_at_ms > 0
+        && evidence.worker_passed
+        && evidence.reviewer_passed
+        && [
+            &evidence.plan_sha256,
+            &evidence.attempt_sha256,
+            &evidence.artifact_sha256,
+        ]
+        .iter()
+        .all(|value| valid_sha(value))
 }
 
 #[derive(Serialize)]
@@ -720,26 +735,12 @@ pub(super) fn validate_document(document: &Document) -> Result<(), String> {
         || document.session_link_history.len() > 32
         || document.readonly_query_evidence.len() > 32
         || document.diagnostic_reports.len() > 32
+        || document.manual_decisions.len() > 32
     {
         return Err(invalid());
     }
     if let Some(evidence) = &document.evidence
-        && (!text(&evidence.checker_version, 120)
-            || evidence.generated_at_ms == 0
-            || !evidence.worker_passed
-            || !evidence.reviewer_passed
-            || ![
-                &evidence.plan_sha256,
-                &evidence.attempt_sha256,
-                &evidence.artifact_sha256,
-            ]
-            .iter()
-            .all(|value| {
-                value.len() == 64
-                    && value
-                        .bytes()
-                        .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
-            }))
+        && !valid_evidence_gate(evidence)
     {
         return Err(invalid());
     }
@@ -847,6 +848,66 @@ pub(super) fn validate_document(document: &Document) -> Result<(), String> {
         validate_diagnostic_report_record(report, document)?;
         if !report_ids.insert(&report.artifact_id) {
             return Err(invalid());
+        }
+    }
+    let mut decision_ids = std::collections::HashSet::new();
+    for decision in &document.manual_decisions {
+        validate_manual_release_decision(decision, document)?;
+        if !decision_ids.insert(&decision.decision_id) {
+            return Err(invalid());
+        }
+    }
+    Ok(())
+}
+
+fn validate_manual_release_decision(
+    decision: &ManualReleaseDecision,
+    document: &Document,
+) -> Result<(), String> {
+    if decision.task_id != document.plan.task_id
+        || decision.generation != document.plan.generation
+        || decision.project_id != document.plan.project_id
+        || decision.document_revision == 0
+        || decision.document_revision >= document.revision
+        || decision.ledger_revision == 0
+        || decision.decided_at_ms == 0
+    {
+        return Err(invalid());
+    }
+    let expected_id = manual_decision_id(
+        &decision.task_id,
+        decision.generation,
+        &decision.project_id,
+        decision.kind,
+        decision.document_revision,
+        decision.ledger_revision,
+        decision.evidence.as_ref(),
+        &decision.artifacts,
+    )
+    .map_err(|_| invalid())?;
+    if decision.decision_id != expected_id {
+        return Err(invalid());
+    }
+    match decision.kind {
+        ManualDecisionKind::ManualCompletion => {
+            if !decision
+                .evidence
+                .as_ref()
+                .is_some_and(valid_evidence_gate)
+                || decision.artifacts.len() > document.artifacts.len()
+                || !decision
+                    .artifacts
+                    .iter()
+                    .zip(&document.artifacts)
+                    .all(|(bound, artifact)| bound.matches_artifact(artifact))
+            {
+                return Err(invalid());
+            }
+        }
+        ManualDecisionKind::ManualEnd => {
+            if decision.evidence.is_some() || !decision.artifacts.is_empty() {
+                return Err(invalid());
+            }
         }
     }
     Ok(())
