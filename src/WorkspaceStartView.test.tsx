@@ -1743,17 +1743,17 @@ describe("WorkspaceStartView", () => {
       /本次会话模型/,
     ) as HTMLInputElement;
     expect(modelInput.value).toBe("");
-    expect(
-      screen.getByText(/留空使用 CLI 默认；可输入模型 ID 或别名/),
-    ).toBeTruthy();
+    expect(screen.getByText("可填模型 ID 或别名，仅本次生效")).toBeTruthy();
 
     fireEvent.change(modelInput, {
       target: { value: " openrouter/anthropic/claude-sonnet-4 " },
     });
     expect(
-      screen.getByText(/将使用模型「openrouter\/anthropic\/claude-sonnet-4」/),
+      screen.getByText("可填模型 ID 或别名，仅本次生效"),
     ).toBeTruthy();
-    expect(screen.getByText(/不写入全局配置/)).toBeTruthy();
+    expect(
+      screen.queryByText(/openrouter\/anthropic\/claude-sonnet-4/),
+    ).toBeNull();
 
     fireEvent.click(options[0]);
     expect(onStartSession).toHaveBeenLastCalledWith(

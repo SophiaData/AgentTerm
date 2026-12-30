@@ -170,9 +170,7 @@ export default function WorkspaceStartView({
                 >
                   {modelError
                     ? modelError
-                    : modelValue
-                      ? `本次新建的 Claude Code / Codex 会话将使用模型「${modelValue}」，不写入全局配置；其他工具和历史接续仍用默认。`
-                      : "留空使用 CLI 默认；可输入模型 ID 或别名，仅作用于本次新建的 Claude Code / Codex 会话。"}
+                    : "可填模型 ID 或别名，仅本次生效"}
                 </p>
               </div>
             ) : null}
