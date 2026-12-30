@@ -21,4 +21,4 @@
 - 已完成：源码、回归与 README、CHANGELOG、任务台账、测试记录和本交接。
 - 验证：最终源码提交 `d8920a81d4abb6233d8ab16a027b14cb404daee3` 的 [Project quality 52650855394](https://github.com/SophiaData/AgentTerm/actions/runs/52650855394) 与主线 [Project quality 52651843734](https://github.com/SophiaData/AgentTerm/actions/runs/52651843734) 全部启用项成功，macOS 按配置跳过；本机未运行测试、构建、lint、格式、检查、安装或打包。
 - 下一步：无。任务 50 已随 PR #233 合入，macOS 继续按项目安排暂停。
-- 复审补齐：同步权威架构与 PRD 的 Claude Code/Codex 团队流程边界，并在 `task_team.rs` 增加半行与非法 JSON 事件回归；最新文档和测试提交等待本 PR GitHub Actions 验证。
+- 复审补齐：同步权威架构与 PRD 的 Claude Code/Codex 团队流程边界，并在 `task_team.rs` 增加半行与非法 JSON 事件回归；相关提交均随 PR #233 合入 `main`（`83c5247f136eacadcc06c30bb075e909fe0fd439`），最终源码与主线 [Project quality 52650855394](https://github.com/SophiaData/AgentTerm/actions/runs/52650855394)、[Project quality 52651843734](https://github.com/SophiaData/AgentTerm/actions/runs/52651843734) 已通过，macOS 跳过。

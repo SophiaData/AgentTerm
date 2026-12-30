@@ -127,10 +127,7 @@ export type TaskHistoryCursor = {
   fileName: string;
 };
 export type TaskHistoryEvidenceState =
-  | "notRecorded"
-  | "recorded"
-  | "unverified"
-  | "verified";
+  "notRecorded" | "recorded" | "unverified" | "verified";
 export type TaskHistoryItem = {
   taskId: string;
   generation: number;

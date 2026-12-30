@@ -78,9 +78,22 @@ export default function TaskHistory({
     };
   }, []);
 
+  const clearSelection = useCallback(() => {
+    detailOrder.current.next();
+    previewOrder.current.next();
+    setSelected(null);
+    setDetail(null);
+    setDetailError(null);
+    setDetailLoading(false);
+    setPreview(null);
+    setPreviewError(null);
+    setPreviewLoading(false);
+  }, []);
+
   const loadList = useCallback(
     async (cursor: TaskHistoryCursor | null, append: boolean) => {
       const request = listOrder.current.next();
+      if (!append) clearSelection();
       setListLoading(true);
       setListError(null);
       try {
@@ -113,7 +126,7 @@ export default function TaskHistory({
           setListLoading(false);
       }
     },
-    [],
+    [clearSelection],
   );
 
   const loadDetail = useCallback(async (item: TaskHistoryItem) => {
@@ -142,6 +155,22 @@ export default function TaskHistory({
     }
   }, []);
 
+  const invalidatePreviewEvidence = useCallback((artifactId: string) => {
+    setDetail((current) =>
+      current
+        ? {
+            ...current,
+            evidenceState: "unverified",
+            artifacts: current.artifacts.map((item) =>
+              item.artifactId === artifactId
+                ? { ...item, state: "unverified" }
+                : item,
+            ),
+          }
+        : current,
+    );
+  }, []);
+
   const showPreview = useCallback(
     async (artifactId: string) => {
       if (!detail) return;
@@ -158,24 +187,23 @@ export default function TaskHistory({
         if (!mounted.current || !previewOrder.current.current(request)) return;
         setPreview(value);
       } catch (cause) {
-        if (mounted.current && previewOrder.current.current(request))
+        if (mounted.current && previewOrder.current.current(request)) {
+          invalidatePreviewEvidence(artifactId);
           setPreviewError(message(cause));
+        }
       } finally {
         if (mounted.current && previewOrder.current.current(request))
           setPreviewLoading(false);
       }
     },
-    [detail],
+    [detail, invalidatePreviewEvidence],
   );
 
   const closePanel = () => {
     setOpen(false);
     listOrder.current.next();
-    detailOrder.current.next();
-    previewOrder.current.next();
+    clearSelection();
     setListLoading(false);
-    setDetailLoading(false);
-    setPreviewLoading(false);
   };
 
   const detailDocument = detail?.document;
@@ -206,7 +234,7 @@ export default function TaskHistory({
               return;
             }
             setOpen(true);
-            if (!loaded) void loadList(null, false);
+            void loadList(null, false);
           }}
         >
           {open ? "收起历史" : "查看历史"}

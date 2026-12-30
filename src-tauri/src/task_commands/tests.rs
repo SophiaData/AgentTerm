@@ -266,7 +266,10 @@ fn history_detail_uses_existing_evidence_checker_and_readonly_preview() {
     let detail = state.history_detail("history-detail", 1).unwrap();
     assert_eq!(detail.evidence_state, TaskHistoryEvidenceState::Verified);
     assert_eq!(detail.artifacts[0].artifact_id, artifact_id);
-    assert_eq!(detail.artifacts[0].state, TaskHistoryArtifactState::Verified);
+    assert_eq!(
+        detail.artifacts[0].state,
+        TaskHistoryArtifactState::Verified
+    );
     let preview = state
         .history_preview("history-detail", 1, &artifact_id)
         .unwrap();

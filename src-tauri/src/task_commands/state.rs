@@ -1,7 +1,8 @@
 use super::{
-    ActiveTaskView, PlanInput, QueueItemView, RecoveryAttemptView, RecoveryView, TaskLedgerView,
+    ActiveTaskView, PlanInput, QueueItemView, RecoveryAttemptView, RecoveryView,
     TaskHistoryArtifactState, TaskHistoryArtifactView, TaskHistoryCursor, TaskHistoryDetailView,
-    TaskHistoryEvidenceState, TaskHistoryItemView, TaskHistoryPageView, WorkbenchView,
+    TaskHistoryEvidenceState, TaskHistoryItemView, TaskHistoryPageView, TaskLedgerView,
+    WorkbenchView,
 };
 use crate::projects::ProjectStore;
 use crate::task_dispatch::DispatchRuntime;
@@ -188,7 +189,9 @@ impl TaskLedgerState {
             .and_then(|path| path.parent())
             .filter(|path| path.is_dir())
             .ok_or_else(|| "任务文档位置不可用".to_string())?;
-        directory.canonicalize().map_err(|_| "任务文档位置不可用".into())
+        directory
+            .canonicalize()
+            .map_err(|_| "任务文档位置不可用".into())
     }
 
     fn history_document(
@@ -266,10 +269,12 @@ impl TaskLedgerState {
             });
         }
         let next_cursor = if index < candidates.len() {
-            candidates.get(index - 1).map(|candidate| TaskHistoryCursor {
-                modified_at_ms: candidate.modified_at_ms,
-                file_name: candidate.file_name.clone(),
-            })
+            candidates
+                .get(index - 1)
+                .map(|candidate| TaskHistoryCursor {
+                    modified_at_ms: candidate.modified_at_ms,
+                    file_name: candidate.file_name.clone(),
+                })
         } else {
             None
         };

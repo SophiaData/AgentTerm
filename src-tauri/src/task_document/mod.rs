@@ -817,11 +817,7 @@ impl DocumentStore {
         })
     }
 
-    pub fn history_artifact_verified(
-        &self,
-        document: &Document,
-        artifact: &Artifact,
-    ) -> bool {
+    pub fn history_artifact_verified(&self, document: &Document, artifact: &Artifact) -> bool {
         artifact_bytes(&document.plan, &artifact.relative_path)
             .map(|(_, bytes)| hash(&bytes) == artifact.sha256)
             .unwrap_or(false)
@@ -1704,23 +1700,23 @@ mod tests {
     fn history_scan_is_stable_and_ignores_locks_and_archives() {
         let directory = history_directory();
         let first = DocumentStore::at(&directory, "task-a", 1).unwrap();
-        first
-            .create(history_plan(&directory, "task-a", 1))
-            .unwrap();
+        first.create(history_plan(&directory, "task-a", 1)).unwrap();
         let second = DocumentStore::at(&directory, "task-a", 2).unwrap();
         second
             .create(history_plan(&directory, "task-a", 2))
             .unwrap();
         let other = DocumentStore::at(&directory, "task-b", 3).unwrap();
-        other
-            .create(history_plan(&directory, "task-b", 3))
-            .unwrap();
+        other.create(history_plan(&directory, "task-b", 3)).unwrap();
         fs::copy(
             first.path_for_test(),
             crate::journal::companion(first.path_for_test(), ".archive-test"),
         )
         .unwrap();
-        fs::write(directory.join("agentterm-task-unrecognized.log"), b"ignored").unwrap();
+        fs::write(
+            directory.join("agentterm-task-unrecognized.log"),
+            b"ignored",
+        )
+        .unwrap();
         fs::write(directory.join("agentterm-task-unrecognized"), b"ignored").unwrap();
 
         let candidates = history_candidates(&directory).unwrap();
@@ -1753,7 +1749,8 @@ mod tests {
     fn history_candidates_separate_unreadable_logs_without_repairing_sources() {
         let directory = history_directory();
         let good = DocumentStore::at(&directory, "good-task", 1).unwrap();
-        good.create(history_plan(&directory, "good-task", 1)).unwrap();
+        good.create(history_plan(&directory, "good-task", 1))
+            .unwrap();
         let damaged = DocumentStore::at(&directory, "damaged", 1).unwrap();
         damaged
             .create(history_plan(&directory, "damaged", 1))
@@ -1782,7 +1779,10 @@ mod tests {
         assert_eq!(candidates.len(), 3);
         assert_eq!(readable, 1);
         assert_eq!(unreadable, 2);
-        assert_eq!(fs::read_to_string(damaged.path_for_test()).unwrap(), damaged_bytes);
+        assert_eq!(
+            fs::read_to_string(damaged.path_for_test()).unwrap(),
+            damaged_bytes
+        );
     }
 
     #[cfg(unix)]
@@ -1801,7 +1801,12 @@ mod tests {
         let candidates = history_candidates(&directory).unwrap();
         assert_eq!(candidates.len(), 1);
         assert!(candidates[0].read().is_err());
-        assert!(fs::symlink_metadata(linked.path_for_test()).unwrap().file_type().is_symlink());
+        assert!(
+            fs::symlink_metadata(linked.path_for_test())
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
     }
 
     #[test]
