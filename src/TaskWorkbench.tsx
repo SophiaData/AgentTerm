@@ -15,6 +15,7 @@ import {
   actionsBlocked,
   emptyPlan,
   hasTeamEvents,
+  hasUnresolvedExternalReceipt,
   isReservation,
   requestOrder,
   STATUS_POLL_INTERVAL_MS,
@@ -22,6 +23,7 @@ import {
   type PlanInput,
   type Preview,
   type QueueItem,
+  type ManualReconciliationResult,
   type WorkbenchView,
 } from "./workbenchState";
 import { TaskCard } from "./TaskCard";
@@ -477,6 +479,23 @@ export default function TaskWorkbench({
           { ...ticket(), input },
           "外部操作记录已保存。请在回执中查看结果。",
         ),
+      onReconcileExternalReceipt: (
+        receiptId: string,
+        result: ManualReconciliationResult,
+        basis: string,
+      ) => {
+        const expectedDocumentRevision = view?.document?.revision;
+        if (expectedDocumentRevision == null) return;
+        void act(
+          "reconcile_external_receipt",
+          {
+            ...ticket(),
+            expectedDocumentRevision,
+            input: { receiptId, result, basis },
+          },
+          "人工核实结论已登记；原回执保持不变，请继续核对任务占用和处理方式。",
+        );
+      },
       onPreview: (id: string) => void showPreview(id),
       onClosePreview: () => setPreview(null),
       onCancel: () =>
@@ -636,10 +655,7 @@ export default function TaskWorkbench({
           !view.dispatchActive &&
           view?.document &&
           view.document.events.length === 0 &&
-          !(view.document.externalReceipts ?? []).some(
-            (receipt) =>
-              receipt.awaitingResult === true || receipt.status === "UNKNOWN",
-          )
+          !hasUnresolvedExternalReceipt(view.document)
             ? () =>
                 act(
                   "handoff_workbench_task",

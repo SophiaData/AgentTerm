@@ -1,6 +1,6 @@
 # 外部操作与任务释放/取消/恢复竞争修复（任务 54）
 
-- 状态：源码、回归与文档已完成，独立 PR 待创建；GitHub Actions 待验证。
+- 状态：已完成并由 PR #237 合入 `main`；最终源码与主线 GitHub Actions 均已通过。
 - 负责人：DeepSeek Flash 为执行者；主会话负责规划、只读审查、GitHub Actions 跟踪与后续集成。
 - 分支与基线：`feat/task54-external-20261230`，基线 `main` `df556074be58fbe6606f2d883f749e7c9a15e56f`。
 - 修改范围：`crates/agentterm-core/src/task_ledger/mod.rs`、`src-tauri/src/task_document/mod.rs`、`src-tauri/src/task_commands/mod.rs`、`src-tauri/src/task_commands/state.rs`、`src-tauri/src/task_commands/commands.rs`、`src-tauri/src/task_commands/tests.rs`、`src-tauri/src/task_board.rs`、`src/taskCardModel.ts`、`src/taskCardModel.test.ts`、`src/TaskCard.tsx`、`src/TaskWorkbench.tsx`、`src/taskWorkbench.test.tsx`，以及 README、CHANGELOG、PRD、架构、任务台账、测试记录和任务日志。
@@ -24,5 +24,6 @@
 
 ## 验证状态
 
-- 本机未运行测试、构建、lint、格式、检查、安装或打包；独立 PR、GitHub Actions 与最终 head 由主会话跟踪回填。
+- 本机未运行测试、构建、lint、格式、检查、安装或打包；最终源码提交 `6236a23135f2f2b150a6a071021b3a0926bf0959` 的 [Project quality 52681996831](https://github.com/SophiaData/AgentTerm/actions/runs/52681996831) 通过，[PR #237](https://github.com/SophiaData/AgentTerm/pull/237) 已合入 `main`（`1c023484c6cfc30ea56540ccc6481a5f3a1d04aa`）。
+- 主线 [Project quality 52682975830](https://github.com/SophiaData/AgentTerm/actions/runs/52682975830) 的 `changes`、`frontend`、`rust-windows`（含 CLI 与 HTTPS）全部通过，macOS 保持暂停。
 - 真实业务数据、真实外部写入、实际移动设备、真实在线模型/账号证据、签名、公证与 macOS 真机不属于本任务验收范围，macOS 保持暂停。

@@ -1,13 +1,20 @@
 use super::{
-    ActiveTaskView, ExternalOperationInput, ExternalReceiptInput, PlanInput, QueueItemView,
-    RecoveryAttemptView, RecoveryView, TaskHistoryArtifactState, TaskHistoryArtifactView,
-    TaskHistoryCursor, TaskHistoryDetailView, TaskHistoryEvidenceState, TaskHistoryItemView,
-    TaskHistoryPageView, TaskLedgerView, WorkbenchView,
+    ActiveTaskView, ExternalOperationInput, ExternalReceiptInput,
+    ExternalReceiptReconciliationInput, ExternalReceiptReconciliationView, PlanInput,
+    QueueItemView, RecoveryAttemptView, RecoveryView, TaskHistoryArtifactState,
+    TaskHistoryArtifactView, TaskHistoryCursor, TaskHistoryDetailView,
+    TaskHistoryEvidenceState, TaskHistoryItemView, TaskHistoryPageView, TaskLedgerView,
+    WorkbenchView,
 };
 use crate::projects::ProjectStore;
 use crate::task_dispatch::DispatchRuntime;
-use crate::task_document::{ArtifactPreview, DocumentStore, ExternalReceipt, Step, TaskPlan};
-use crate::task_ledger::{ActiveTask, Ledger, LedgerError, Phase, QueueSnapshot, Snapshot};
+use crate::task_document::{
+    ArtifactPreview, DocumentStore, ExternalReceipt, Step, TaskPlan,
+    validate_manual_reconciliation_input,
+};
+use crate::task_ledger::{
+    ActiveTask, Ledger, LedgerError, Phase, QueueSnapshot, Snapshot, owner_has_exited,
+};
 use sha2::{Digest, Sha256};
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -383,17 +390,19 @@ impl TaskLedgerState {
             generation: queue_snapshot.generation,
             active: queue_snapshot.active.clone(),
         };
-        let dispatch_active = self
-            .runtime
-            .active
-            .lock()
-            .map_err(|_| "受控派发状态不可用".to_string())?
-            .as_ref()
-            .is_some_and(|dispatch| {
+        let (runtime_busy, dispatch_active) = {
+            let runtime = self
+                .runtime
+                .active
+                .lock()
+                .map_err(|_| "受控派发状态不可用".to_string())?;
+            let dispatch_active = runtime.as_ref().is_some_and(|dispatch| {
                 snapshot.active.as_ref().is_some_and(|task| {
                     dispatch.task_id == task.task_id && dispatch.generation == snapshot.generation
                 })
             });
+            (runtime.is_some(), dispatch_active)
+        };
         let (document, evidence_valid) = if let Some(task) = &snapshot.active {
             let store = self.document_store(&task.task_id, snapshot.generation)?;
             if store.exists() {
@@ -453,6 +462,30 @@ impl TaskLedgerState {
             && assessment.iter().all(|attempt| {
                 attempt.observation == crate::task_relay::RecoveryObservation::Exited
             });
+        let external_receipt_reconciliation = document
+            .as_ref()
+            .map(|document| {
+                let owner_is_current = snapshot
+                    .active
+                    .as_ref()
+                    .is_some_and(|active| active.owner_id == self.owner_id);
+                let owner_exited = snapshot.active.as_ref().is_some_and(|active| {
+                    active.owner_id != self.owner_id && owner_has_exited(&active.owner_id)
+                });
+                document
+                    .external_receipts
+                    .iter()
+                    .map(|receipt| {
+                        external_receipt_reconciliation_view(
+                            receipt,
+                            runtime_busy,
+                            owner_is_current,
+                            owner_exited,
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
         let recovery = if recovery_needed {
             let attempts = assessment
                 .into_iter()
@@ -485,6 +518,7 @@ impl TaskLedgerState {
             queue: Self::queue_items(&queue_snapshot),
             evidence_valid,
             all_processes_exited,
+            external_receipt_reconciliation,
         })
     }
 
@@ -921,6 +955,104 @@ impl TaskLedgerState {
         self.workbench()
     }
 
+    pub(super) fn reconcile_external_receipt(
+        &self,
+        task_id: &str,
+        generation: u64,
+        expected_revision: u64,
+        expected_document_revision: u64,
+        input: ExternalReceiptReconciliationInput,
+    ) -> Result<WorkbenchView, String> {
+        validate_manual_reconciliation_input(&input.result, &input.basis)?;
+        let store = self.document_store(task_id, generation)?;
+        let runtime = self
+            .runtime
+            .active
+            .lock()
+            .map_err(|_| "受控派发状态不可用".to_string())?;
+        if runtime.is_some() {
+            return Err("受控执行仍在收尾，请稍后重新核对".into());
+        }
+        let mut failure = None;
+        let changed = match self
+            .ledger_without_notification()?
+            .with_reconcilable_active_task(
+                &self.owner_id,
+                task_id,
+                generation,
+                expected_revision,
+                |active, same_owner| {
+                    match reconcile_receipt_document(
+                        &store,
+                        active,
+                        same_owner,
+                        task_id,
+                        generation,
+                        expected_document_revision,
+                        &input,
+                    ) {
+                        Ok(changed) => Ok(changed),
+                        Err(message) => {
+                            failure = Some(message);
+                            Err(LedgerError::DocumentGate)
+                        }
+                    }
+                },
+            ) {
+            Ok(changed) => changed,
+            Err(error) => return Err(failure.unwrap_or_else(|| error.to_string())),
+        };
+        drop(runtime);
+        self.notify_workbench_change_if(changed);
+        self.workbench()
+    }
+
+    pub(super) fn preview_external_reconciliation(
+        &self,
+        task_id: &str,
+        generation: u64,
+        expected_revision: u64,
+        expected_document_revision: u64,
+        receipt_id: &str,
+    ) -> Result<ExternalReceipt, String> {
+        let runtime = self
+            .runtime
+            .active
+            .lock()
+            .map_err(|_| "受控派发状态不可用".to_string())?;
+        if runtime.is_some() {
+            return Err("受控执行仍在收尾，请稍后重新核对".into());
+        }
+        let (snapshot, store) =
+            self.current_store(task_id, generation, expected_revision, false)?;
+        let active = snapshot
+            .active
+            .as_ref()
+            .ok_or_else(|| "没有当前主任务".to_string())?;
+        let document = store
+            .snapshot()
+            .map_err(|error| format!("任务文档无法核实，不能登记人工核实：{error}"))?;
+        if document.plan.task_id != task_id
+            || document.plan.generation != generation
+            || document.plan.project_id != active.project_id
+        {
+            return Err("任务计划与当前账本不匹配，不能登记人工核实".into());
+        }
+        if document.revision != expected_document_revision {
+            return Err("任务文档已变化，请重新核对后再登记人工核实".into());
+        }
+        let receipt = document
+            .external_receipts
+            .iter()
+            .find(|receipt| receipt.receipt_id == receipt_id)
+            .cloned()
+            .ok_or_else(|| "待核实的原外部回执不存在，请刷新".to_string())?;
+        let same_owner = active.owner_id == self.owner_id;
+        let owner_exited = !same_owner && owner_has_exited(&active.owner_id);
+        reconcile_receipt_eligibility(&receipt, same_owner, owner_exited)?;
+        Ok(receipt)
+    }
+
     pub(super) fn recover(
         &self,
         projects: &ProjectStore,
@@ -1073,6 +1205,7 @@ fn reserve_external_intent(
         recorded_at_ms: now,
         awaiting_result: true,
         verified_execution: false,
+        manual_reconciliation: None,
     };
     let (_, changed) = store
         .reserve_external_receipt_without_notification(context.document_revision, pending.clone())
@@ -1117,6 +1250,7 @@ fn store_external_receipt(
         recorded_at_ms: now,
         awaiting_result: false,
         verified_execution: false,
+        manual_reconciliation: None,
     };
     let (_, changed) = store
         .record_external_receipt_checked_without_notification(context.document_revision, receipt)
@@ -1155,7 +1289,7 @@ fn ensure_no_unresolved_receipt(
     if let Some(receipt) = document
         .external_receipts
         .iter()
-        .find(|receipt| receipt.awaiting_result || receipt.status == "UNKNOWN")
+        .find(|receipt| receipt.is_unresolved())
     {
         return Err(format!(
             "外部回执 {} 尚未核实（{}），{suffix}",
@@ -1168,6 +1302,93 @@ fn ensure_no_unresolved_receipt(
         ));
     }
     Ok(())
+}
+
+fn reconcile_receipt_document(
+    store: &DocumentStore,
+    active: &ActiveTask,
+    same_owner: bool,
+    task_id: &str,
+    generation: u64,
+    expected_document_revision: u64,
+    input: &ExternalReceiptReconciliationInput,
+) -> Result<bool, String> {
+    let document = store
+        .snapshot()
+        .map_err(|error| format!("任务文档无法核实，不能登记人工核实：{error}"))?;
+    if document.plan.task_id != task_id
+        || document.plan.generation != generation
+        || document.plan.project_id != active.project_id
+    {
+        return Err("任务计划与当前账本不匹配，不能登记人工核实".into());
+    }
+    if document.revision != expected_document_revision {
+        return Err("任务文档已变化，请重新核对后再登记人工核实".into());
+    }
+    let receipt = document
+        .external_receipts
+        .iter()
+        .find(|receipt| receipt.receipt_id == input.receipt_id)
+        .ok_or_else(|| "待核实的原外部回执不存在，请刷新".to_string())?;
+    if receipt.manual_reconciliation.is_none() {
+        reconcile_receipt_eligibility(receipt, same_owner, !same_owner)?;
+    }
+    let (_, changed) = store
+        .reconcile_external_receipt_without_notification(
+            expected_document_revision,
+            &input.receipt_id,
+            &input.result,
+            &input.basis,
+            now_millis(),
+        )
+        .map_err(|error| format!("登记人工核实失败：{error}"))?;
+    Ok(changed)
+}
+
+fn reconcile_receipt_eligibility(
+    receipt: &ExternalReceipt,
+    same_owner: bool,
+    owner_exited: bool,
+) -> Result<(), String> {
+    if receipt.manual_reconciliation.is_some() {
+        return Err("该回执已完成人工核实，拒绝重复确认或覆盖".into());
+    }
+    if !receipt.is_unresolved() {
+        return Err("该回执已不是待核实状态，不能登记人工核实".into());
+    }
+    if same_owner && receipt.awaiting_result {
+        return Err("当前后端仍可能正在等待外部结果，请等待结果或重启后再核对".into());
+    }
+    if !same_owner && !owner_exited {
+        return Err("原执行后端仍存活或无法证明已经退出，暂不能人工核实".into());
+    }
+    Ok(())
+}
+
+fn external_receipt_reconciliation_view(
+    receipt: &ExternalReceipt,
+    runtime_busy: bool,
+    owner_is_current: bool,
+    owner_exited: bool,
+) -> ExternalReceiptReconciliationView {
+    let blocker = if receipt.manual_reconciliation.is_some() {
+        Some("该回执已完成人工核实；任务占用仍需另行接回、结束或取消".into())
+    } else if !receipt.is_unresolved() {
+        Some("该回执已不是待核实状态".into())
+    } else if runtime_busy {
+        Some("受控执行仍在收尾，请稍后重新核对".into())
+    } else if owner_is_current && receipt.awaiting_result {
+        Some("当前后端仍可能正在等待外部结果，请等待结果或重启后再核对".into())
+    } else if !owner_is_current && !owner_exited {
+        Some("原执行后端仍存活或无法证明已经退出，暂不能人工核实".into())
+    } else {
+        None
+    };
+    ExternalReceiptReconciliationView {
+        receipt_id: receipt.receipt_id.clone(),
+        eligible: blocker.is_none(),
+        blocker,
+    }
 }
 
 fn recovery_observation_name(observation: crate::task_relay::RecoveryObservation) -> &'static str {

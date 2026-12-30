@@ -105,6 +105,15 @@ pub(crate) struct WorkbenchView {
     pub queue: Vec<QueueItemView>,
     pub evidence_valid: bool,
     pub all_processes_exited: bool,
+    pub external_receipt_reconciliation: Vec<ExternalReceiptReconciliationView>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ExternalReceiptReconciliationView {
+    pub receipt_id: String,
+    pub eligible: bool,
+    pub blocker: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -167,6 +176,14 @@ pub struct ExternalReceiptInput {
     pub status: String,
     pub detail: String,
     pub artifact_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ExternalReceiptReconciliationInput {
+    pub receipt_id: String,
+    pub result: String,
+    pub basis: String,
 }
 
 #[derive(Debug, Deserialize)]

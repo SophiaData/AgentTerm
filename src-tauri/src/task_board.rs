@@ -215,7 +215,7 @@ pub fn handoff_workbench_task(
     let pending_external_receipt = document
         .external_receipts
         .iter()
-        .any(|receipt| receipt.awaiting_result || receipt.status == "UNKNOWN");
+        .any(|receipt| receipt.is_unresolved());
     if !active.phase.is_reserved()
         || !document.events.is_empty()
         || pending_external_receipt

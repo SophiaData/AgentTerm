@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { taskCardModel } from "./taskCardModel";
-import type { AttemptEvent, WorkbenchView } from "./workbenchState";
+import type {
+  AttemptEvent,
+  ExternalReceipt,
+  WorkbenchView,
+} from "./workbenchState";
 
 const linkedSession = {
   id: "session-1",
@@ -61,6 +65,26 @@ const agentBlocked: AttemptEvent = {
   summary: "请确认要核对的范围",
   team: { sessionHash: "b".repeat(64) },
 };
+
+function externalReceipt(
+  overrides: Partial<ExternalReceipt> = {},
+): ExternalReceipt {
+  return {
+    receiptId: "receipt-1",
+    operationKind: "teambition_create",
+    externalSystem: "teambition",
+    externalObject: "task-1",
+    action: "create",
+    authorizationId: "auth-1",
+    idempotencyKey: "request-1",
+    status: "UNKNOWN",
+    detail: "结果待核实",
+    artifactBindingSha256: "a".repeat(64),
+    recordedAtMs: 1,
+    awaitingResult: true,
+    ...overrides,
+  };
+}
 
 function blockedTeamView(): WorkbenchView {
   return {
@@ -283,6 +307,71 @@ describe("taskCardModel", () => {
     expect(model.latestIsBlockedTeam).toBe(true);
     expect(model.replyBlocker).toEqual(expect.any(String));
     expect(model.canReplyTeam).toBe(false);
+  });
+
+  it("uses effective unresolved receipts without treating missing eligibility as permission", () => {
+    const pending = reservationView();
+    pending.document = {
+      ...blockedTeamView().document!,
+      events: [],
+      sessionLink: { ...linkedSession },
+      externalReceipts: [externalReceipt()],
+    };
+    const blocked = taskCardModel(pending, linkedSession)!;
+    expect(blocked.externalReceiptReconciliation).toEqual([]);
+    expect(blocked.pendingExternalReceipt).toBe(true);
+    expect(blocked.canCancelReservation).toBe(false);
+    expect(blocked.canDispatch).toBe(false);
+    expect(blocked.canTeamDispatch).toBe(false);
+
+    pending.document.externalReceipts = [
+      externalReceipt({
+        manualReconciliation: {
+          result: "MANUAL_VERIFIED_SUCCEEDED",
+          basis: "已人工核对外部状态",
+          recordedAtMs: 2,
+        },
+      }),
+    ];
+    const unlocked = taskCardModel(pending, linkedSession)!;
+    expect(unlocked.pendingExternalReceipt).toBe(false);
+    expect(unlocked.canCancelReservation).toBe(true);
+    expect(unlocked.canDispatch).toBe(true);
+    expect(unlocked.canTeamDispatch).toBe(true);
+
+    const reply = blockedTeamView();
+    reply.document!.externalReceipts = [externalReceipt()];
+    expect(taskCardModel(reply, linkedSession)!.canReplyTeam).toBe(false);
+    reply.document!.externalReceipts = [
+      externalReceipt({
+        manualReconciliation: {
+          result: "MANUAL_VERIFIED_FAILED",
+          basis: "已人工核对失败",
+          recordedAtMs: 2,
+        },
+      }),
+    ];
+    expect(taskCardModel(reply, linkedSession)!.canReplyTeam).toBe(true);
+
+    const continuation = blockedTeamView();
+    continuation.ledger.active!.phase = "recoveredReserved";
+    continuation.document!.events = [plannerStart, plannerReported];
+    continuation.document!.externalReceipts = [externalReceipt()];
+    expect(
+      taskCardModel(continuation, linkedSession)!.canContinueTeam,
+    ).toBe(false);
+    continuation.document!.externalReceipts = [
+      externalReceipt({
+        manualReconciliation: {
+          result: "MANUAL_VERIFIED_SUCCEEDED",
+          basis: "已人工核对成功",
+          recordedAtMs: 2,
+        },
+      }),
+    ];
+    expect(
+      taskCardModel(continuation, linkedSession)!.canContinueTeam,
+    ).toBe(true);
   });
 
   it("blocks reservation cancel and recovery for events or unresolved receipts", () => {

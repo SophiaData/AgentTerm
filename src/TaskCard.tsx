@@ -4,12 +4,15 @@ import { DocumentPreview } from "./files/DocumentPreview";
 import type { SessionInfo } from "./terminal/types";
 import {
   attemptLabels,
+  isExternalReceiptUnresolved,
   isReservation,
   phaseLabels,
   phaseMessages,
+  reconciliationBasisProblem,
   recoveryObservationLabels,
   teamCliLabel,
   teamRoleLabel,
+  type ManualReconciliationResult,
   type Preview,
   type WorkbenchView,
 } from "./workbenchState";
@@ -18,6 +21,13 @@ import { TeamReplyForm } from "./TeamReplyForm";
 import { ModelingDraftForm, type ModelingInput } from "./ModelingDraftForm";
 
 type ConfirmationAction = "cancel" | "release" | "complete" | "manualEnd";
+type ReconciliationDraft = {
+  result: ManualReconciliationResult | "";
+  basis: string;
+  ledgerRevision: number;
+  documentRevision: number | null;
+  eligibilityKey: string;
+};
 
 type TaskConfirmation = {
   action: ConfirmationAction;
@@ -36,6 +46,7 @@ export function TaskCardView({
   onRefreshReadonlyQuery,
   onRecordAuthorization,
   onExecuteExternalOperation,
+  onReconcileExternalReceipt,
   onPreview,
   onClosePreview,
   onCancel,
@@ -69,6 +80,11 @@ export function TaskCardView({
   onRefreshReadonlyQuery?: (artifactId: string) => void;
   onRecordAuthorization?: (input: Record<string, unknown>) => void;
   onExecuteExternalOperation?: (input: Record<string, unknown>) => void;
+  onReconcileExternalReceipt?: (
+    receiptId: string,
+    result: ManualReconciliationResult,
+    basis: string,
+  ) => void;
   onPreview: (id: string) => void;
   onClosePreview?: () => void;
   onCancel: () => void;
@@ -115,8 +131,17 @@ export function TaskCardView({
     note: "",
     statusName: "",
   });
+  const [reconciliationDrafts, setReconciliationDrafts] = useState<
+    Map<string, ReconciliationDraft>
+  >(() => new Map());
   const confirmationRef = useRef<HTMLElement>(null);
   const documentRevision = view.document?.revision ?? null;
+  const reconciliationEligibilityKey = JSON.stringify(
+    view.externalReceiptReconciliation ?? [],
+  );
+  useEffect(() => {
+    setReconciliationDrafts(new Map<string, ReconciliationDraft>());
+  }, [view.ledger.revision, documentRevision, reconciliationEligibilityKey]);
   const visibleConfirmation =
     confirmation &&
     confirmation.ledgerRevision === view.ledger.revision &&
@@ -466,7 +491,7 @@ export function TaskCardView({
                   : canManuallyEndTask
                     ? "人工结束只释放占用，不代表本步骤或任务通过；系统会再次核验进程与未决外部回执。"
                     : pendingExternalReceipt
-                      ? "存在尚未核实的 UNKNOWN 外部回执，任务保持占用；请先核对回执。"
+                      ? "存在尚未人工核实的外部回执，任务保持占用；请在原回执下登记人工核实。"
                       : "执行进程尚未全部确认退出，任务保持占用；请先重新核对。"}
               </span>
             </div>
@@ -529,7 +554,7 @@ export function TaskCardView({
                 {canManuallyEndTask
                   ? "系统会重新核验团队尝试是否全部退出；人工结束只释放占用，不代表团队回报通过。"
                   : pendingExternalReceipt
-                    ? "存在尚未核实的 UNKNOWN 外部回执，任务保持占用；请先核对回执。"
+                    ? "存在尚未人工核实的外部回执，任务保持占用；请在原回执下登记人工核实。"
                     : "执行进程尚未全部确认退出，任务保持占用；请先重新核对。"}
               </span>
             </div>
@@ -616,7 +641,7 @@ export function TaskCardView({
                 {canManuallyEndTask
                   ? "人工结束只释放占用，不代表步骤或任务验收通过；计划、证据与产物记录保留。"
                   : pendingExternalReceipt
-                    ? "存在尚未核实的 UNKNOWN 外部回执，任务保持占用；请先核对回执。"
+                    ? "存在尚未人工核实的外部回执，任务保持占用；请在原回执下登记人工核实。"
                     : "执行进程尚未全部确认退出，任务保持占用；请先重新核对。"}
               </span>
             </div>
@@ -1160,19 +1185,157 @@ export function TaskCardView({
                   </p>
                 </div>
               ))}
-              {document.externalReceipts?.map((item) => (
-                <div className="task-attempt" key={item.receiptId}>
-                  <strong>
-                    {item.verifiedExecution ? "已验证回执" : "回执"} ·{" "}
-                    {item.receiptId} · {item.status}
-                  </strong>
-                  <p className="task-summary">
-                    {item.externalSystem} · {item.externalObject} ·{" "}
-                    {item.action}
-                  </p>
-                  <p className="tool-detail">{item.detail}</p>
-                </div>
-              ))}
+              {document.externalReceipts?.map((item) => {
+                const emptyDraft: ReconciliationDraft = {
+                  result: "" as const,
+                  basis: "",
+                  ledgerRevision: view.ledger.revision,
+                  documentRevision,
+                  eligibilityKey: reconciliationEligibilityKey,
+                };
+                const storedDraft = reconciliationDrafts.get(item.receiptId);
+                const draft =
+                  storedDraft &&
+                  storedDraft.ledgerRevision === view.ledger.revision &&
+                  storedDraft.documentRevision === documentRevision &&
+                  storedDraft.eligibilityKey === reconciliationEligibilityKey
+                    ? storedDraft
+                    : emptyDraft;
+                const eligibility =
+                  model.externalReceiptReconciliation.find(
+                    (entry) => entry.receiptId === item.receiptId,
+                  );
+                const unresolved = isExternalReceiptUnresolved(item);
+                const eligible =
+                  unresolved && eligibility?.eligible === true;
+                const basisProblem = reconciliationBasisProblem(draft.basis);
+                const blocker =
+                  eligibility?.blocker ??
+                  (unresolved
+                    ? "后端尚未提供人工核实资格，请刷新后重新核对。"
+                    : null);
+                const updateDraft = (next: ReconciliationDraft) =>
+                  setReconciliationDrafts((current) => {
+                    const updated = new Map(current);
+                    updated.set(item.receiptId, next);
+                    return updated;
+                  });
+                return (
+                  <div className="task-attempt" key={item.receiptId}>
+                    <strong>
+                      {item.verifiedExecution
+                        ? "系统已验证执行"
+                        : "原执行回执"}{" "}
+                      · {item.receiptId} · {item.status}
+                    </strong>
+                    <p className="task-summary">
+                      {item.externalSystem} · {item.externalObject} ·{" "}
+                      {item.action}
+                    </p>
+                    <p className="tool-detail">{item.detail}</p>
+                    <p className="tool-detail">
+                      原回执状态：{item.status}
+                      {item.awaitingResult ? " · 等待结果" : ""} · 系统验证执行：
+                      {item.verifiedExecution ? "是" : "否"}
+                    </p>
+                    {item.manualReconciliation ? (
+                      <div className="receipt-reconciliation">
+                        <strong>
+                          人工核实结果：
+                          {item.manualReconciliation.result ===
+                          "MANUAL_VERIFIED_SUCCEEDED"
+                            ? "人工核实已成功"
+                            : "人工核实已失败"}
+                        </strong>
+                        <p className="tool-detail">
+                          人工核实依据：{item.manualReconciliation.basis}
+                        </p>
+                        <p className="tool-detail">
+                          后端记录时间：
+                          {item.manualReconciliation.recordedAtMs}（Unix 毫秒）
+                        </p>
+                        <p className="tool-detail">
+                          人工核实只记录操作者确认的结论，不代表系统已验证执行、任务验收通过或任务完成。
+                        </p>
+                      </div>
+                    ) : null}
+                    {unresolved && onReconcileExternalReceipt ? (
+                      <div className="receipt-reconciliation">
+                        <label>
+                          人工核实结论
+                          <select
+                            value={draft.result}
+                            disabled={busy || !eligible}
+                            onChange={(event) =>
+                              updateDraft({
+                                ...draft,
+                                result: event.target
+                                  .value as ManualReconciliationResult,
+                              })
+                            }
+                          >
+                            <option value="" disabled>
+                              请选择人工核实结论
+                            </option>
+                            <option value="MANUAL_VERIFIED_SUCCEEDED">
+                              人工核实已成功
+                            </option>
+                            <option value="MANUAL_VERIFIED_FAILED">
+                              人工核实已失败
+                            </option>
+                          </select>
+                        </label>
+                        <label>
+                          人工核实依据
+                          <textarea
+                            rows={3}
+                            value={draft.basis}
+                            disabled={busy || !eligible}
+                            placeholder="填写已核实的外部系统、对象、动作与结果依据。"
+                            onChange={(event) =>
+                              updateDraft({
+                                ...draft,
+                                basis: event.target.value,
+                              })
+                            }
+                          />
+                        </label>
+                        <button
+                          type="button"
+                          className="ghost-button"
+                          disabled={
+                            busy ||
+                            !eligible ||
+                            draft.result === "" ||
+                            basisProblem !== null
+                          }
+                          onClick={() => {
+                            if (draft.result === "") return;
+                            onReconcileExternalReceipt(
+                              item.receiptId,
+                              draft.result,
+                              draft.basis,
+                            );
+                          }}
+                        >
+                          登记人工核实
+                        </button>
+                        <p className="tool-detail">
+                          {!eligible
+                            ? (blocker ??
+                              "当前不能人工核实该回执，请刷新后重新核对。")
+                            : draft.result === ""
+                              ? "请先明确选择人工核实已成功或已失败。"
+                            : (basisProblem ??
+                              "只登记人工结论，不重试原操作，也不修改原回执。")}
+                        </p>
+                      </div>
+                    ) : unresolved && blocker ? (
+                      <p className="tool-detail">{blocker}</p>
+                    ) : null}
+                  </div>
+                );
+              })}
             </section>
           ) : null}
         </>

@@ -1,11 +1,20 @@
 # Testing policy
 
-## 2026-12-30 · 外部操作与任务释放、取消、恢复竞争修复（独立 PR 待创建）
+## 2026-12-30 · 待核实外部回执人工核实与解锁（任务 55，进行中）
+
+- 文档回归覆盖旧 JSON 省略人工核实字段仍保持哈希，新增记录不改原回执字段或 `verified_execution`，等待结果与 `UNKNOWN` 均可记录人工结论，历史追加、压缩与重读通过，删除或改写人工记录、改动原字段、对 `SUCCEEDED`/`FAILED`/已验证执行伪造人工记录均拒绝；同结果同依据幂等且不刷新时间，不同结论或依据拒绝覆盖。
+- Rust 命令与账本回归覆盖当前进程 `UNKNOWN` 成功、当前 `awaiting_result` 拒绝、旧 owner 已退出时 `Reserved`/`RecoveredReserved`/`RecoveryRequired` 的遗留回执可核实、旧 owner 存活或身份非法拒绝、runtime 忙、账本/文档 revision 变化、输入控制字符、回执不存在、取消后无 active task、多回执逐个解决，以及全锁释放后仅真实写入通知。人工核实后任务占用保持，取消、接回、人工结束、交接与派发按原阶段门禁分别解锁；原 `UNKNOWN` 同请求不自动或隐式重放。
+- 派发回归覆盖受管与团队入口在有效未决回执下阻断、登记人工核实后解锁，以及从预检到激活保持同一 runtime guard、激活前持账本重读文档再次确认无有效未决。
+- 前端回归覆盖逐回执资格原因、人工记录与系统验证执行分离、旧快照缺资格字段仍按有效未决阻断、显式选择结果而不预选成功、任意回执 ID 安全存储、账本/文档版本或资格变化后旧草稿失效，以及调用传递账本/文档 revision、回执 ID、结果和依据。
+- 本机未运行测试、构建、lint、格式、检查、安装或打包；完整验证交由独立 PR 的 GitHub Actions，macOS 保持暂停。测试使用隔离文档、合成回执和已退出/当前本地进程身份，不访问真实外部系统、真实会话、日志、Cookie 或 Token。
+
+## 2026-12-30 · 外部操作与任务释放、取消、恢复竞争修复（PR #237 已合入）
 
 - Rust 账本与工作台入口回归覆盖取消先于外部操作意图、意图先于取消与恢复、外部执行中未决回执阻断恢复、跨重启 `awaiting_result` 与 `UNKNOWN` 回执阻断、重复请求幂等、冲突请求拒绝、过期授权无副作用、账本锁竞争无副作用，以及运行中派发阻断取消、外部操作、恢复、释放和接回。持锁校验失败保持账本 active 与文档字节不变，通知在全部锁释放后按真实变更发送。
 - `RecoveredReserved` 二次重启回归覆盖已有执行记录且旧尝试全部退出时仍可真正接回和人工结束，以及未决等待结果或 `UNKNOWN` 回执对两条路径的阻断；`Reserved` 已有执行记录继续失败关闭，文档缺失的确实未执行预留仍可取消。
 - 前端回归覆盖取消、未派发恢复释放、已接回任务真正接回与人工结束在 `dispatchActive`、执行事件或未决回执下禁用并显示原因，以及看板交接入口在运行中、已有执行记录或未决外部回执时隐藏；`RecoveredReserved + events` 保留真正接回与全部退出后人工结束路径。
-- 本机未运行测试、构建、lint、格式、检查、安装或打包；独立 PR 与 GitHub Actions 待完成，macOS 保持暂停。该切片使用隔离任务文档和合成外部执行回执，不读取真实会话、日志、Cookie 或 Token，也不执行真实外部写入。
+- 本机未运行测试、构建、lint、格式、检查、安装或打包；完整验证仅通过独立 PR 的 GitHub Actions，macOS 保持暂停。该切片使用隔离任务文档和合成外部执行回执，不读取真实会话、日志、Cookie 或 Token，也不执行真实外部写入。
+- 最终结果：head `6236a23135f2f2b150a6a071021b3a0926bf0959` 的 [Project quality 52681996831](https://github.com/SophiaData/AgentTerm/actions/runs/52681996831) 通过，[PR #237](https://github.com/SophiaData/AgentTerm/pull/237) 已合入 `main`（`1c023484c6cfc30ea56540ccc6481a5f3a1d04aa`）；主线 [Project quality 52682975830](https://github.com/SophiaData/AgentTerm/actions/runs/52682975830) 的 `changes`、`frontend`、`rust-windows`（含 CLI 与 HTTPS）全部通过，macOS 保持暂停。
 
 ## 2026-12-30 · 自动团队审查证据与显式释放闸门（PR #236 已合入）
 

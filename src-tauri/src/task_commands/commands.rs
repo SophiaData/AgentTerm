@@ -1,13 +1,16 @@
 use super::knowledge_candidate::KnowledgeCandidate;
 use super::{
     AuthorizationInput, DataWorkflowPackInput, ExternalOperationContext, ExternalOperationInput,
-    ExternalReceiptInput, PlanInput, TaskHistoryCursor, TaskHistoryDetailView, TaskHistoryPageView,
-    TaskLedgerState, TaskLedgerView, WorkbenchView,
+    ExternalReceiptInput, ExternalReceiptReconciliationInput, PlanInput, TaskHistoryCursor,
+    TaskHistoryDetailView, TaskHistoryPageView, TaskLedgerState, TaskLedgerView, WorkbenchView,
 };
 use crate::data_mcp::{EVIDENCE_PREFIX, QueryEvidence, ReadonlyQueryInput};
 use crate::projects::ProjectStore;
 use crate::sessions::SessionManager;
-use crate::task_document::{ArtifactPreview, DocumentStore, SessionLink};
+use crate::task_document::{
+    ArtifactPreview, DocumentStore, MANUAL_VERIFIED_SUCCEEDED, SessionLink,
+    validate_manual_reconciliation_input,
+};
 use crate::task_ledger::Phase;
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -300,6 +303,58 @@ pub fn record_external_receipt(
             document_revision,
             binding: &binding,
         },
+        input,
+    )
+}
+
+#[tauri::command(async)]
+pub fn reconcile_external_receipt(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, TaskLedgerState>,
+    task_id: String,
+    generation: u64,
+    expected_revision: u64,
+    expected_document_revision: u64,
+    input: ExternalReceiptReconciliationInput,
+) -> Result<WorkbenchView, String> {
+    validate_manual_reconciliation_input(&input.result, &input.basis)?;
+    let receipt = state.preview_external_reconciliation(
+        &task_id,
+        generation,
+        expected_revision,
+        expected_document_revision,
+        &input.receipt_id,
+    )?;
+    let result_label = if input.result == MANUAL_VERIFIED_SUCCEEDED {
+        "人工核实已成功"
+    } else {
+        "人工核实已失败"
+    };
+    let confirmed = app
+        .dialog()
+        .message(format!(
+            "任务 {task_id}\n系统 {}\n对象 {}\n动作 {}\n回执 {}\n原状态 {}\n人工核实结论 {result_label}\n核实依据 {}\n\n此操作只登记人工核实结论，不重试原操作，不修改原回执，也不代表系统已验证执行、任务验收或任务完成。",
+            receipt.external_system,
+            receipt.external_object,
+            receipt.action,
+            receipt.receipt_id,
+            receipt.status,
+            input.basis
+        ))
+        .title("确认登记人工核实")
+        .buttons(MessageDialogButtons::OkCancelCustom(
+            "记录人工核实".into(),
+            "取消".into(),
+        ))
+        .blocking_show();
+    if !confirmed {
+        return Err("已取消人工核实".into());
+    }
+    state.reconcile_external_receipt(
+        &task_id,
+        generation,
+        expected_revision,
+        expected_document_revision,
         input,
     )
 }
@@ -610,14 +665,16 @@ pub fn dispatch_controlled_task(
     expected_revision: u64,
     session_id: String,
 ) -> Result<WorkbenchView, String> {
-    let (ticket, plan, store) = state.prepare_controlled_dispatch(
+    let runtime = state.runtime.lock_active();
+    let (ticket, plan, store) = state.prepare_controlled_dispatch_holding_runtime(
+        &runtime,
         &sessions,
         &task_id,
         generation,
         expected_revision,
         &session_id,
     )?;
-    state.start_controlled_dispatch(ticket, plan, store)?;
+    state.start_controlled_dispatch_holding_runtime(runtime, ticket, plan, store)?;
     state.workbench()
 }
 
@@ -700,8 +757,7 @@ pub fn dispatch_team_task(
         reviewer: cli,
         timeout: std::time::Duration::from_secs(300),
     };
-    drop(runtime);
-    state.start_team_dispatch(ticket, plan, store, reply)?;
+    state.start_team_dispatch_holding_runtime(runtime, ticket, plan, store, reply)?;
     state.workbench()
 }
 

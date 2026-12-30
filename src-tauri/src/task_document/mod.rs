@@ -18,9 +18,10 @@ pub use validation::validate_new_plan;
 use validation::{
     evidence_valid_document, evidence_valid_for_document as document_evidence_valid,
     team_chain_valid, validate_authorization, validate_document, validate_event,
-    validate_external_receipt, validate_plan, validate_process_identity, validate_roots,
-    validate_session_link,
+    validate_external_receipt, validate_manual_reconciliation, validate_plan,
+    validate_process_identity, validate_roots, validate_session_link,
 };
+pub(crate) use validation::validate_manual_reconciliation_input;
 pub(crate) use validation::{team_next_step, team_review_input_sha256, validate_assignments};
 
 const HEADER: &str = "AGENTTERM_TASK_DOCUMENT\t1\n";
@@ -32,6 +33,8 @@ const HISTORY_FILE_PREFIX: &str = "agentterm-task-";
 
 pub const EVIDENCE_CHECKER_VERSION: &str = "evidence-gate-v1";
 pub const TEAM_EVIDENCE_CHECKER_VERSION: &str = "team-evidence-v1";
+pub const MANUAL_VERIFIED_SUCCEEDED: &str = "MANUAL_VERIFIED_SUCCEEDED";
+pub const MANUAL_VERIFIED_FAILED: &str = "MANUAL_VERIFIED_FAILED";
 
 /// Text artifacts a task may reference. Everything here is validated as UTF-8
 /// and bounded by `FILE_LIMIT`; binary formats stay out of scope.
@@ -186,6 +189,14 @@ pub struct AuthorizationRecord {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ManualReconciliation {
+    pub result: String,
+    pub basis: String,
+    pub recorded_at_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ExternalReceipt {
     pub receipt_id: String,
     pub operation_kind: String,
@@ -202,6 +213,17 @@ pub struct ExternalReceipt {
     pub awaiting_result: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub verified_execution: bool,
+    /// Human reconciliation is separate from execution verification. Omit the
+    /// field when absent so legacy document hashes remain unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manual_reconciliation: Option<ManualReconciliation>,
+}
+
+impl ExternalReceipt {
+    pub fn is_unresolved(&self) -> bool {
+        self.manual_reconciliation.is_none()
+            && (self.awaiting_result || self.status == "UNKNOWN")
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -267,6 +289,7 @@ fn text(value: &str, max: usize) -> bool {
             .chars()
             .any(|c| c.is_control() && c != '\n' && c != '\t')
 }
+
 fn regular(path: &Path) -> Result<(), String> {
     let metadata = fs::symlink_metadata(path).map_err(io_error)?;
     if !metadata.file_type().is_file() {
@@ -493,6 +516,9 @@ impl DocumentStore {
         receipt: ExternalReceipt,
     ) -> Result<(Document, bool), String> {
         validate_external_receipt(&receipt)?;
+        if receipt.manual_reconciliation.is_some() {
+            return Err("人工核实记录只能通过专用入口登记".into());
+        }
         if !receipt.awaiting_result {
             return Err("外部执行必须先登记待核实回执".into());
         }
@@ -527,7 +553,11 @@ impl DocumentStore {
             let receipt = document
                 .external_receipts
                 .iter_mut()
-                .find(|receipt| *receipt == pending && receipt.awaiting_result)
+                .find(|receipt| {
+                    *receipt == pending
+                        && receipt.awaiting_result
+                        && receipt.manual_reconciliation.is_none()
+                })
                 .ok_or("执行回执已变化，请核实外部结果")?;
             receipt.status = status.into();
             receipt.detail = detail;
@@ -536,6 +566,54 @@ impl DocumentStore {
             Ok(true)
         })?;
         Ok(())
+    }
+
+    /// Records an explicit human reconciliation under the document lock. The
+    /// original receipt stays byte-for-byte unchanged; repeating the same
+    /// result and basis is idempotent and does not refresh its timestamp.
+    pub(crate) fn reconcile_external_receipt_without_notification(
+        &self,
+        expected_revision: u64,
+        receipt_id: &str,
+        result: &str,
+        basis: &str,
+        recorded_at_ms: u64,
+    ) -> Result<(Document, bool), String> {
+        if !text(receipt_id, 160) {
+            return Err("回执编号无效".into());
+        }
+        validate_manual_reconciliation_input(result, basis)?;
+        let reconciliation = ManualReconciliation {
+            result: result.into(),
+            basis: basis.into(),
+            recorded_at_ms,
+        };
+        validate_manual_reconciliation(&reconciliation)?;
+        self.update_with_change(|document| {
+            if document.revision != expected_revision {
+                return Err("任务文档已变化，请重新核对后再登记人工核实".into());
+            }
+            let receipt = document
+                .external_receipts
+                .iter_mut()
+                .find(|receipt| receipt.receipt_id == receipt_id)
+                .ok_or_else(|| "待核实的原外部回执不存在，请刷新".to_string())?;
+            if let Some(existing) = &receipt.manual_reconciliation {
+                if existing.result == result && existing.basis == basis {
+                    return Ok(false);
+                }
+                return Err("该回执已有人工核实记录，拒绝覆盖或改写".into());
+            }
+            if !receipt.is_unresolved() {
+                return Err("该回执已不是待核实状态，不能登记人工核实".into());
+            }
+            if recorded_at_ms < receipt.recorded_at_ms {
+                return Err("人工核实时间早于原回执时间，拒绝登记".into());
+            }
+            receipt.manual_reconciliation = Some(reconciliation);
+            document.evidence = None;
+            Ok(true)
+        })
     }
 
     fn update(
@@ -938,6 +1016,9 @@ fn apply_external_receipt(
     document: &mut Document,
     receipt: ExternalReceipt,
 ) -> Result<bool, String> {
+    if receipt.manual_reconciliation.is_some() {
+        return Err("人工核实记录只能通过专用入口登记".into());
+    }
     if let Some(existing) = document
         .external_receipts
         .iter()
@@ -1227,7 +1308,18 @@ fn receipt_history_preserved(old: &Document, current: &Document) -> bool {
                 if before == after {
                     return true;
                 }
-                if !before.awaiting_result || after.awaiting_result {
+                if before.is_unresolved() && after.manual_reconciliation.is_some() {
+                    let mut reconciled = before.clone();
+                    reconciled.manual_reconciliation = after.manual_reconciliation.clone();
+                    if reconciled == *after {
+                        return true;
+                    }
+                }
+                if !before.awaiting_result
+                    || after.awaiting_result
+                    || before.manual_reconciliation.is_some()
+                    || after.manual_reconciliation.is_some()
+                {
                     return false;
                 }
                 let mut completed = before.clone();
@@ -1597,6 +1689,7 @@ mod tests {
             recorded_at_ms: 20,
             awaiting_result: false,
             verified_execution: false,
+            manual_reconciliation: None,
         };
         let completed = store.record_external_receipt(receipt.clone()).unwrap();
         assert_eq!(store.record_external_receipt(receipt).unwrap(), completed);
@@ -1643,6 +1736,7 @@ mod tests {
             recorded_at_ms: 20,
             awaiting_result: true,
             verified_execution: false,
+            manual_reconciliation: None,
         };
         let mut expired = pending.clone();
         expired.recorded_at_ms = 31;
@@ -1675,6 +1769,242 @@ mod tests {
                 .complete_external_receipt(&pending, "SUCCEEDED", "retry".into())
                 .is_err()
         );
+    }
+
+    #[test]
+    fn manual_reconciliation_preserves_original_receipt_and_is_append_only() {
+        let (store, plan) = fixture();
+        let binding = "b".repeat(64);
+        store.create(plan).unwrap();
+        store
+            .record_authorization(AuthorizationRecord {
+                authorization_id: "auth-1".into(),
+                idempotency_key: "authorization-1".into(),
+                user: "operator".into(),
+                object: "project1".into(),
+                action: "teambition_create".into(),
+                scope: "one task".into(),
+                artifact_binding_sha256: binding.clone(),
+                granted_at_ms: 10,
+                expires_at_ms: None,
+            })
+            .unwrap();
+        let before = store
+            .record_external_receipt(ExternalReceipt {
+                receipt_id: "receipt-1".into(),
+                operation_kind: "teambition_create".into(),
+                external_system: "teambition".into(),
+                external_object: "project1".into(),
+                action: "teambition_create".into(),
+                authorization_id: "auth-1".into(),
+                idempotency_key: "request-1".into(),
+                status: "UNKNOWN".into(),
+                detail: "等待人工核对外部结果".into(),
+                artifact_binding_sha256: binding,
+                recorded_at_ms: 20,
+                awaiting_result: false,
+                verified_execution: false,
+                manual_reconciliation: None,
+            })
+            .unwrap();
+        assert!(serde_json::to_value(&before.external_receipts[0])
+            .unwrap()
+            .get("manualReconciliation")
+            .is_none());
+        let (after, changed) = store
+            .reconcile_external_receipt_without_notification(
+                before.revision,
+                "receipt-1",
+                MANUAL_VERIFIED_SUCCEEDED,
+                "已人工核对外部对象上的最终状态",
+                30,
+            )
+            .unwrap();
+        assert!(changed);
+        assert_eq!(after.revision, before.revision + 1);
+        assert!(receipt_history_preserved(&before, &after));
+        let mut expected = before.external_receipts[0].clone();
+        expected.manual_reconciliation = after.external_receipts[0].manual_reconciliation.clone();
+        assert_eq!(after.external_receipts[0], expected);
+        assert_eq!(after.external_receipts[0].status, "UNKNOWN");
+        assert!(!after.external_receipts[0].awaiting_result);
+        assert!(!after.external_receipts[0].verified_execution);
+        assert!(!after.external_receipts[0].is_unresolved());
+
+        let (retried, changed) = store
+            .reconcile_external_receipt_without_notification(
+                after.revision,
+                "receipt-1",
+                MANUAL_VERIFIED_SUCCEEDED,
+                "已人工核对外部对象上的最终状态",
+                999,
+            )
+            .unwrap();
+        assert!(!changed);
+        assert_eq!(retried, after);
+        assert!(store
+            .reconcile_external_receipt_without_notification(
+                after.revision,
+                "receipt-1",
+                MANUAL_VERIFIED_FAILED,
+                "已人工核对外部对象上的最终状态",
+                31,
+            )
+            .is_err());
+        assert!(store
+            .reconcile_external_receipt_without_notification(
+                after.revision,
+                "receipt-1",
+                MANUAL_VERIFIED_SUCCEEDED,
+                "不同的人工核实依据",
+                31,
+            )
+            .is_err());
+        assert_eq!(store.snapshot().unwrap(), after);
+
+        let mut removed = after.clone();
+        removed.external_receipts[0].manual_reconciliation = None;
+        assert!(!receipt_history_preserved(&after, &removed));
+        let mut rewritten = after.clone();
+        rewritten.external_receipts[0]
+            .manual_reconciliation
+            .as_mut()
+            .unwrap()
+            .result = MANUAL_VERIFIED_FAILED.into();
+        assert!(!receipt_history_preserved(&after, &rewritten));
+        assert_eq!(
+            store.snapshot().unwrap().external_receipts[0].manual_reconciliation,
+            expected.manual_reconciliation
+        );
+    }
+
+    #[test]
+    fn manual_reconciliation_rejects_conflicting_original_receipt_state() {
+        assert!(validate_manual_reconciliation_input("SUCCEEDED", "人工核对").is_err());
+        assert!(
+            validate_manual_reconciliation_input(MANUAL_VERIFIED_SUCCEEDED, "含控制字符\u{1}")
+                .is_err()
+        );
+        assert!(validate_manual_reconciliation_input(
+            MANUAL_VERIFIED_SUCCEEDED,
+            &"a".repeat(4097)
+        )
+        .is_err());
+        let (store, plan) = fixture();
+        let binding = "c".repeat(64);
+        store.create(plan).unwrap();
+        store
+            .record_authorization(AuthorizationRecord {
+                authorization_id: "auth-1".into(),
+                idempotency_key: "authorization-1".into(),
+                user: "operator".into(),
+                object: "project1".into(),
+                action: "teambition_create".into(),
+                scope: "one task".into(),
+                artifact_binding_sha256: binding.clone(),
+                granted_at_ms: 10,
+                expires_at_ms: None,
+            })
+            .unwrap();
+        let before = store
+            .record_external_receipt(ExternalReceipt {
+                receipt_id: "receipt-1".into(),
+                operation_kind: "teambition_create".into(),
+                external_system: "teambition".into(),
+                external_object: "project1".into(),
+                action: "teambition_create".into(),
+                authorization_id: "auth-1".into(),
+                idempotency_key: "request-1".into(),
+                status: "UNKNOWN".into(),
+                detail: "等待人工核对外部结果".into(),
+                artifact_binding_sha256: binding,
+                recorded_at_ms: 20,
+                awaiting_result: false,
+                verified_execution: false,
+                manual_reconciliation: None,
+            })
+            .unwrap();
+        let (after, _) = store
+            .reconcile_external_receipt_without_notification(
+                before.revision,
+                "receipt-1",
+                MANUAL_VERIFIED_SUCCEEDED,
+                "已人工核对成功",
+                30,
+            )
+            .unwrap();
+
+        let mut succeeded = after.external_receipts[0].clone();
+        succeeded.status = "SUCCEEDED".into();
+        assert!(validate_external_receipt(&succeeded).is_err());
+        let mut verified = after.external_receipts[0].clone();
+        verified.verified_execution = true;
+        assert!(validate_external_receipt(&verified).is_err());
+
+        let mut non_unresolved = before.clone();
+        non_unresolved.external_receipts[0].status = "SUCCEEDED".into();
+        let mut added_to_success = non_unresolved.clone();
+        added_to_success.external_receipts[0].manual_reconciliation =
+            after.external_receipts[0].manual_reconciliation.clone();
+        assert!(!receipt_history_preserved(
+            &non_unresolved,
+            &added_to_success
+        ));
+    }
+
+    #[test]
+    fn reconciled_unknown_receipt_still_rejects_same_request_registration() {
+        let (store, plan) = fixture();
+        let binding = "e".repeat(64);
+        store.create(plan).unwrap();
+        let authorized = store
+            .record_authorization(AuthorizationRecord {
+                authorization_id: "auth-1".into(),
+                idempotency_key: "authorization-1".into(),
+                user: "operator".into(),
+                object: "project1".into(),
+                action: "teambition_create".into(),
+                scope: "one task".into(),
+                artifact_binding_sha256: binding.clone(),
+                granted_at_ms: 10,
+                expires_at_ms: None,
+            })
+            .unwrap();
+        let pending = ExternalReceipt {
+            receipt_id: "receipt-1".into(),
+            operation_kind: "teambition_create".into(),
+            external_system: "teambition".into(),
+            external_object: "project1".into(),
+            action: "teambition_create".into(),
+            authorization_id: "auth-1".into(),
+            idempotency_key: "request-1".into(),
+            status: "UNKNOWN".into(),
+            detail: "等待人工核对外部结果".into(),
+            artifact_binding_sha256: binding,
+            recorded_at_ms: 20,
+            awaiting_result: true,
+            verified_execution: false,
+            manual_reconciliation: None,
+        };
+        store
+            .reserve_external_receipt(authorized.revision, pending.clone())
+            .unwrap();
+        let reserved = store.snapshot().unwrap();
+        let (reconciled, changed) = store
+            .reconcile_external_receipt_without_notification(
+                reserved.revision,
+                "receipt-1",
+                MANUAL_VERIFIED_SUCCEEDED,
+                "人工核对外部成功",
+                30,
+            )
+            .unwrap();
+        assert!(changed);
+        assert!(reconciled.external_receipts[0].awaiting_result);
+        assert!(store
+            .reserve_external_receipt(reconciled.revision, pending)
+            .is_err());
+        assert_eq!(store.snapshot().unwrap(), reconciled);
     }
 
     #[test]

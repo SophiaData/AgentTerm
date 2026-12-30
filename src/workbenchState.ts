@@ -66,6 +66,14 @@ export type AuthorizationRecord = {
   grantedAtMs: number;
   expiresAtMs?: number | null;
 };
+export type ManualReconciliationResult =
+  | "MANUAL_VERIFIED_SUCCEEDED"
+  | "MANUAL_VERIFIED_FAILED";
+export type ManualReconciliation = {
+  result: ManualReconciliationResult;
+  basis: string;
+  recordedAtMs: number;
+};
 export type ExternalReceipt = {
   receiptId: string;
   operationKind: string;
@@ -80,6 +88,12 @@ export type ExternalReceipt = {
   recordedAtMs: number;
   awaitingResult?: boolean;
   verifiedExecution?: boolean;
+  manualReconciliation?: ManualReconciliation | null;
+};
+export type ExternalReceiptReconciliation = {
+  receiptId: string;
+  eligible: boolean;
+  blocker?: string | null;
 };
 export type TaskDocument = {
   revision: number;
@@ -126,6 +140,8 @@ export type WorkbenchView = {
   /** Read-only backend-derived release gates; old snapshots omit them. */
   evidenceValid?: boolean;
   allProcessesExited?: boolean;
+  /** Backend-derived eligibility per receipt; old snapshots omit it. */
+  externalReceiptReconciliation?: ExternalReceiptReconciliation[] | null;
 };
 export type TaskHistoryCursor = {
   modifiedAtMs: number;
@@ -267,6 +283,19 @@ export function queueStateLabel(state: string): string {
 export function isReservation(phase: string): boolean {
   return phase === "reserved" || phase === "recoveredReserved";
 }
+
+export function isExternalReceiptUnresolved(receipt: ExternalReceipt): boolean {
+  return (
+    receipt.manualReconciliation == null &&
+    (receipt.awaitingResult === true || receipt.status === "UNKNOWN")
+  );
+}
+
+export function hasUnresolvedExternalReceipt(
+  document: Pick<TaskDocument, "externalReceipts"> | null | undefined,
+): boolean {
+  return (document?.externalReceipts ?? []).some(isExternalReceiptUnresolved);
+}
 export const attemptLabels: Record<AttemptEvent["state"], string> = {
   running: "执行意图已登记",
   reported: "结果已提交",
@@ -331,6 +360,7 @@ export function latestAttempts(events: AttemptEvent[]): AttemptEvent[] {
 
 export const TEAM_MAX_REPLY_ROUNDS = 4;
 export const TEAM_REPLY_MAX_BYTES = 1024;
+export const MANUAL_RECONCILIATION_BASIS_MAX_BYTES = 4096;
 export const STATUS_POLL_INTERVAL_MS = 350;
 export const STATUS_POLL_LIMIT_MS = 1_900_000;
 
@@ -474,6 +504,17 @@ export function replyProblem(text: string): string | null {
   return null;
 }
 
+export function reconciliationBasisProblem(text: string): string | null {
+  if (!text.trim()) return "请填写人工核实依据。";
+  if (hasForbiddenControl(text)) {
+    return "核实依据不能包含除换行和制表符以外的控制字符。";
+  }
+  if (utf8ByteLength(text) > MANUAL_RECONCILIATION_BASIS_MAX_BYTES) {
+    return "核实依据不能超过 4096 字节。";
+  }
+  return null;
+}
+
 function supportedTeamCliName(
   toolId: string | null | undefined,
 ): string | null {
@@ -536,6 +577,9 @@ export function teamDispatchBlocker(
   ) {
     return "任务计划与当前任务不匹配，请刷新后核对。";
   }
+  if (hasUnresolvedExternalReceipt(document)) {
+    return "任务仍有待核实外部回执；请先在原回执下登记人工核实。";
+  }
   if (!sameBoundTeamSession(view, currentSession)) {
     const linked = supportedTeamCliName(document.sessionLink?.toolId);
     return linked
@@ -566,6 +610,9 @@ export function teamReplyBlocker(
     document.plan.projectId !== active.projectId
   ) {
     return "任务计划与当前任务不匹配，请刷新后核对。";
+  }
+  if (hasUnresolvedExternalReceipt(document)) {
+    return "任务仍有待核实外部回执；请先在原回执下登记人工核实，再回复所问步骤。";
   }
   if (active.recoveryRequired || active.phase === "recoveryRequired") {
     return "任务正在恢复核实中；请先核实并安全接回，再回复所问步骤。";
@@ -636,6 +683,9 @@ export function teamContinueBlocker(
   }
   if (active.phase !== "recoveredReserved") {
     return "只有已核实接回的团队任务才能继续自动协作。";
+  }
+  if (hasUnresolvedExternalReceipt(document)) {
+    return "任务仍有待核实外部回执；请先在原回执下登记人工核实，再继续自动协作。";
   }
   if (view.dispatchActive) {
     return "当前已有派发正在进行，请等待它结束。";

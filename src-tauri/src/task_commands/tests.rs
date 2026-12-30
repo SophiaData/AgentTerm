@@ -1,14 +1,16 @@
 use super::{
-    ExternalOperationContext, ExternalOperationInput, ExternalReceiptInput, PlanInput,
-    TaskHistoryArtifactState, TaskHistoryEvidenceState, TaskLedgerState,
+    ExternalOperationContext, ExternalOperationInput, ExternalReceiptInput,
+    ExternalReceiptReconciliationInput, PlanInput, TaskHistoryArtifactState,
+    TaskHistoryEvidenceState, TaskLedgerState,
 };
 use crate::projects::ProjectStore;
 use crate::sessions::SessionInfo;
 use crate::task_dispatch::{ActiveDispatch, validate_controlled_dispatch};
 use crate::task_document::{
     AttemptEvent, AttemptState, AuthorizationRecord, Document, DocumentStore,
-    EVIDENCE_CHECKER_VERSION, ExternalReceipt, ProcessIdentity, SessionLink, Step, StopEvidence,
-    TEAM_EVIDENCE_CHECKER_VERSION, TaskPlan, TeamRecord,
+    EVIDENCE_CHECKER_VERSION, ExternalReceipt, MANUAL_VERIFIED_FAILED, MANUAL_VERIFIED_SUCCEEDED,
+    ProcessIdentity, SessionLink, Step, StopEvidence, TEAM_EVIDENCE_CHECKER_VERSION, TaskPlan,
+    TeamRecord,
 };
 use crate::task_ledger::{ActiveTask, Phase, Snapshot};
 use crate::task_relay::Cli;
@@ -1586,6 +1588,68 @@ fn controlled_dispatch_requires_a_matching_live_session_link() {
 }
 
 #[test]
+fn controlled_dispatch_blocks_effective_unresolved_receipts_until_manual_reconciliation() {
+    let link = SessionLink {
+        id: "session-controlled".into(),
+        tool_id: "claude".into(),
+        tool_name: "Claude Code".into(),
+        project_path: std::env::temp_dir()
+            .canonicalize()
+            .unwrap()
+            .to_string_lossy()
+            .into(),
+    };
+    let (snapshot, mut document, info) = controlled_dispatch_fixture(Some(link));
+    document.external_receipts.push(ExternalReceipt {
+        receipt_id: "receipt-controlled".into(),
+        operation_kind: "teambition_create".into(),
+        external_system: "teambition".into(),
+        external_object: "project-controlled".into(),
+        action: "teambition_create".into(),
+        authorization_id: "auth-controlled".into(),
+        idempotency_key: "request-controlled".into(),
+        status: "UNKNOWN".into(),
+        detail: "等待人工核对".into(),
+        artifact_binding_sha256: "a".repeat(64),
+        recorded_at_ms: 1,
+        awaiting_result: false,
+        verified_execution: false,
+        manual_reconciliation: None,
+    });
+    let error = validate_controlled_dispatch(
+        &snapshot,
+        &document,
+        &info,
+        &info.id,
+        "task-controlled",
+        1,
+        2,
+    )
+    .unwrap_err();
+    assert!(error.contains("尚未人工核实"), "{error}");
+    document.external_receipts[0].manual_reconciliation = Some(
+        crate::task_document::ManualReconciliation {
+            result: MANUAL_VERIFIED_SUCCEEDED.into(),
+            basis: "已人工核对外部状态".into(),
+            recorded_at_ms: 2,
+        },
+    );
+    assert_eq!(
+        validate_controlled_dispatch(
+            &snapshot,
+            &document,
+            &info,
+            &info.id,
+            "task-controlled",
+            1,
+            2,
+        )
+        .unwrap(),
+        Cli::Claude
+    );
+}
+
+#[test]
 fn controlled_dispatch_resolves_codex_sessions_to_the_codex_relay() {
     for tool_id in ["codex", "codex-cli"] {
         let (snapshot, mut document, mut info) = controlled_dispatch_fixture(None);
@@ -1942,6 +2006,7 @@ fn manual_end_rejects_unresolved_external_receipt_without_mutation() {
                     recorded_at_ms: 20,
                     awaiting_result: true,
                     verified_execution: false,
+                    manual_reconciliation: None,
                 },
             )
             .unwrap();
@@ -1972,6 +2037,504 @@ fn manual_end_rejects_unresolved_external_receipt_without_mutation() {
         );
         assert_eq!(state.ledger().unwrap().snapshot().unwrap(), before_ledger);
         assert_eq!(store.snapshot().unwrap(), document);
+    }
+}
+
+#[test]
+fn manual_reconciliation_rejects_current_backend_while_awaiting_result() {
+    let (_workdir, state, projects, project) = configured();
+    let created = state.create_task(&projects, input(project)).unwrap();
+    let task_id = created.ledger.active.unwrap().task_id;
+    let store = state.document_store(&task_id, 1).unwrap();
+    seed_reconciliation_receipt(&store, "receipt-live", "request-live", true);
+    let ledger = state.ledger().unwrap().snapshot().unwrap();
+    let document = store.snapshot().unwrap();
+    let view = state.workbench().unwrap();
+    let entry = &view.external_receipt_reconciliation[0];
+    assert!(!entry.eligible);
+    assert!(entry
+        .blocker
+        .as_deref()
+        .unwrap_or_default()
+        .contains("正在等待外部结果"));
+    let input = reconciliation_input(
+        "receipt-live",
+        MANUAL_VERIFIED_SUCCEEDED,
+        "人工核对外部结果",
+    );
+    let error = state
+        .preview_external_reconciliation(
+            &task_id,
+            1,
+            ledger.revision,
+            document.revision,
+            "receipt-live",
+        )
+        .unwrap_err();
+    assert!(error.contains("正在等待外部结果"), "{error}");
+    let error = state
+        .reconcile_external_receipt(
+            &task_id,
+            1,
+            ledger.revision,
+            document.revision,
+            input,
+        )
+        .unwrap_err();
+    assert!(error.contains("正在等待外部结果"), "{error}");
+    assert_eq!(state.ledger().unwrap().snapshot().unwrap(), ledger);
+    assert_eq!(store.snapshot().unwrap(), document);
+}
+
+#[test]
+fn manual_reconciliation_checks_runtime_versions_input_and_notifies_only_on_write() {
+    let (_workdir, state, projects, project) = configured();
+    let created = state.create_task(&projects, input(project)).unwrap();
+    let task_id = created.ledger.active.unwrap().task_id;
+    let store = state.document_store(&task_id, 1).unwrap();
+    let original =
+        seed_reconciliation_receipt(&store, "receipt-1", "request-1", false);
+    let before_ledger = state.ledger().unwrap().snapshot().unwrap();
+    let before_document = store.snapshot().unwrap();
+    let input = reconciliation_input(
+        "receipt-1",
+        MANUAL_VERIFIED_SUCCEEDED,
+        "人工核对外部最终状态",
+    );
+    let (changes, _wake) = state.take_workbench_change_receiver().unwrap();
+    while changes.try_recv().is_ok() {}
+
+    {
+        let mut runtime = state.runtime.lock_active();
+        *runtime = Some(ActiveDispatch {
+            token: 1,
+            task_id: task_id.clone(),
+            generation: 1,
+            control: crate::task_process::ProcessControl::new(),
+        });
+    }
+    let runtime_view = state.workbench().unwrap();
+    assert!(!runtime_view.external_receipt_reconciliation[0].eligible);
+    assert!(runtime_view.external_receipt_reconciliation[0]
+        .blocker
+        .as_deref()
+        .unwrap_or_default()
+        .contains("受控执行仍在收尾"));
+    let error = state
+        .preview_external_reconciliation(
+            &task_id,
+            1,
+            before_ledger.revision,
+            before_document.revision,
+            "receipt-1",
+        )
+        .unwrap_err();
+    assert!(error.contains("受控执行仍在收尾"), "{error}");
+    assert!(state
+        .reconcile_external_receipt(
+            &task_id,
+            1,
+            before_ledger.revision,
+            before_document.revision,
+            input.clone(),
+        )
+        .is_err());
+    assert_eq!(store.snapshot().unwrap(), before_document);
+    *state.runtime.lock_active() = None;
+
+    assert!(state
+        .preview_external_reconciliation(
+            &task_id,
+            1,
+            before_ledger.revision + 1,
+            before_document.revision,
+            "receipt-1",
+        )
+        .is_err());
+    let error = state
+        .preview_external_reconciliation(
+            &task_id,
+            1,
+            before_ledger.revision,
+            before_document.revision + 1,
+            "receipt-1",
+        )
+        .unwrap_err();
+    assert!(error.contains("任务文档已变化"), "{error}");
+    let malformed = reconciliation_input(
+        "receipt-1",
+        MANUAL_VERIFIED_SUCCEEDED,
+        "包含非法控制字符\u{1}",
+    );
+    let error = state
+        .reconcile_external_receipt(
+            &task_id,
+            1,
+            before_ledger.revision,
+            before_document.revision,
+            malformed,
+        )
+        .unwrap_err();
+    assert!(error.contains("禁止控制字符"), "{error}");
+    assert_eq!(store.snapshot().unwrap(), before_document);
+    assert!(changes.try_recv().is_err());
+
+    let updated = state
+        .reconcile_external_receipt(
+            &task_id,
+            1,
+            before_ledger.revision,
+            before_document.revision,
+            input.clone(),
+        )
+        .unwrap();
+    assert!(changes.try_recv().is_ok());
+    assert!(changes.try_recv().is_err());
+    assert_eq!(state.ledger().unwrap().snapshot().unwrap(), before_ledger);
+    let reconciled = &updated.document.as_ref().unwrap().external_receipts[0];
+    assert_eq!(reconciled.receipt_id, original.receipt_id);
+    assert_eq!(reconciled.status, original.status);
+    assert_eq!(reconciled.awaiting_result, original.awaiting_result);
+    assert_eq!(reconciled.verified_execution, original.verified_execution);
+    assert_eq!(
+        reconciled
+            .manual_reconciliation
+            .as_ref()
+            .unwrap()
+            .result,
+        MANUAL_VERIFIED_SUCCEEDED
+    );
+    let updated_document_revision = updated.document.as_ref().unwrap().revision;
+
+    let repeated = state
+        .reconcile_external_receipt(
+            &task_id,
+            1,
+            before_ledger.revision,
+            updated_document_revision,
+            input.clone(),
+        )
+        .unwrap();
+    assert_eq!(repeated.document.unwrap().revision, updated_document_revision);
+    assert!(changes.try_recv().is_err());
+
+    let conflict = reconciliation_input(
+        "receipt-1",
+        MANUAL_VERIFIED_FAILED,
+        "人工核对外部最终状态",
+    );
+    assert!(state
+        .reconcile_external_receipt(
+            &task_id,
+            1,
+            before_ledger.revision,
+            updated_document_revision,
+            conflict,
+        )
+        .is_err());
+    assert!(state
+        .reconcile_external_receipt(
+            &task_id,
+            1,
+            before_ledger.revision,
+            before_document.revision,
+            input,
+        )
+        .is_err());
+    let after_conflict = store.snapshot().unwrap();
+    assert_eq!(after_conflict.revision, updated_document_revision);
+
+    state
+        .cancel_reservation(&task_id, 1, before_ledger.revision)
+        .unwrap();
+    let cancelled = state.ledger().unwrap().snapshot().unwrap();
+    assert!(cancelled.active.is_none());
+    let error = state
+        .preview_external_reconciliation(
+            &task_id,
+            1,
+            cancelled.revision,
+            updated_document_revision,
+            "receipt-1",
+        )
+        .unwrap_err();
+    assert!(error.contains("没有当前主任务"), "{error}");
+    assert!(state
+        .reconcile_external_receipt(
+            &task_id,
+            1,
+            cancelled.revision,
+            updated_document_revision,
+            reconciliation_input(
+                "receipt-1",
+                MANUAL_VERIFIED_SUCCEEDED,
+                "人工核对外部最终状态",
+            ),
+        )
+        .is_err());
+    assert_eq!(store.snapshot().unwrap(), after_conflict);
+}
+
+#[test]
+fn manual_reconciliation_accepts_exited_owner_in_legacy_recovery_phases() {
+    for phase in ["reserved", "recoveryRequired", "recoveredReserved"] {
+        let (_workdir, mut old, projects, project) = configured();
+        old.owner_id = exited_owner();
+        let created = old.create_task(&projects, input(project)).unwrap();
+        let task_id = created.ledger.active.unwrap().task_id;
+        let store = old.document_store(&task_id, 1).unwrap();
+        seed_reconciliation_receipt(&store, "receipt-old", "request-old", true);
+        let ledger_path = old.path.lock().unwrap().clone().unwrap();
+        let ledger_revision = match phase {
+            "reserved" => old.ledger().unwrap().snapshot().unwrap().revision,
+            "recoveryRequired" => old
+                .ledger()
+                .unwrap()
+                .set_phase(
+                    &old.owner_id,
+                    &task_id,
+                    1,
+                    old.ledger().unwrap().snapshot().unwrap().revision,
+                    Phase::RecoveryRequired,
+                )
+                .unwrap()
+                .revision,
+            "recoveredReserved" => {
+                let recovered_owner = exited_owner();
+                old.ledger()
+                    .unwrap()
+                    .recover_reservation(&recovered_owner, &task_id, 1, 1, false)
+                    .unwrap()
+                    .revision
+            }
+            _ => unreachable!(),
+        };
+        let current = TaskLedgerState::default();
+        current.configure(ledger_path).unwrap();
+        let before = current.ledger().unwrap().snapshot().unwrap();
+        let document_revision = current
+            .document_store(&task_id, 1)
+            .unwrap()
+            .snapshot()
+            .unwrap()
+            .revision;
+        let preview = current
+            .preview_external_reconciliation(
+                &task_id,
+                1,
+                ledger_revision,
+                document_revision,
+                "receipt-old",
+            )
+            .unwrap();
+        assert_eq!(preview.status, "UNKNOWN");
+        assert!(preview.awaiting_result);
+        assert!(!preview.verified_execution);
+        let updated = current
+            .reconcile_external_receipt(
+                &task_id,
+                1,
+                ledger_revision,
+                document_revision,
+                reconciliation_input(
+                    "receipt-old",
+                    MANUAL_VERIFIED_FAILED,
+                    "人工核对旧后端遗留回执",
+                ),
+            )
+            .unwrap();
+        assert_eq!(current.ledger().unwrap().snapshot().unwrap(), before);
+        let updated = updated.document.unwrap();
+        let receipt = &updated.external_receipts[0];
+        assert_eq!(receipt.status, "UNKNOWN");
+        assert!(receipt.awaiting_result);
+        assert!(!receipt.verified_execution);
+        assert!(receipt.manual_reconciliation.is_some());
+        assert!(!receipt.is_unresolved());
+    }
+}
+
+#[test]
+fn manual_reconciliation_rejects_live_or_unproven_old_owner() {
+    for owner in [format!("{}-1", std::process::id()), "legacy-unknown".into()] {
+        let (_workdir, mut old, projects, project) = configured();
+        old.owner_id = owner;
+        let created = old.create_task(&projects, input(project)).unwrap();
+        let task_id = created.ledger.active.unwrap().task_id;
+        let store = old.document_store(&task_id, 1).unwrap();
+        seed_reconciliation_receipt(&store, "receipt-old", "request-old", false);
+        let ledger_path = old.path.lock().unwrap().clone().unwrap();
+        let current = TaskLedgerState::default();
+        current.configure(ledger_path).unwrap();
+        let before_ledger = current.ledger().unwrap().snapshot().unwrap();
+        let before_document = current
+            .document_store(&task_id, 1)
+            .unwrap()
+            .snapshot()
+            .unwrap();
+        let view = current.workbench().unwrap();
+        let entry = &view.external_receipt_reconciliation[0];
+        assert!(!entry.eligible);
+        assert!(entry
+            .blocker
+            .as_deref()
+            .unwrap_or_default()
+            .contains("仍存活或无法证明"));
+        let error = current
+            .preview_external_reconciliation(
+                &task_id,
+                1,
+                before_ledger.revision,
+                before_document.revision,
+                "receipt-old",
+            )
+            .unwrap_err();
+        assert!(error.contains("仍存活或无法证明"), "{error}");
+        assert!(current
+            .reconcile_external_receipt(
+                &task_id,
+                1,
+                before_ledger.revision,
+                before_document.revision,
+                reconciliation_input(
+                    "receipt-old",
+                    MANUAL_VERIFIED_SUCCEEDED,
+                    "尝试核实未退出旧后端",
+                ),
+            )
+            .is_err());
+        assert_eq!(current.ledger().unwrap().snapshot().unwrap(), before_ledger);
+        assert_eq!(
+            current
+                .document_store(&task_id, 1)
+                .unwrap()
+                .snapshot()
+                .unwrap(),
+            before_document
+        );
+    }
+}
+
+#[test]
+fn manual_reconciliation_unlocks_cancel_only_after_every_receipt_is_resolved() {
+    let (_workdir, state, projects, project) = configured();
+    let created = state.create_task(&projects, input(project)).unwrap();
+    let task_id = created.ledger.active.unwrap().task_id;
+    let store = state.document_store(&task_id, 1).unwrap();
+    let first =
+        seed_reconciliation_receipt(&store, "receipt-first", "request-first", false);
+    let second =
+        seed_reconciliation_receipt(&store, "receipt-second", "request-second", false);
+    let ledger_revision = state.ledger().unwrap().snapshot().unwrap().revision;
+
+    let error = state
+        .cancel_reservation(&task_id, 1, ledger_revision)
+        .unwrap_err();
+    assert!(error.contains("receipt-first"), "{error}");
+    let document = store.snapshot().unwrap();
+    state
+        .reconcile_external_receipt(
+            &task_id,
+            1,
+            ledger_revision,
+            document.revision,
+            reconciliation_input(
+                "receipt-first",
+                MANUAL_VERIFIED_SUCCEEDED,
+                "人工核对第一条回执",
+            ),
+        )
+        .unwrap();
+    let error = state
+        .cancel_reservation(&task_id, 1, ledger_revision)
+        .unwrap_err();
+    assert!(error.contains("receipt-second"), "{error}");
+    let document = store.snapshot().unwrap();
+    state
+        .reconcile_external_receipt(
+            &task_id,
+            1,
+            ledger_revision,
+            document.revision,
+            reconciliation_input(
+                "receipt-second",
+                MANUAL_VERIFIED_FAILED,
+                "人工核对第二条回执",
+            ),
+        )
+        .unwrap();
+    state
+        .cancel_reservation(&task_id, 1, ledger_revision)
+        .unwrap();
+    assert!(state.ledger().unwrap().snapshot().unwrap().active.is_none());
+    let final_document = store.snapshot().unwrap();
+    for (receipt, original) in final_document
+        .external_receipts
+        .iter()
+        .zip([first, second])
+    {
+        assert_eq!(receipt.status, original.status);
+        assert_eq!(receipt.awaiting_result, original.awaiting_result);
+        assert_eq!(receipt.verified_execution, original.verified_execution);
+        assert!(receipt.manual_reconciliation.is_some());
+    }
+}
+
+fn seed_reconciliation_receipt(
+    store: &DocumentStore,
+    receipt_id: &str,
+    idempotency_key: &str,
+    awaiting_result: bool,
+) -> ExternalReceipt {
+    let binding = "d".repeat(64);
+    let authorized = store
+        .record_authorization(AuthorizationRecord {
+            authorization_id: "auth-reconcile".into(),
+            idempotency_key: "auth-reconcile-key".into(),
+            user: "owner".into(),
+            object: "project-reconcile".into(),
+            action: "teambition_create".into(),
+            scope: "single".into(),
+            artifact_binding_sha256: binding.clone(),
+            granted_at_ms: 10,
+            expires_at_ms: None,
+        })
+        .unwrap();
+    let receipt = ExternalReceipt {
+        receipt_id: receipt_id.into(),
+        operation_kind: "teambition_create".into(),
+        external_system: "teambition".into(),
+        external_object: "project-reconcile".into(),
+        action: "teambition_create".into(),
+        authorization_id: "auth-reconcile".into(),
+        idempotency_key: idempotency_key.into(),
+        status: "UNKNOWN".into(),
+        detail: "等待人工核对".into(),
+        artifact_binding_sha256: binding,
+        recorded_at_ms: 20,
+        awaiting_result,
+        verified_execution: false,
+        manual_reconciliation: None,
+    };
+    if awaiting_result {
+        store
+            .reserve_external_receipt(authorized.revision, receipt.clone())
+            .unwrap();
+    } else {
+        store.record_external_receipt(receipt.clone()).unwrap();
+    }
+    receipt
+}
+
+fn reconciliation_input(
+    receipt_id: &str,
+    result: &str,
+    basis: &str,
+) -> ExternalReceiptReconciliationInput {
+    ExternalReceiptReconciliationInput {
+        receipt_id: receipt_id.into(),
+        result: result.into(),
+        basis: basis.into(),
     }
 }
 
@@ -2223,6 +2786,7 @@ fn restart_recovery_blocks_pending_and_unknown_receipts() {
         recorded_at_ms: 20,
         awaiting_result: true,
         verified_execution: false,
+        manual_reconciliation: None,
     };
     store
         .reserve_external_receipt(authorized.revision, pending.clone())
@@ -2377,6 +2941,7 @@ fn recovered_reserved_second_restart_blocks_unresolved_receipts_for_resume_and_e
             recorded_at_ms: 2,
             awaiting_result: true,
             verified_execution: false,
+            manual_reconciliation: None,
         };
         store
             .reserve_external_receipt(store.snapshot().unwrap().revision, pending.clone())

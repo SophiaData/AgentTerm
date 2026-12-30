@@ -10,7 +10,8 @@ use serde::Serialize;
 
 use super::{
     Artifact, Assignment, AttemptEvent, AttemptState, AuthorizationRecord, Document,
-    EVIDENCE_CHECKER_VERSION, ExternalReceipt, FILE_LIMIT, ProcessIdentity, SessionLink,
+    EVIDENCE_CHECKER_VERSION, ExternalReceipt, FILE_LIMIT, MANUAL_VERIFIED_FAILED,
+    MANUAL_VERIFIED_SUCCEEDED, ManualReconciliation, ProcessIdentity, SessionLink,
     TEAM_EVIDENCE_CHECKER_VERSION, TaskPlan, hash, invalid, io_error, safe_relative, text,
 };
 
@@ -101,6 +102,39 @@ pub(super) fn validate_external_receipt(receipt: &ExternalReceipt) -> Result<(),
         || !text(&receipt.detail, 4096)
         || !valid_sha(&receipt.artifact_binding_sha256)
         || receipt.recorded_at_ms == 0
+    {
+        return Err(invalid());
+    }
+    if let Some(manual_reconciliation) = &receipt.manual_reconciliation {
+        validate_manual_reconciliation(manual_reconciliation)?;
+        if receipt.status != "UNKNOWN"
+            || receipt.verified_execution
+            || manual_reconciliation.recorded_at_ms < receipt.recorded_at_ms
+        {
+            return Err(invalid());
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_manual_reconciliation_input(
+    result: &str,
+    basis: &str,
+) -> Result<(), String> {
+    if !matches!(result, MANUAL_VERIFIED_SUCCEEDED | MANUAL_VERIFIED_FAILED) {
+        return Err("人工核实结论无效，只接受明确的人工成功或失败结论".into());
+    }
+    if !text(basis, 4096) {
+        return Err("人工核实依据必须非空、不超过4096字节且不含禁止控制字符".into());
+    }
+    Ok(())
+}
+
+pub(super) fn validate_manual_reconciliation(
+    reconciliation: &ManualReconciliation,
+) -> Result<(), String> {
+    if validate_manual_reconciliation_input(&reconciliation.result, &reconciliation.basis).is_err()
+        || reconciliation.recorded_at_ms == 0
     {
         return Err(invalid());
     }
