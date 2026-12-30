@@ -8,13 +8,15 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
+use super::diagnostic::document_involves_diagnostics;
 use super::{
     Artifact, Assignment, AttemptEvent, AttemptState, AuthorizationRecord, DiagnosticReportRecord,
     Document, EVIDENCE_CHECKER_VERSION, EvidenceGate, ExternalReceipt, FILE_LIMIT,
     MANUAL_VERIFIED_FAILED, MANUAL_VERIFIED_SUCCEEDED, ManualDecisionKind, ManualReconciliation,
     ManualReleaseDecision, ProcessIdentity, ReadonlyQueryEvidenceOrigin,
-    ReadonlyQueryEvidenceRegistration, SessionLink, TEAM_EVIDENCE_CHECKER_VERSION, TaskPlan,
-    TaskSourceIdentity, hash, invalid, io_error, safe_relative, text,
+    ReadonlyQueryEvidenceRegistration, ReadonlyQueryRefreshCheck, SessionLink,
+    TEAM_EVIDENCE_CHECKER_VERSION, TaskPlan, TaskSourceIdentity, hash, invalid, io_error,
+    safe_relative, text,
 };
 
 fn valid_sha(value: &str) -> bool {
@@ -99,6 +101,22 @@ struct TeamReviewInput<'a> {
     reply: Option<&'a str>,
 }
 
+#[derive(Serialize)]
+struct TeamReviewInputV2<'a> {
+    version: u32,
+    plan: &'a TaskPlan,
+    source: &'a Option<TaskSourceIdentity>,
+    events: Vec<&'a AttemptEvent>,
+    artifacts: &'a [Artifact],
+    authorizations: &'a [AuthorizationRecord],
+    external_receipts: &'a [ExternalReceipt],
+    readonly_query_evidence: &'a [ReadonlyQueryEvidenceRegistration],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    readonly_query_refresh_checks: Option<&'a [ReadonlyQueryRefreshCheck]>,
+    diagnostic_reports: &'a [DiagnosticReportRecord],
+    reply: Option<&'a str>,
+}
+
 /// Canonical digest of everything the final reviewer is allowed to rely on:
 /// immutable plan, complete prior event prefix, registered artifact manifest
 /// and the optional reply that started this review attempt.
@@ -119,6 +137,49 @@ pub(crate) fn team_review_input_sha256(
         reply,
     };
     Ok(hash(&serde_json::to_vec(&input).map_err(io_error)?))
+}
+
+pub(crate) fn team_review_input_sha256_v2(
+    document: &Document,
+    before_sequence: u64,
+    reply: Option<&str>,
+) -> Result<String, String> {
+    let events = document
+        .events
+        .iter()
+        .filter(|event| event.sequence < before_sequence)
+        .collect();
+    let input = TeamReviewInputV2 {
+        version: 2,
+        plan: &document.plan,
+        source: &document.source,
+        events,
+        artifacts: &document.artifacts,
+        authorizations: &document.authorizations,
+        external_receipts: &document.external_receipts,
+        readonly_query_evidence: &document.readonly_query_evidence,
+        readonly_query_refresh_checks: (!document.readonly_query_refresh_checks.is_empty())
+            .then_some(document.readonly_query_refresh_checks.as_slice()),
+        diagnostic_reports: &document.diagnostic_reports,
+        reply,
+    };
+    Ok(hash(&serde_json::to_vec(&input).map_err(io_error)?))
+}
+
+pub(super) fn team_review_input_matches(
+    document: &Document,
+    before_sequence: u64,
+    reply: Option<&str>,
+    bound: &str,
+) -> bool {
+    if document_involves_diagnostics(document) {
+        return team_review_input_sha256_v2(document, before_sequence, reply)
+            .is_ok_and(|current| current == bound);
+    }
+    team_review_input_sha256_v2(document, before_sequence, reply)
+        .is_ok_and(|current| current == bound)
+        || team_review_input_sha256(document, before_sequence, reply)
+            .is_ok_and(|current| current == bound)
 }
 
 pub(super) fn validate_authorization(record: &AuthorizationRecord) -> Result<(), String> {
@@ -230,6 +291,43 @@ fn validate_query_registration(
     }
 }
 
+fn validate_query_refresh_check(
+    check: &ReadonlyQueryRefreshCheck,
+    document: &Document,
+    artifact_positions: &std::collections::HashMap<&str, usize>,
+    registrations: &std::collections::HashMap<&str, &ReadonlyQueryEvidenceRegistration>,
+) -> Result<(), String> {
+    if !valid_sha(&check.parent_artifact_id)
+        || !valid_sha(&check.artifact_id)
+        || check.parent_artifact_id == check.artifact_id
+        || !crate::data_mcp::valid_job_code(&check.job_code)
+        || registrations.contains_key(check.parent_artifact_id.as_str())
+        || registrations.contains_key(check.artifact_id.as_str())
+    {
+        return Err(invalid());
+    }
+    let parent_position = *artifact_positions
+        .get(check.parent_artifact_id.as_str())
+        .ok_or_else(invalid)?;
+    let artifact_position = *artifact_positions
+        .get(check.artifact_id.as_str())
+        .ok_or_else(invalid)?;
+    if parent_position >= artifact_position {
+        return Err(invalid());
+    }
+    for artifact_id in [&check.parent_artifact_id, &check.artifact_id] {
+        let artifact = document
+            .artifacts
+            .iter()
+            .find(|artifact| artifact.id == *artifact_id)
+            .ok_or_else(invalid)?;
+        if artifact.relative_path != format!("agentterm-readonly-query-{}.json", artifact.sha256) {
+            return Err(invalid());
+        }
+    }
+    Ok(())
+}
+
 fn validate_diagnostic_report_record(
     record: &DiagnosticReportRecord,
     document: &Document,
@@ -275,6 +373,9 @@ fn validate_diagnostic_report_record(
 }
 
 pub(super) fn evidence_valid_document(document: &Document, checker_version: &str) -> bool {
+    if checker_version == EVIDENCE_CHECKER_VERSION && document_involves_diagnostics(document) {
+        return false;
+    }
     let Some(evidence) = &document.evidence else {
         return false;
     };
@@ -682,8 +783,7 @@ pub(super) fn team_chain_valid(document: &Document) -> bool {
     if !valid_sha(bound) {
         return false;
     }
-    team_review_input_sha256(document, start.sequence, team.reply.as_deref())
-        .is_ok_and(|current| current == bound)
+    team_review_input_matches(document, start.sequence, team.reply.as_deref(), bound)
 }
 
 pub(super) fn validate_event(event: &AttemptEvent, plan: &TaskPlan) -> Result<(), String> {
@@ -773,6 +873,7 @@ pub(super) fn validate_document(document: &Document) -> Result<(), String> {
         || document.external_receipts.len() > 64
         || document.session_link_history.len() > 32
         || document.readonly_query_evidence.len() > 32
+        || document.readonly_query_refresh_checks.len() > 32
         || document.diagnostic_reports.len() > 32
         || document.manual_decisions.len() > 32
         || (document.manual_decisions.len() == 32
@@ -822,8 +923,9 @@ pub(super) fn validate_document(document: &Document) -> Result<(), String> {
         }
     }
     let mut ids = std::collections::HashSet::new();
+    let mut artifact_positions = std::collections::HashMap::new();
     let mut versions = std::collections::HashMap::new();
-    for artifact in &document.artifacts {
+    for (index, artifact) in document.artifacts.iter().enumerate() {
         let next = versions.entry(&artifact.relative_path).or_insert(0_u64);
         *next += 1;
         if !safe_relative(&artifact.relative_path)
@@ -841,6 +943,7 @@ pub(super) fn validate_document(document: &Document) -> Result<(), String> {
         {
             return Err(invalid());
         }
+        artifact_positions.insert(artifact.id.as_str(), index);
     }
     let mut authorization_ids = std::collections::HashSet::new();
     let mut authorization_keys = std::collections::HashSet::new();
@@ -884,6 +987,16 @@ pub(super) fn validate_document(document: &Document) -> Result<(), String> {
             .insert(registration.artifact_id.as_str(), registration)
             .is_some()
         {
+            return Err(invalid());
+        }
+    }
+    let mut refresh_pairs = std::collections::HashSet::new();
+    for refresh in &document.readonly_query_refresh_checks {
+        validate_query_refresh_check(refresh, document, &artifact_positions, &registrations)?;
+        if !refresh_pairs.insert((
+            refresh.parent_artifact_id.as_str(),
+            refresh.artifact_id.as_str(),
+        )) {
             return Err(invalid());
         }
     }

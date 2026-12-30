@@ -4,7 +4,7 @@ use super::{
     TaskHistoryEvidenceState, TaskHistoryManualDecisionState, TaskLedgerState,
 };
 use crate::projects::ProjectStore;
-use crate::sessions::SessionInfo;
+use crate::sessions::{SessionInfo, SessionManager};
 use crate::task_dispatch::{ActiveDispatch, validate_controlled_dispatch};
 use crate::task_document::{
     AttemptEvent, AttemptState, AuthorizationRecord, DiagnosticReportInput, Document,
@@ -13,7 +13,7 @@ use crate::task_document::{
     StopEvidence, TEAM_EVIDENCE_CHECKER_VERSION, TaskPlan, TeamRecord,
 };
 use crate::task_ledger::{ActiveTask, Phase, Snapshot};
-use crate::task_relay::Cli;
+use crate::task_relay::{Cli, Plan as RelayPlan, Ticket};
 use agentterm_core::automation::{
     ManagedCli, ParallelWorkflowAssignment, ParallelWorkflowDispatch, WorkflowBudgets,
     WorkflowDispatch,
@@ -95,7 +95,7 @@ fn configured() -> (WorkbenchFixture, TaskLedgerState, ProjectStore, String) {
     state.configure(directory.join("ledger.log")).unwrap();
     state.ledger().unwrap().initialize().unwrap();
     let projects = ProjectStore::default();
-    let project = projects.add(&root.to_string_lossy()).unwrap();
+    let project = projects.add(&directory.to_string_lossy()).unwrap();
     (WorkbenchFixture(directory), state, projects, project.id)
 }
 
@@ -357,6 +357,58 @@ fn ordinary_document_change_does_not_drop_query_evidence_job_code() {
     assert!(message.contains("job-command-1"), "{message}");
     assert!(message.contains("禁止重放"), "{message}");
     assert!(!message.contains("Bearer"), "{message}");
+}
+
+#[test]
+fn legacy_query_refresh_records_controlled_check_idempotently() {
+    let (_fixture, state, projects, project) = configured();
+    let workbench = state.create_task(&projects, input(project)).unwrap();
+    let task_id = workbench.ledger.active.as_ref().unwrap().task_id.clone();
+    let store = state.document_store(&task_id, 1).unwrap();
+    let mut legacy = diagnostic_evidence("ERROR", None);
+    legacy.error = None;
+    let legacy_content = crate::data_mcp::evidence_json(&legacy).unwrap();
+    let digest = format!(
+        "{:x}",
+        <sha2::Sha256 as sha2::Digest>::digest(legacy_content.as_bytes())
+    );
+    let legacy_document = store
+        .write_text_artifact(
+            &format!("agentterm-readonly-query-{digest}.json"),
+            "旧异常查询证据",
+            &legacy_content,
+        )
+        .unwrap();
+    let legacy_id = legacy_document.artifacts[0].id.clone();
+
+    let completed = diagnostic_evidence("SUCCESS", Some(3));
+    assert!(
+        state
+            .store_readonly_query_evidence(&task_id, 1, &completed, Some(&legacy_id), false)
+            .unwrap()
+    );
+    let after = store.snapshot().unwrap();
+    assert!(after.readonly_query_evidence.is_empty());
+    assert_eq!(after.readonly_query_refresh_checks.len(), 1);
+    let check = &after.readonly_query_refresh_checks[0];
+    assert_eq!(check.parent_artifact_id, legacy_id);
+    assert_eq!(check.job_code, "job-command-1");
+    let refreshed_id = after
+        .artifacts
+        .iter()
+        .find(|artifact| artifact.id != legacy_id && artifact.relative_path.ends_with(".json"))
+        .unwrap()
+        .id
+        .clone();
+    assert_eq!(check.artifact_id, refreshed_id);
+
+    let revision = after.revision;
+    assert!(
+        !state
+            .store_readonly_query_evidence(&task_id, 1, &completed, Some(&legacy_id), false)
+            .unwrap()
+    );
+    assert_eq!(store.snapshot().unwrap().revision, revision);
 }
 
 #[test]
@@ -2504,6 +2556,7 @@ fn controlled_dispatch_fixture(link: Option<SessionLink>) -> (Snapshot, Document
             authorizations: Vec::new(),
             external_receipts: Vec::new(),
             readonly_query_evidence: Vec::new(),
+            readonly_query_refresh_checks: Vec::new(),
             diagnostic_reports: Vec::new(),
             manual_decisions: Vec::new(),
         },
@@ -2711,6 +2764,138 @@ fn controlled_dispatch_rejects_stale_revision_cross_project_and_unsupported_tool
         .unwrap_err()
         .contains("暂不支持")
     );
+}
+
+#[test]
+fn controlled_dispatch_precheck_and_activation_reject_diagnostic_documents() {
+    let (_workdir, state, projects, project) = configured();
+    let created = state
+        .create_task(&projects, input(project.clone()))
+        .unwrap();
+    let task_id = created.ledger.active.unwrap().task_id;
+    let ledger_revision = created.ledger.revision;
+    let store = state.document_store(&task_id, 1).unwrap();
+    let before = store.snapshot().unwrap();
+    let (with_query, changed) = store
+        .record_query_evidence_without_notification(
+            before.revision,
+            &diagnostic_evidence("RUNNING", None),
+            None,
+        )
+        .unwrap();
+    assert!(changed);
+
+    let runtime = state.runtime.lock_active();
+    let sessions = SessionManager::default();
+    let precheck = state
+        .prepare_controlled_dispatch_holding_runtime(
+            &runtime,
+            &sessions,
+            &task_id,
+            1,
+            ledger_revision,
+            "missing-session",
+        )
+        .err()
+        .expect("预检应拒绝诊断文档");
+    assert!(precheck.contains("自动拆解并派发"), "{precheck}");
+    drop(runtime);
+
+    let ticket = Ticket {
+        task_id: task_id.clone(),
+        owner_id: state.owner_id.clone(),
+        generation: 1,
+        revision: ledger_revision,
+    };
+    let plan = RelayPlan {
+        project_dir: std::path::PathBuf::from(&project).canonicalize().unwrap(),
+        goal: with_query.plan.goal.clone(),
+        worker: Cli::Claude,
+        reviewer: Cli::Claude,
+        timeout: std::time::Duration::from_secs(5),
+    };
+    let runtime = state.runtime.lock_active();
+    let activation = state
+        .start_controlled_dispatch_holding_runtime(runtime, ticket, plan, store)
+        .unwrap_err();
+    assert!(activation.contains("自动拆解并派发"), "{activation}");
+    assert!(state.runtime.lock_active().is_none());
+}
+
+#[test]
+fn legacy_evidence_with_added_diagnostics_cannot_complete_but_can_be_ended_manually() {
+    let (_workdir, state, projects, project) = configured();
+    let created = state.create_task(&projects, input(project)).unwrap();
+    let task_id = created.ledger.active.unwrap().task_id;
+    let store = state.document_store(&task_id, 1).unwrap();
+    let legacy = record_legacy_complete(&store);
+    let (with_query, changed) = store
+        .record_query_evidence_without_notification(
+            legacy.revision,
+            &diagnostic_evidence("RUNNING", None),
+            None,
+        )
+        .unwrap();
+    assert!(changed);
+    assert!(!store.evidence_valid_for_document(&with_query));
+    assert!(
+        store
+            .record_evidence(EVIDENCE_CHECKER_VERSION, true, true)
+            .is_err()
+    );
+
+    let waiting = state
+        .ledger()
+        .unwrap()
+        .set_phase(&state.owner_id, &task_id, 1, 1, Phase::WaitingInput)
+        .unwrap();
+    let before_document = store.snapshot().unwrap();
+    let rejected = state
+        .release_completed(&task_id, 1, waiting.revision, before_document.revision)
+        .unwrap_err();
+    assert!(rejected.contains("独立证据"), "{rejected}");
+
+    let ended = state
+        .manual_end(&task_id, 1, waiting.revision, before_document.revision)
+        .unwrap();
+    assert!(ended.ledger.active.is_none());
+}
+
+#[test]
+fn legacy_team_pass_with_added_diagnostics_requires_review_but_can_be_ended_manually() {
+    let (_workdir, state, projects, project) = configured();
+    let created = state.create_task(&projects, input(project)).unwrap();
+    let task_id = created.ledger.active.unwrap().task_id;
+    let store = state.document_store(&task_id, 1).unwrap();
+    let legacy_team = complete_team_document(&store, 1, Some(exited_process_identity()));
+    assert!(store.evidence_valid_for_document(&legacy_team));
+    let (with_query, changed) = store
+        .record_query_evidence_without_notification(
+            legacy_team.revision,
+            &diagnostic_evidence("RUNNING", None),
+            None,
+        )
+        .unwrap();
+    assert!(changed);
+    assert!(crate::task_document::document_involves_diagnostics(
+        &with_query
+    ));
+    assert!(!store.evidence_valid_for_document(&with_query));
+
+    let waiting = state
+        .ledger()
+        .unwrap()
+        .set_phase(&state.owner_id, &task_id, 1, 1, Phase::WaitingInput)
+        .unwrap();
+    let before_document = store.snapshot().unwrap();
+    let rejected = state
+        .release_completed(&task_id, 1, waiting.revision, before_document.revision)
+        .unwrap_err();
+    assert!(rejected.contains("独立证据"), "{rejected}");
+    let ended = state
+        .manual_end(&task_id, 1, waiting.revision, before_document.revision)
+        .unwrap();
+    assert!(ended.ledger.active.is_none());
 }
 
 #[test]
