@@ -1250,14 +1250,12 @@ impl DaemonPtySessions {
                         state.info.reattach_notice = Some(if replay_gap {
                             format!(
                                 "后台会话停止未确认，且回放窗口已裁剪并丢失前缀；当前仅恢复尾部窗口 {}..{}，输入持续封锁，请核对缺失输出",
-                                snapshot.session.replay_start_offset,
-                                snapshot.session.offset
+                                snapshot.session.replay_start_offset, snapshot.session.offset
                             )
                         } else {
                             format!(
                                 "后台会话停止未确认，输入持续封锁；当前恢复尾部窗口 {}..{}，仍需等待停止确认",
-                                snapshot.session.replay_start_offset,
-                                snapshot.session.offset
+                                snapshot.session.replay_start_offset, snapshot.session.offset
                             )
                         });
                     }
@@ -1741,9 +1739,8 @@ impl DaemonPtySessions {
         }
 
         let window_start = snapshot.session.replay_start_offset;
-        let covered_offset = state.raw_offset.max(state.checkpoint.output_offset);
-        let replay_gap = state.info.replay_gap.unwrap_or(false) || covered_offset < window_start;
         let boundary_gap = state.raw_offset < window_start;
+        let replay_gap = state.info.replay_gap.unwrap_or(false) || boundary_gap;
         let delta_start = state.raw_offset.max(window_start);
         let delta_index = usize::try_from(delta_start - window_start)
             .map_err(|_| "停止快照窗口偏移超出可寻址范围".to_string())?;
@@ -2154,7 +2151,7 @@ fn mark_unresolved_stop(session: &Arc<DaemonSession>, reason: &str) {
     ));
     state.checkpoint.lifecycle_state = DaemonCheckpointLifecycle::Unknown;
     state.checkpoint.lifecycle_ended_at_ms = None;
-    state.checkpoint.error_summary = Some(safe_error_summary(reason));
+    state.checkpoint.error_summary = safe_error_summary(reason);
     state.checkpoint.output_offset = state.checkpoint.output_offset.max(state.raw_offset);
     session.shared.changed.notify_all();
 }
@@ -3724,8 +3721,7 @@ mod tests {
             replay_start_offset: 0,
             replay: b"part",
         });
-        backend.snapshot_state.lock().unwrap().stop_error =
-            Some("STOP_UNCONFIRMED".to_string());
+        backend.snapshot_state.lock().unwrap().stop_error = Some("STOP_UNCONFIRMED".to_string());
         let sessions = DaemonPtySessions::with_backend(backend.clone());
         sessions.configure_checkpoint(store.clone()).unwrap();
         let sink = RecordingSink::new();
@@ -3771,31 +3767,22 @@ mod tests {
     }
 
     #[test]
-    fn stop_after_reattached_stop_failed_marks_trimmed_tail_window_as_gap() {
-        let (store, _) = checkpoint_store("stop-failed-trimmed");
-        store
-            .replace(
-                0,
-                vec![checkpoint_for(
-                    "session-stop-failed-trimmed",
-                    Some(42),
-                    4_100,
-                    4,
-                )],
-            )
-            .unwrap();
+    fn stop_after_reattached_unknown_marks_trimmed_tail_window_as_gap() {
+        let (store, _) = checkpoint_store("stop-unknown-trimmed");
+        let mut item = checkpoint_for("session-stop-unknown-trimmed", Some(42), 4_100, 7);
+        item.tool_id = "dsh".to_string();
+        item.tool_name = "DSH".to_string();
+        store.replace(0, vec![item]).unwrap();
         let backend = FakeBackend::new(b"part".to_vec());
         backend.configure_session(SessionFixture {
-            session_id: "session-stop-failed-trimmed",
-            state: BackgroundPtyState::StopFailed,
+            session_id: "session-stop-unknown-trimmed",
+            state: BackgroundPtyState::Running,
             pid: 42,
             created_at_ms: 4_100,
             output_offset: 4,
             replay_start_offset: 0,
             replay: b"part",
         });
-        backend.snapshot_state.lock().unwrap().stop_error =
-            Some("STOP_UNCONFIRMED".to_string());
         let sessions = DaemonPtySessions::with_backend(backend.clone());
         sessions.configure_checkpoint(store.clone()).unwrap();
         let sink = RecordingSink::new();
@@ -3814,13 +3801,13 @@ mod tests {
             snapshot.stop_error = None;
         }
 
-        sessions.stop("session-stop-failed-trimmed").unwrap();
+        sessions.stop("session-stop-unknown-trimmed").unwrap();
         let snapshot = sessions
-            .snapshot("session-stop-failed-trimmed")
+            .snapshot("session-stop-unknown-trimmed")
             .unwrap()
             .unwrap();
-        assert_eq!(snapshot.data, "partail");
-        assert_eq!(snapshot.offset, 7);
+        assert_eq!(snapshot.data, "ail");
+        assert_eq!(snapshot.offset, 3);
         assert_eq!(snapshot.replay_gap, Some(true));
         let notice = snapshot.reattach_notice.unwrap();
         assert!(notice.contains("裁剪"), "{notice}");
@@ -3830,7 +3817,7 @@ mod tests {
         assert_eq!(ends[0].output_bytes, Some(9));
         let (_, saved) = store.snapshot().unwrap();
         assert_eq!(saved[0].output_offset, 9);
-        sessions.forget("session-stop-failed-trimmed").unwrap();
+        sessions.forget("session-stop-unknown-trimmed").unwrap();
     }
 
     #[test]
@@ -3857,8 +3844,7 @@ mod tests {
             replay_start_offset: 0,
             replay: b"part",
         });
-        backend.snapshot_state.lock().unwrap().stop_error =
-            Some("STOP_UNCONFIRMED".to_string());
+        backend.snapshot_state.lock().unwrap().stop_error = Some("STOP_UNCONFIRMED".to_string());
         let sessions = DaemonPtySessions::with_backend(backend.clone());
         sessions.configure_checkpoint(store.clone()).unwrap();
         let sink = RecordingSink::new();
@@ -3875,12 +3861,9 @@ mod tests {
             snapshot.exit_reason = Some("stopped".to_string());
             snapshot.stop_error = None;
         }
-        *backend.snapshot_response_session_id.lock().unwrap() =
-            Some("other-session".to_string());
+        *backend.snapshot_response_session_id.lock().unwrap() = Some("other-session".to_string());
 
-        let error = sessions
-            .stop("session-stop-failed-untrusted")
-            .unwrap_err();
+        let error = sessions.stop("session-stop-failed-untrusted").unwrap_err();
         assert!(error.contains("无法恢复最终尾部输出"), "{error}");
         assert!(sink.exits().is_empty());
         assert!(sink.history_ends().is_empty());
