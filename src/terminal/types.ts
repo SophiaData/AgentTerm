@@ -5,6 +5,8 @@ export type SessionInfo = {
   projectPath: string;
   title?: string | null;
   cliSessionId?: string | null;
+  scheduleTaskAvailable?: boolean;
+  daemonFailureReason?: string;
 };
 
 export type SessionExit = {

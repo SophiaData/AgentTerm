@@ -197,6 +197,22 @@ export default function SessionPanel({
           >
             {agentBadgeLabel(session.toolId, session.toolName)}
           </span>
+          {session.scheduleTaskAvailable === false ? (
+            <span
+              className="badge badge-attention"
+              title="该会话由后台 daemon 承载，未注入 schedule_task 定时任务工具"
+            >
+              定时任务不可用
+            </span>
+          ) : null}
+          {session.daemonFailureReason ? (
+            <span
+              className="badge badge-attention"
+              title={session.daemonFailureReason}
+            >
+              后台状态待核实
+            </span>
+          ) : null}
           <span
             className={`badge ${
               !running
