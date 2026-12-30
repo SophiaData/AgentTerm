@@ -185,6 +185,7 @@ function blockedTeamView(): WorkbenchView {
     teamPlannerReported,
     teamAgentBlocked,
   ];
+  current.allProcessesExited = true;
   return current;
 }
 function teamReplyEvent(
@@ -884,6 +885,9 @@ describe("task workbench", () => {
   it("offers an explicit completed-task release and launch-uncertain manual exit", () => {
     const completed = view();
     completed.ledger.active!.phase = "waitingInput";
+    completed.document!.events = [start];
+    completed.evidenceValid = true;
+    completed.allProcessesExited = true;
     const completedHtml = renderToStaticMarkup(
       <TaskCard view={completed} busy={false} preview={null} {...callbacks} />,
     );
@@ -907,7 +911,24 @@ describe("task workbench", () => {
     const uncertainHtml = renderToStaticMarkup(
       <TaskCard view={uncertain} busy={false} preview={null} {...callbacks} />,
     );
-    expect(uncertainHtml).toContain("人工核实并结束任务");
+    expect(uncertainHtml).not.toContain("人工核实并结束任务");
+    expect(uncertainHtml).toContain("重新核对");
+
+    uncertain.recovery = {
+      attempts: [
+        {
+          ...uncertain.recovery.attempts[0],
+          observation: "exited",
+          safeToResume: true,
+        },
+      ],
+      allExited: true,
+    };
+    expect(
+      renderToStaticMarkup(
+        <TaskCard view={uncertain} busy={false} preview={null} {...callbacks} />,
+      ),
+    ).toContain("人工核实并结束任务");
   });
   it("recovered reservations remain undispatched and can be cancelled by their owner", () => {
     const current = view();
@@ -935,6 +956,7 @@ describe("task workbench", () => {
     const current = view();
     current.ledger.active!.phase = "recoveredReserved";
     current.document!.events = [{ ...start, team: { assignments: [] } }];
+    current.allProcessesExited = true;
     const html = renderToStaticMarkup(
       <TaskCard view={current} busy={false} preview={null} {...callbacks} />,
     );
@@ -2038,9 +2060,18 @@ describe("task workbench", () => {
       return vi.fn();
     });
     const initial = view();
+    initial.document!.events = [start];
+    initial.evidenceValid = true;
+    initial.allProcessesExited = true;
     const documentChanged = view();
+    documentChanged.document!.events = [start];
+    documentChanged.evidenceValid = true;
+    documentChanged.allProcessesExited = true;
     documentChanged.document!.revision = 5;
     const ledgerChanged = view();
+    ledgerChanged.document!.events = [start];
+    ledgerChanged.evidenceValid = true;
+    ledgerChanged.allProcessesExited = true;
     ledgerChanged.ledger.revision = 6;
     ledgerChanged.document!.revision = 5;
     invoke
@@ -2472,5 +2503,258 @@ describe("task workbench", () => {
     expect(liveReportedHtml).not.toContain(
       "当前步骤已回报，但流程当前没有在运行",
     );
+  });
+  it("keeps legacy recovered dispatch available alongside explicit manual end", () => {
+    const current = linkedReserved();
+    current.ledger.active!.phase = "recoveredReserved";
+    current.document!.events = [start, end];
+    current.allProcessesExited = true;
+    current.evidenceValid = false;
+    const html = renderToStaticMarkup(
+      <TaskCard
+        view={current}
+        busy={false}
+        preview={null}
+        {...callbacks}
+        currentSession={linkedSession}
+      />,
+    );
+    expect(html).toContain("开始受控执行");
+    expect(html).toContain("人工结束并释放任务");
+  });
+  it("binds complete confirmation to ledger and document revisions", async () => {
+    const initial = view();
+    initial.document!.events = [start];
+    initial.evidenceValid = true;
+    initial.allProcessesExited = true;
+    const released = view();
+    released.ledger.revision = 6;
+    released.ledger.active = null;
+    released.document = null;
+    invoke
+      .mockResolvedValueOnce(initial)
+      .mockResolvedValueOnce(released)
+      .mockResolvedValueOnce(released);
+    try {
+      await act(async () => {
+        render(workbenchElement());
+      });
+      await waitFor(() =>
+        expect(
+          screen.getByRole("button", { name: "确认完成并释放任务" }),
+        ).toBeTruthy(),
+      );
+      fireEvent.click(
+        screen.getByRole("button", { name: "确认完成并释放任务" }),
+      );
+      fireEvent.click(
+        screen.getByRole("button", { name: "确认完成并释放" }),
+      );
+      await waitFor(() =>
+        expect(invoke).toHaveBeenCalledWith("release_completed_task", {
+          taskId: "task-1",
+          generation: 1,
+          expectedRevision: 5,
+          expectedDocumentRevision: 4,
+        }),
+      );
+      expect(invoke).toHaveBeenCalledTimes(3);
+    } finally {
+      cleanup();
+      invoke.mockReset();
+    }
+  });
+  it("sends an explicit manual end command with both revisions", async () => {
+    const initial = blockedTeamView();
+    initial.evidenceValid = false;
+    const released = view();
+    released.ledger.revision = 6;
+    released.ledger.active = null;
+    released.document = null;
+    invoke
+      .mockResolvedValueOnce(initial)
+      .mockResolvedValueOnce(released)
+      .mockResolvedValueOnce(released);
+    try {
+      await act(async () => {
+        render(workbenchElement());
+      });
+      await waitFor(() =>
+        expect(
+          screen.getByRole("button", { name: "人工结束并释放任务" }),
+        ).toBeTruthy(),
+      );
+      fireEvent.click(
+        screen.getByRole("button", { name: "人工结束并释放任务" }),
+      );
+      fireEvent.click(
+        screen.getByRole("button", { name: "确认人工结束并释放" }),
+      );
+      await waitFor(() =>
+        expect(invoke).toHaveBeenCalledWith("manual_end_task", {
+          taskId: "task-1",
+          generation: 1,
+          expectedRevision: 5,
+          expectedDocumentRevision: 4,
+        }),
+      );
+      expect(invoke).not.toHaveBeenCalledWith(
+        "release_completed_task",
+        expect.anything(),
+      );
+      expect(invoke).toHaveBeenCalledTimes(3);
+    } finally {
+      cleanup();
+      invoke.mockReset();
+    }
+  });
+  it("invalidates complete confirmation when evidence changes at the same revision", async () => {
+    const initial = view();
+    initial.document!.events = [start];
+    initial.evidenceValid = true;
+    initial.allProcessesExited = true;
+    const stale = view();
+    stale.document!.events = [start];
+    stale.evidenceValid = false;
+    stale.allProcessesExited = true;
+    invoke.mockResolvedValueOnce(initial).mockResolvedValueOnce(stale);
+    try {
+      await act(async () => {
+        render(workbenchElement());
+      });
+      await waitFor(() =>
+        expect(
+          screen.getByRole("button", { name: "确认完成并释放任务" }),
+        ).toBeTruthy(),
+      );
+      fireEvent.click(
+        screen.getByRole("button", { name: "确认完成并释放任务" }),
+      );
+      expect(screen.getByText("确认任务已完成并释放占用？")).toBeTruthy();
+      await act(async () => {
+        window.dispatchEvent(new Event("focus"));
+      });
+      await waitFor(() =>
+        expect(screen.queryByText("确认任务已完成并释放占用？")).toBeNull(),
+      );
+      expect(
+        screen.getByRole("button", { name: "人工结束并释放任务" }),
+      ).toBeTruthy();
+      expect(invoke).not.toHaveBeenCalledWith(
+        "release_completed_task",
+        expect.anything(),
+      );
+      expect(invoke).not.toHaveBeenCalledWith(
+        "manual_end_task",
+        expect.anything(),
+      );
+    } finally {
+      cleanup();
+      invoke.mockReset();
+    }
+  });
+  it("invalidates complete confirmation when process exit evidence changes at the same revision", async () => {
+    const initial = view();
+    initial.document!.events = [start];
+    initial.evidenceValid = true;
+    initial.allProcessesExited = true;
+    const stale = view();
+    stale.document!.events = [start];
+    stale.evidenceValid = true;
+    stale.allProcessesExited = false;
+    invoke.mockResolvedValueOnce(initial).mockResolvedValueOnce(stale);
+    try {
+      await act(async () => {
+        render(workbenchElement());
+      });
+      await waitFor(() =>
+        expect(
+          screen.getByRole("button", { name: "确认完成并释放任务" }),
+        ).toBeTruthy(),
+      );
+      fireEvent.click(
+        screen.getByRole("button", { name: "确认完成并释放任务" }),
+      );
+      expect(screen.getByText("确认任务已完成并释放占用？")).toBeTruthy();
+      await act(async () => {
+        window.dispatchEvent(new Event("focus"));
+      });
+      await waitFor(() =>
+        expect(screen.queryByText("确认任务已完成并释放占用？")).toBeNull(),
+      );
+      expect(
+        screen.getByRole("button", { name: "重新核对" }),
+      ).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "人工结束并释放任务" })).toBeNull();
+      expect(invoke).not.toHaveBeenCalledWith(
+        "release_completed_task",
+        expect.anything(),
+      );
+      expect(invoke).not.toHaveBeenCalledWith(
+        "manual_end_task",
+        expect.anything(),
+      );
+    } finally {
+      cleanup();
+      invoke.mockReset();
+    }
+  });
+  it("hides manual end while an UNKNOWN external receipt remains unresolved", () => {
+    const current = blockedTeamView();
+    current.evidenceValid = false;
+    current.document!.externalReceipts = [
+      {
+        receiptId: "receipt-pending",
+        operationKind: "teambition_create",
+        externalSystem: "teambition",
+        externalObject: "task-1",
+        action: "create",
+        authorizationId: "auth-1",
+        idempotencyKey: "request-1",
+        status: "UNKNOWN",
+        detail: "结果待核实",
+        artifactBindingSha256: "a".repeat(64),
+        recordedAtMs: 1,
+        awaitingResult: true,
+      },
+    ];
+    const html = renderToStaticMarkup(
+      <TaskCard view={current} busy={false} preview={null} {...callbacks} />,
+    );
+    expect(html).not.toContain("人工结束并释放任务");
+    expect(html).toContain("重新核对");
+    expect(html).toContain("存在尚未核实的 UNKNOWN 外部回执");
+  });
+  it("keeps the backend reason when manual end is refused", async () => {
+    const initial = blockedTeamView();
+    initial.evidenceValid = false;
+    invoke
+      .mockResolvedValueOnce(initial)
+      .mockRejectedValueOnce(new Error("存在尚未核实的 UNKNOWN 外部回执"))
+      .mockResolvedValueOnce(initial);
+    try {
+      await act(async () => {
+        render(workbenchElement());
+      });
+      await waitFor(() =>
+        expect(
+          screen.getByRole("button", { name: "人工结束并释放任务" }),
+        ).toBeTruthy(),
+      );
+      fireEvent.click(
+        screen.getByRole("button", { name: "人工结束并释放任务" }),
+      );
+      fireEvent.click(
+        screen.getByRole("button", { name: "确认人工结束并释放" }),
+      );
+      await waitFor(() =>
+        expect(
+          screen.getByText("存在尚未核实的 UNKNOWN 外部回执"),
+        ).toBeTruthy(),
+      );
+    } finally {
+      cleanup();
+      invoke.mockReset();
+    }
   });
 });

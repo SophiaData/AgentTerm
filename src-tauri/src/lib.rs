@@ -170,6 +170,7 @@ pub fn run() {
             task_commands::recover_main_task_reservation,
             task_commands::resume_main_task_after_recovery,
             task_commands::release_completed_task,
+            task_commands::manual_end_task,
             task_commands::workbench_snapshot,
             task_commands::task_history_list,
             task_commands::task_history_detail,

@@ -3,7 +3,8 @@ use crate::projects::ProjectStore;
 use crate::sessions::SessionInfo;
 use crate::task_dispatch::{ActiveDispatch, validate_controlled_dispatch};
 use crate::task_document::{
-    AttemptEvent, AttemptState, Document, EVIDENCE_CHECKER_VERSION, SessionLink, Step, TaskPlan,
+    AttemptEvent, AttemptState, Document, DocumentStore, EVIDENCE_CHECKER_VERSION, ProcessIdentity,
+    SessionLink, Step, StopEvidence, TaskPlan, TeamRecord, TEAM_EVIDENCE_CHECKER_VERSION,
 };
 use crate::task_ledger::{ActiveTask, Phase, Snapshot};
 use crate::task_relay::Cli;
@@ -784,6 +785,356 @@ fn exited_owner() -> String {
     format!("{pid}-1")
 }
 
+fn exited_process_identity() -> ProcessIdentity {
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        .arg("--list")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let pid = child.id();
+    assert!(child.wait().unwrap().success());
+    ProcessIdentity {
+        pid,
+        executable: std::env::current_exe()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned(),
+        start_token: None,
+    }
+}
+
+fn live_current_process_identity() -> ProcessIdentity {
+    let pid = std::process::id();
+    ProcessIdentity {
+        pid,
+        executable: std::env::current_exe()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned(),
+        start_token: crate::task_process::process_start_token(pid),
+    }
+}
+
+fn team_start_event(
+    generation: u64,
+    revision: u64,
+    role: &str,
+    step: &str,
+    team: TeamRecord,
+    process_identity: Option<ProcessIdentity>,
+) -> AttemptEvent {
+    let attempt_id = format!("{generation}:{revision}:{role}");
+    AttemptEvent {
+        id: format!("{attempt_id}:start"),
+        sequence: revision * 2,
+        attempt_id,
+        step_id: step.into(),
+        state: AttemptState::Running,
+        summary: "记录团队步骤执行意图".into(),
+        process_identity,
+        stop: None,
+        team: Some(team),
+    }
+}
+
+fn team_result_event(
+    generation: u64,
+    revision: u64,
+    role: &str,
+    step: &str,
+    state: AttemptState,
+    team: TeamRecord,
+) -> AttemptEvent {
+    let attempt_id = format!("{generation}:{revision}:{role}");
+    AttemptEvent {
+        id: format!("{attempt_id}:result"),
+        sequence: revision * 2 + 1,
+        attempt_id,
+        step_id: step.into(),
+        state,
+        summary: "团队步骤结果摘要".into(),
+        process_identity: None,
+        stop: Some(StopEvidence {
+            requested: false,
+            confirmed: true,
+            reason: "进程正常退出".into(),
+        }),
+        team: Some(team),
+    }
+}
+
+fn complete_team_document(
+    store: &DocumentStore,
+    generation: u64,
+    process_identity: Option<ProcessIdentity>,
+) -> Document {
+    store
+        .record(team_start_event(
+            generation,
+            2,
+            "2",
+            "planner",
+            TeamRecord::default(),
+            process_identity.clone(),
+        ))
+        .unwrap();
+    store
+        .record(team_result_event(
+            generation,
+            2,
+            "2",
+            "planner",
+            AttemptState::Reported,
+            TeamRecord {
+                assignments: vec![crate::task_document::Assignment {
+                    title: "唯一分工".into(),
+                    assignee: "执行者".into(),
+                    acceptance: "给出验证证据".into(),
+                }],
+                session_hash: Some("a".repeat(64)),
+                ..Default::default()
+            },
+        ))
+        .unwrap();
+    store
+        .record(team_start_event(
+            generation,
+            3,
+            "3",
+            "agent-1",
+            TeamRecord::default(),
+            process_identity.clone(),
+        ))
+        .unwrap();
+    store
+        .record(team_result_event(
+            generation,
+            3,
+            "3",
+            "agent-1",
+            AttemptState::Reported,
+            TeamRecord {
+                session_hash: Some("b".repeat(64)),
+                ..Default::default()
+            },
+        ))
+        .unwrap();
+    let prefix = store.snapshot().unwrap();
+    let bound = crate::task_document::team_review_input_sha256(&prefix, 8, None).unwrap();
+    store
+        .record(team_start_event(
+            generation,
+            4,
+            "7",
+            "team-reviewer",
+            TeamRecord {
+                input_sha256: Some(bound),
+                ..Default::default()
+            },
+            process_identity,
+        ))
+        .unwrap();
+    let passed = team_result_event(
+        generation,
+        4,
+        "7",
+        "team-reviewer",
+        AttemptState::Reported,
+        TeamRecord {
+            session_hash: Some("c".repeat(64)),
+            ..Default::default()
+        },
+    );
+    let mut rejected = passed.clone();
+    rejected.state = AttemptState::Unknown;
+    rejected.team = Some(TeamRecord::default());
+    let (document, accepted) = store
+        .record_team_review_result(passed, rejected, 8)
+        .unwrap();
+    assert!(accepted);
+    document
+}
+
+fn blocked_team_document(
+    store: &DocumentStore,
+    generation: u64,
+    result_state: AttemptState,
+) -> Document {
+    assert!(matches!(
+        result_state,
+        AttemptState::Blocked | AttemptState::Failed
+    ));
+    store
+        .record(team_start_event(
+            generation,
+            2,
+            "2",
+            "planner",
+            TeamRecord::default(),
+            Some(exited_process_identity()),
+        ))
+        .unwrap();
+    store
+        .record(team_result_event(
+            generation,
+            2,
+            "2",
+            "planner",
+            AttemptState::Reported,
+            TeamRecord {
+                assignments: vec![crate::task_document::Assignment {
+                    title: "唯一分工".into(),
+                    assignee: "执行者".into(),
+                    acceptance: "给出验证证据".into(),
+                }],
+                session_hash: Some("a".repeat(64)),
+                ..Default::default()
+            },
+        ))
+        .unwrap();
+    if result_state == AttemptState::Failed {
+        store
+            .record(team_start_event(
+                generation,
+                3,
+                "3",
+                "agent-1",
+                TeamRecord::default(),
+                Some(exited_process_identity()),
+            ))
+            .unwrap();
+        store
+            .record(team_result_event(
+                generation,
+                3,
+                "3",
+                "agent-1",
+                AttemptState::Reported,
+                TeamRecord {
+                    session_hash: Some("b".repeat(64)),
+                    ..Default::default()
+                },
+            ))
+            .unwrap();
+        store
+            .record(team_start_event(
+                generation,
+                4,
+                "7",
+                "team-reviewer",
+                TeamRecord::default(),
+                Some(exited_process_identity()),
+            ))
+            .unwrap();
+        store
+            .record(team_result_event(
+                generation,
+                4,
+                "7",
+                "team-reviewer",
+                AttemptState::Failed,
+                TeamRecord {
+                    session_hash: Some("c".repeat(64)),
+                    ..Default::default()
+                },
+            ))
+            .unwrap();
+        return store.snapshot().unwrap();
+    }
+    store
+        .record(team_start_event(
+            generation,
+            3,
+            "3",
+            "agent-1",
+            TeamRecord::default(),
+            Some(exited_process_identity()),
+        ))
+        .unwrap();
+    store
+        .record(team_result_event(
+            generation,
+            3,
+            "3",
+            "agent-1",
+            result_state,
+            TeamRecord {
+                session_hash: Some("b".repeat(64)),
+                ..Default::default()
+            },
+        ))
+        .unwrap();
+    store.snapshot().unwrap()
+}
+
+fn record_legacy_complete(store: &DocumentStore) -> Document {
+    let identity = exited_process_identity();
+    store
+        .record(AttemptEvent {
+            id: "1:2:0:start".into(),
+            sequence: 4,
+            attempt_id: "1:2:0".into(),
+            step_id: "worker".into(),
+            state: AttemptState::Running,
+            summary: "执行意图".into(),
+            process_identity: Some(identity.clone()),
+            stop: None,
+            team: None,
+        })
+        .unwrap();
+    store
+        .record(AttemptEvent {
+            id: "1:2:0:result".into(),
+            sequence: 5,
+            attempt_id: "1:2:0".into(),
+            step_id: "worker".into(),
+            state: AttemptState::Reported,
+            summary: "执行回报".into(),
+            process_identity: None,
+            stop: Some(StopEvidence {
+                requested: false,
+                confirmed: true,
+                reason: "进程正常退出".into(),
+            }),
+            team: None,
+        })
+        .unwrap();
+    store
+        .record(AttemptEvent {
+            id: "1:3:1:start".into(),
+            sequence: 6,
+            attempt_id: "1:3:1".into(),
+            step_id: "reviewer".into(),
+            state: AttemptState::Running,
+            summary: "验收意图".into(),
+            process_identity: Some(identity),
+            stop: None,
+            team: None,
+        })
+        .unwrap();
+    store
+        .record(AttemptEvent {
+            id: "1:3:1:result".into(),
+            sequence: 7,
+            attempt_id: "1:3:1".into(),
+            step_id: "reviewer".into(),
+            state: AttemptState::Reported,
+            summary: "验收通过".into(),
+            process_identity: None,
+            stop: Some(StopEvidence {
+                requested: false,
+                confirmed: true,
+                reason: "进程正常退出".into(),
+            }),
+            team: None,
+        })
+        .unwrap();
+    store
+        .record_evidence(EVIDENCE_CHECKER_VERSION, true, true)
+        .unwrap()
+}
+
 #[test]
 fn restart_recovery_preserves_plan_and_rejects_old_tickets() {
     let (_workdir, mut old, projects, project) = configured();
@@ -1325,4 +1676,303 @@ fn controlled_dispatch_rejects_stale_revision_cross_project_and_unsupported_tool
         .unwrap_err()
         .contains("暂不支持")
     );
+}
+
+#[test]
+fn release_completed_accepts_valid_team_evidence_and_preserves_document() {
+    let (_workdir, state, projects, project) = configured();
+    let created = state.create_task(&projects, input(project)).unwrap();
+    let task_id = created.ledger.active.unwrap().task_id;
+    let store = state.document_store(&task_id, 1).unwrap();
+    let name = format!("{task_id}-versioned.txt");
+    let path = std::path::PathBuf::from(
+        &store
+            .snapshot()
+            .unwrap()
+            .plan
+            .output_dir,
+    )
+    .join(&name);
+    std::fs::write(&path, "version one").unwrap();
+    store.reference(&name, "第一版").unwrap();
+    std::fs::write(&path, "version two").unwrap();
+    let versioned = store.reference(&name, "第二版").unwrap();
+    assert_eq!(versioned.artifacts.len(), 2);
+    let document = complete_team_document(&store, 1, Some(exited_process_identity()));
+    assert_eq!(document.artifacts.len(), 2);
+    assert_eq!(
+        document
+            .evidence
+            .as_ref()
+            .map(|evidence| evidence.checker_version.as_str()),
+        Some(TEAM_EVIDENCE_CHECKER_VERSION)
+    );
+    assert!(store.evidence_valid_for_document(&document));
+    let waiting = state
+        .ledger()
+        .unwrap()
+        .set_phase(&state.owner_id, &task_id, 1, 1, Phase::WaitingInput)
+        .unwrap();
+    let before_document = store.snapshot().unwrap();
+    let snapshot = state.workbench().unwrap();
+    assert!(snapshot.evidence_valid);
+    assert!(snapshot.all_processes_exited);
+
+    let released = state
+        .release_completed(&task_id, 1, waiting.revision, before_document.revision)
+        .unwrap();
+    assert!(released.ledger.active.is_none());
+    assert_eq!(store.snapshot().unwrap(), before_document);
+}
+
+#[test]
+fn release_completed_accepts_valid_legacy_two_role_evidence() {
+    let (_workdir, state, projects, project) = configured();
+    let created = state.create_task(&projects, input(project)).unwrap();
+    let task_id = created.ledger.active.unwrap().task_id;
+    let store = state.document_store(&task_id, 1).unwrap();
+    let document = record_legacy_complete(&store);
+    assert_eq!(
+        document.evidence.as_ref().unwrap().checker_version,
+        EVIDENCE_CHECKER_VERSION
+    );
+    let waiting = state
+        .ledger()
+        .unwrap()
+        .set_phase(&state.owner_id, &task_id, 1, 1, Phase::WaitingInput)
+        .unwrap();
+    let before_document = store.snapshot().unwrap();
+    let snapshot = state.workbench().unwrap();
+    assert!(snapshot.evidence_valid);
+    assert!(snapshot.all_processes_exited);
+    let released = state
+        .release_completed(&task_id, 1, waiting.revision, before_document.revision)
+        .unwrap();
+    assert!(released.ledger.active.is_none());
+    assert_eq!(store.snapshot().unwrap(), before_document);
+}
+
+#[test]
+fn manual_end_accepts_blocked_and_failed_waiting_tasks_without_evidence() {
+    for result_state in [AttemptState::Blocked, AttemptState::Failed] {
+        let (_workdir, state, projects, project) = configured();
+        let created = state.create_task(&projects, input(project)).unwrap();
+        let task_id = created.ledger.active.unwrap().task_id;
+        let store = state.document_store(&task_id, 1).unwrap();
+        let before_document = blocked_team_document(&store, 1, result_state);
+        let waiting = state
+            .ledger()
+            .unwrap()
+            .set_phase(&state.owner_id, &task_id, 1, 1, Phase::WaitingInput)
+            .unwrap();
+        assert!(!state.workbench().unwrap().evidence_valid);
+        let ended = state
+            .manual_end(&task_id, 1, waiting.revision, before_document.revision)
+            .unwrap();
+        assert!(ended.ledger.active.is_none());
+        assert_eq!(store.snapshot().unwrap(), before_document);
+    }
+}
+
+#[test]
+fn manual_end_accepts_recovered_reserved_task_without_evidence() {
+    let (_workdir, mut old, projects, project) = configured();
+    old.owner_id = exited_owner();
+    let created = old.create_task(&projects, input(project)).unwrap();
+    let task_id = created.ledger.active.unwrap().task_id;
+    let recovered = TaskLedgerState::default();
+    recovered
+        .configure(old.path.lock().unwrap().clone().unwrap())
+        .unwrap();
+    let view = recovered
+        .recover(&projects, &task_id, 1, 1, false)
+        .unwrap();
+    assert_eq!(view.ledger.active.as_ref().unwrap().phase, "recoveredReserved");
+    let store = recovered.document_store(&task_id, 1).unwrap();
+    store
+        .record(team_start_event(
+            1,
+            2,
+            "2",
+            "planner",
+            TeamRecord::default(),
+            Some(exited_process_identity()),
+        ))
+        .unwrap();
+    let document = store.snapshot().unwrap();
+    let ended = recovered
+        .manual_end(&task_id, 1, view.ledger.revision, document.revision)
+        .unwrap();
+    assert!(ended.ledger.active.is_none());
+    assert_eq!(store.snapshot().unwrap(), document);
+}
+
+#[test]
+fn release_rejects_stale_ledger_and_document_revisions_without_mutation() {
+    let (_workdir, state, projects, project) = configured();
+    let created = state.create_task(&projects, input(project)).unwrap();
+    let task_id = created.ledger.active.unwrap().task_id;
+    let store = state.document_store(&task_id, 1).unwrap();
+    let document = complete_team_document(&store, 1, Some(exited_process_identity()));
+    let waiting = state
+        .ledger()
+        .unwrap()
+        .set_phase(&state.owner_id, &task_id, 1, 1, Phase::WaitingInput)
+        .unwrap();
+    let before_ledger = state.ledger().unwrap().snapshot().unwrap();
+    let before_document = store.snapshot().unwrap();
+    assert!(
+        state
+            .release_completed(&task_id, 1, waiting.revision - 1, document.revision)
+            .is_err()
+    );
+    assert!(
+        state
+            .release_completed(&task_id, 1, waiting.revision, document.revision - 1)
+            .is_err()
+    );
+    assert_eq!(state.ledger().unwrap().snapshot().unwrap(), before_ledger);
+    assert_eq!(store.snapshot().unwrap(), before_document);
+}
+
+#[test]
+fn release_rejects_real_artifact_change_without_mutation() {
+    let (_workdir, state, projects, project) = configured();
+    let created = state.create_task(&projects, input(project)).unwrap();
+    let task_id = created.ledger.active.unwrap().task_id;
+    let store = state.document_store(&task_id, 1).unwrap();
+    let name = format!("{task_id}-artifact.txt");
+    store
+        .write_text_artifact(&name, "审查产物", "before")
+        .unwrap();
+    let document = complete_team_document(&store, 1, Some(exited_process_identity()));
+    let output_dir = std::path::PathBuf::from(&document.plan.output_dir);
+    let waiting = state
+        .ledger()
+        .unwrap()
+        .set_phase(&state.owner_id, &task_id, 1, 1, Phase::WaitingInput)
+        .unwrap();
+    std::fs::write(output_dir.join(&name), "after").unwrap();
+    let before_ledger = state.ledger().unwrap().snapshot().unwrap();
+    let before_document = store.snapshot().unwrap();
+    let snapshot = state.workbench().unwrap();
+    assert!(!snapshot.evidence_valid);
+    assert!(snapshot.all_processes_exited);
+    let error = state
+        .release_completed(&task_id, 1, waiting.revision, document.revision)
+        .unwrap_err();
+    assert!(error.contains("独立证据"));
+    assert_eq!(state.ledger().unwrap().snapshot().unwrap(), before_ledger);
+    assert_eq!(store.snapshot().unwrap(), before_document);
+}
+
+#[test]
+fn release_and_manual_end_reject_missing_and_live_process_identities() {
+    for identity in [None, Some(live_current_process_identity())] {
+        let (_workdir, state, projects, project) = configured();
+        let created = state.create_task(&projects, input(project)).unwrap();
+        let task_id = created.ledger.active.unwrap().task_id;
+        let store = state.document_store(&task_id, 1).unwrap();
+        let document = complete_team_document(&store, 1, identity);
+        let waiting = state
+            .ledger()
+            .unwrap()
+            .set_phase(&state.owner_id, &task_id, 1, 1, Phase::WaitingInput)
+            .unwrap();
+        let before_ledger = state.ledger().unwrap().snapshot().unwrap();
+        let before_document = store.snapshot().unwrap();
+        let snapshot = state.workbench().unwrap();
+        assert!(!snapshot.all_processes_exited);
+        assert!(
+            state
+                .release_completed(&task_id, 1, waiting.revision, document.revision)
+                .unwrap_err()
+                .contains("尚未全部确认退出")
+        );
+        assert!(
+            state
+                .manual_end(&task_id, 1, waiting.revision, document.revision)
+                .unwrap_err()
+                .contains("尚未全部确认退出")
+        );
+        assert_eq!(state.ledger().unwrap().snapshot().unwrap(), before_ledger);
+        assert_eq!(store.snapshot().unwrap(), before_document);
+    }
+}
+
+#[test]
+fn manual_end_rejects_unresolved_external_receipt_without_mutation() {
+    for awaiting_result in [true, false] {
+        let (_workdir, state, projects, project) = configured();
+        let created = state.create_task(&projects, input(project)).unwrap();
+        let task_id = created.ledger.active.unwrap().task_id;
+        let store = state.document_store(&task_id, 1).unwrap();
+        blocked_team_document(&store, 1, AttemptState::Blocked);
+        let waiting = state
+            .ledger()
+            .unwrap()
+            .set_phase(&state.owner_id, &task_id, 1, 1, Phase::WaitingInput)
+            .unwrap();
+        let binding = "a".repeat(64);
+        let authorized = store
+            .record_authorization(crate::task_document::AuthorizationRecord {
+                authorization_id: format!("auth-{awaiting_result}"),
+                idempotency_key: format!("{task_id}-auth-{awaiting_result}"),
+                user: "owner".into(),
+                object: "project-1".into(),
+                action: "teambition_create".into(),
+                scope: "single".into(),
+                artifact_binding_sha256: binding.clone(),
+                granted_at_ms: 10,
+                expires_at_ms: None,
+            })
+            .unwrap();
+        store
+            .reserve_external_receipt(
+                authorized.revision,
+                crate::task_document::ExternalReceipt {
+                    receipt_id: format!("receipt-{awaiting_result}"),
+                    operation_kind: "teambition_create".into(),
+                    external_system: "teambition".into(),
+                    external_object: "project-1".into(),
+                    action: "teambition_create".into(),
+                    authorization_id: format!("auth-{awaiting_result}"),
+                    idempotency_key: format!("{task_id}-request-{awaiting_result}"),
+                    status: "UNKNOWN".into(),
+                    detail: "等待外部结果".into(),
+                    artifact_binding_sha256: binding,
+                    recorded_at_ms: 20,
+                    awaiting_result: true,
+                    verified_execution: false,
+                },
+            )
+            .unwrap();
+        if !awaiting_result {
+            let pending = store
+                .snapshot()
+                .unwrap()
+                .external_receipts
+                .last()
+                .unwrap()
+                .clone();
+            store
+                .complete_external_receipt(&pending, "UNKNOWN", "等待外部核实".into())
+                .unwrap();
+        }
+        let document = store.snapshot().unwrap();
+        let before_ledger = state.ledger().unwrap().snapshot().unwrap();
+        let error = state
+            .manual_end(&task_id, 1, waiting.revision, document.revision)
+            .unwrap_err();
+        assert!(
+            error.contains(if awaiting_result {
+                "等待结果"
+            } else {
+                "UNKNOWN"
+            }),
+            "{error}"
+        );
+        assert_eq!(state.ledger().unwrap().snapshot().unwrap(), before_ledger);
+        assert_eq!(store.snapshot().unwrap(), document);
+    }
 }

@@ -1259,6 +1259,14 @@ fn team_flow_advances_in_order_and_leaves_review_waiting_for_people() {
     assert_eq!(active.phase, Phase::WaitingInput);
     let document = store.snapshot().unwrap();
     assert_eq!(document.events.len(), 8);
+    assert_eq!(
+        document
+            .evidence
+            .as_ref()
+            .map(|evidence| evidence.checker_version.as_str()),
+        Some(crate::task_document::TEAM_EVIDENCE_CHECKER_VERSION)
+    );
+    assert!(store.evidence_valid_for_document(&document));
     let results: Vec<_> = document
         .events
         .iter()
@@ -1391,6 +1399,14 @@ fn codex_team_flow_uses_read_only_protocol_and_fresh_sessions() {
             .unwrap()
             .contains("codex-session-")
     );
+    assert_eq!(
+        document
+            .evidence
+            .as_ref()
+            .map(|evidence| evidence.checker_version.as_str()),
+        Some(crate::task_document::TEAM_EVIDENCE_CHECKER_VERSION)
+    );
+    assert!(store.evidence_valid_for_document(&document));
 }
 
 #[test]
@@ -1661,6 +1677,206 @@ fn team_reply_rounds_are_bounded_to_four_and_retry_only_the_blocked_step() {
 }
 
 #[test]
+fn team_blocked_step_resumes_with_reply_and_produces_team_evidence() {
+    let (ledger, ticket, plan, _) = fixture();
+    let store = team_store(&ticket, &plan);
+    let task_id = ticket.task_id.clone();
+    let generation = ticket.generation;
+    let mut calls = 0;
+    run_team_with_binary(
+        &ledger,
+        &ticket,
+        &plan,
+        &store,
+        PathBuf::from("claude.exe"),
+        None,
+        |_, _, event_id| {
+            calls += 1;
+            Ok(team_wire(
+                &task_id,
+                generation,
+                event_id,
+                "planner",
+                "blocked",
+                "请补充验收口径",
+                None,
+                "planner-blocked-session",
+            ))
+        },
+    )
+    .unwrap();
+    assert_eq!(calls, 1);
+    let blocked = ledger.snapshot().unwrap();
+    assert_eq!(blocked.active.as_ref().unwrap().phase, Phase::WaitingInput);
+    let reply_ticket = Ticket {
+        task_id: task_id.clone(),
+        owner_id: ticket.owner_id.clone(),
+        generation,
+        revision: blocked.revision,
+    };
+    let assignments = serde_json::json!([
+        {"title": "唯一分工", "assignee": "执行者", "acceptance": "给出验证证据"}
+    ]);
+    let mut steps = Vec::new();
+    run_team_with_binary(
+        &ledger,
+        &reply_ticket,
+        &plan,
+        &store,
+        PathBuf::from("claude.exe"),
+        Some("只核对给定材料".into()),
+        |_, _, event_id| {
+            let role = event_id.split(':').nth(2).unwrap();
+            let (step, status, summary, items) = match role {
+                "2" => (
+                    "planner",
+                    "ready",
+                    "补充后形成唯一分工",
+                    Some(assignments.clone()),
+                ),
+                "3" => ("agent-1", "ready", "已完成唯一分工", None),
+                "7" => ("team-reviewer", "pass", "审查意见：满足验收", None),
+                other => panic!("unexpected role {other}"),
+            };
+            steps.push(step);
+            let session = format!("reply-session-{event_id}");
+            Ok(team_wire(
+                &task_id, generation, event_id, step, status, summary, items, &session,
+            ))
+        },
+    )
+    .unwrap();
+    assert_eq!(steps, ["planner", "agent-1", "team-reviewer"]);
+    let document = store.snapshot().unwrap();
+    assert_eq!(
+        document
+            .evidence
+            .as_ref()
+            .map(|evidence| evidence.checker_version.as_str()),
+        Some(crate::task_document::TEAM_EVIDENCE_CHECKER_VERSION)
+    );
+    assert!(store.evidence_valid_for_document(&document));
+    assert_eq!(
+        ledger.snapshot().unwrap().active.unwrap().phase,
+        Phase::WaitingInput
+    );
+}
+
+#[test]
+fn team_review_rejects_a_real_artifact_changed_during_review() {
+    let (ledger, ticket, plan, _) = fixture();
+    let store = team_store(&ticket, &plan);
+    let task_id = ticket.task_id.clone();
+    let generation = ticket.generation;
+    let file_name = format!("{}-review-artifact.txt", ticket.task_id);
+    store
+        .write_text_artifact(&file_name, "审查产物", "before")
+        .unwrap();
+    let artifact_path = plan.project_dir.join(&file_name);
+    let assignments = team_plan_assignments();
+    run_team_with_binary(
+        &ledger,
+        &ticket,
+        &plan,
+        &store,
+        PathBuf::from("claude.exe"),
+        None,
+        |_, _, event_id| {
+            let role = event_id.split(':').nth(2).unwrap();
+            let (step, status, summary, items) = match role {
+                "2" => (
+                    "planner",
+                    "ready",
+                    "形成两项有序规划",
+                    Some(assignments.clone()),
+                ),
+                "3" => ("agent-1", "ready", "第一项已完成", None),
+                "4" => ("agent-2", "ready", "第二项已完成", None),
+                "7" => {
+                    std::fs::write(&artifact_path, "after").unwrap();
+                    ("team-reviewer", "pass", "审查意见：满足验收", None)
+                }
+                other => panic!("unexpected role {other}"),
+            };
+            let session = format!("changed-artifact-{event_id}");
+            Ok(team_wire(
+                &task_id, generation, event_id, step, status, summary, items, &session,
+            ))
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        ledger.snapshot().unwrap().active.unwrap().phase,
+        Phase::RecoveryRequired
+    );
+    let document = store.snapshot().unwrap();
+    let last = document.events.last().unwrap();
+    assert_eq!(last.step_id, "team-reviewer");
+    assert_eq!(last.state, AttemptState::Unknown);
+    assert!(last.summary.contains("任务输入或产物已变化"));
+    assert!(document.evidence.is_none());
+    assert!(!store.evidence_valid_for_document(&document));
+}
+
+#[test]
+fn team_review_rejects_an_artifact_appended_during_review() {
+    let (ledger, ticket, plan, _) = fixture();
+    let store = team_store(&ticket, &plan);
+    let task_id = ticket.task_id.clone();
+    let generation = ticket.generation;
+    let assignments = team_plan_assignments();
+    run_team_with_binary(
+        &ledger,
+        &ticket,
+        &plan,
+        &store,
+        PathBuf::from("claude.exe"),
+        None,
+        |_, _, event_id| {
+            let role = event_id.split(':').nth(2).unwrap();
+            let (step, status, summary, items) = match role {
+                "2" => (
+                    "planner",
+                    "ready",
+                    "形成两项有序规划",
+                    Some(assignments.clone()),
+                ),
+                "3" => ("agent-1", "ready", "第一项已完成", None),
+                "4" => ("agent-2", "ready", "第二项已完成", None),
+                "7" => {
+                    store
+                        .write_text_artifact(
+                            &format!("{}-appended.txt", ticket.task_id),
+                            "追加产物",
+                            "late",
+                        )
+                        .unwrap();
+                    ("team-reviewer", "pass", "审查意见：满足验收", None)
+                }
+                other => panic!("unexpected role {other}"),
+            };
+            let session = format!("appended-artifact-{event_id}");
+            Ok(team_wire(
+                &task_id, generation, event_id, step, status, summary, items, &session,
+            ))
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        ledger.snapshot().unwrap().active.unwrap().phase,
+        Phase::RecoveryRequired
+    );
+    let document = store.snapshot().unwrap();
+    assert_eq!(document.artifacts.len(), 1);
+    let last = document.events.last().unwrap();
+    assert_eq!(last.step_id, "team-reviewer");
+    assert_eq!(last.state, AttemptState::Unknown);
+    assert!(last.summary.contains("任务输入或产物已变化"));
+    assert!(document.evidence.is_none());
+    assert!(!store.evidence_valid_for_document(&document));
+}
+
+#[test]
 fn team_pausing_keeps_result_recoverable_and_failed_review_stays_waiting() {
     let (ledger, ticket, plan, _) = fixture();
     let store = team_store(&ticket, &plan);
@@ -1794,6 +2010,19 @@ fn team_reply_requires_the_latest_attempt_to_be_blocked() {
     let store = team_store(&ticket, &plan);
     store
         .record(AttemptEvent {
+            id: format!("{}:2:2:start", ticket.generation),
+            sequence: 4,
+            attempt_id: format!("{}:2:2", ticket.generation),
+            step_id: "planner".into(),
+            state: AttemptState::Running,
+            summary: "记录规划意图".into(),
+            process_identity: None,
+            stop: None,
+            team: Some(crate::task_document::TeamRecord::default()),
+        })
+        .unwrap();
+    store
+        .record(AttemptEvent {
             id: format!("{}:2:2:result", ticket.generation),
             sequence: 5,
             attempt_id: format!("{}:2:2", ticket.generation),
@@ -1801,7 +2030,11 @@ fn team_reply_requires_the_latest_attempt_to_be_blocked() {
             state: AttemptState::Reported,
             summary: "规划已完成".into(),
             process_identity: None,
-            stop: None,
+            stop: Some(crate::task_document::StopEvidence {
+                requested: false,
+                confirmed: true,
+                reason: "进程正常退出".into(),
+            }),
             team: Some(crate::task_document::TeamRecord {
                 assignments: vec![crate::task_document::Assignment {
                     title: "唯一分工".into(),
@@ -1810,6 +2043,7 @@ fn team_reply_requires_the_latest_attempt_to_be_blocked() {
                 }],
                 reply: None,
                 session_hash: Some("a".repeat(64)),
+                input_sha256: None,
             }),
         })
         .unwrap();

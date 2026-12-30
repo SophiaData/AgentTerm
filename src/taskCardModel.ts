@@ -2,14 +2,12 @@ import type { SessionInfo } from "./terminal/types";
 import {
   hasTeamEvents,
   isReservation,
-  isTeamEvent,
   latestAttempts,
   latestTeamAttempt,
   teamAssignments,
   teamContinueBlocker,
   teamDispatchBlocker,
   teamExchanges,
-  teamManualEndRequired,
   teamOutcomeMessage,
   teamReplyBlocker,
   teamReplyRounds,
@@ -27,6 +25,7 @@ export function taskCardModel(
   const active = view.ledger.active;
   const document = view.document;
   if (!active) return null;
+  const allEvents = document?.events ?? [];
   const editable = !active.recoveryRequired;
   const reserved = isReservation(active.phase);
   const canCancelReservation =
@@ -36,12 +35,28 @@ export function taskCardModel(
     reserved &&
     (!document || document.events.length === 0);
   const recovery = view.recovery;
-  const canManuallyCompleteRecovery =
-    active.recoveryRequired &&
+  const pendingExternalReceipt = (document?.externalReceipts ?? []).some(
+    (receipt) => receipt.awaitingResult === true || receipt.status === "UNKNOWN",
+  );
+  const recoveryAllExited =
     !!recovery?.attempts.length &&
-    recovery.attempts.every((attempt) =>
-      ["exited", "launchUncertain"].includes(attempt.observation),
-    );
+    recovery.attempts.every((attempt) => attempt.observation === "exited");
+  const allProcessesExited = recovery
+    ? recoveryAllExited
+    : view.allProcessesExited === true;
+  const releasablePhase = [
+    "waitingInput",
+    "recoveredReserved",
+    "recoveryRequired",
+  ].includes(active.phase);
+  const canManuallyEndTask =
+    releasablePhase &&
+    !view.dispatchActive &&
+    allProcessesExited &&
+    !pendingExternalReceipt &&
+    allEvents.length > 0;
+  const canManuallyCompleteRecovery =
+    active.recoveryRequired && canManuallyEndTask;
   const sessionLink = document?.sessionLink ?? null;
   const canAssociateSession =
     !!document &&
@@ -75,7 +90,6 @@ export function taskCardModel(
       active.phase === "verifying" ||
       active.phase === "pausing");
   const attempts = latestAttempts(document?.events ?? []);
-  const allEvents = document?.events ?? [];
   const teamMode = hasTeamEvents(allEvents);
   const teamLatest = latestTeamAttempt(allEvents);
   const assignments = teamAssignments(allEvents);
@@ -101,16 +115,14 @@ export function taskCardModel(
         teamLatest.stepId !== "team-reviewer" &&
         teamLive)
     );
-  const manualEndRequired =
-    teamMode &&
-    (active.phase === "recoveredReserved" || teamManualEndRequired(allEvents));
-  const canManuallyEndRecoveredTeam =
-    teamMode &&
-    active.phase === "recoveredReserved" &&
-    !active.recoveryRequired &&
-    !view.dispatchActive &&
+  const evidenceValid = view.evidenceValid === true;
+  const canCompleteTask =
+    active.phase === "waitingInput" &&
     allEvents.length > 0 &&
-    allEvents.every(isTeamEvent);
+    evidenceValid &&
+    allProcessesExited &&
+    !pendingExternalReceipt &&
+    !view.dispatchActive;
   const canTeamDispatch = teamDispatchBlocker(view, currentSession) === null;
   const canContinueTeam = teamMode
     ? teamContinueBlocker(view, currentSession) === null
@@ -163,8 +175,11 @@ export function taskCardModel(
     teamNotice,
     teamLive,
     teamAttention,
-    manualEndRequired,
-    canManuallyEndRecoveredTeam,
+    evidenceValid,
+    allProcessesExited,
+    pendingExternalReceipt,
+    canCompleteTask,
+    canManuallyEndTask,
     canTeamDispatch,
     canContinueTeam,
     teamSteps,

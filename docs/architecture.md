@@ -150,7 +150,7 @@ Ctrl+Insert/Shift+Insert。粘贴统一经过 xterm 的 `paste()` 处理换行�
 ### 功能 11 任务页与产物引用
 
 - 桌面默认进入项目/CLI会话工作区，真实终端是主舞台；第一版默认显示紧凑任务上下文右栏，文件面板与任务面板互斥。任务视图展示目标、范围、进度、产物和下一步，主任务阶段来自账本、尝试阶段来自事件；结果已提交不显示为业务完成。页面提供显式刷新，并在返回窗口时核对状态；读取失败保持提示并阻止操作，不把旧数据显示成最新。
-- 新增 `workbench_snapshot`、`create_workbench_task`、`enqueue_workbench_task`、`attach_queued_task_plan`、`prepare_and_promote_next_queued_workbench_task`、`reference_task_artifact`、`preview_task_artifact`。所有变更绑定当前任务、代次、版本与后端归属；预留前校验已登记项目与已有目录。补计划只用于尚未派发的任务；旧进程归属默认只读。取消入口只处理未派发排队请求，`release_completed_task` 只处理已完成或人工核实后的释放。
+- 新增 `workbench_snapshot`、`create_workbench_task`、`enqueue_workbench_task`、`attach_queued_task_plan`、`prepare_and_promote_next_queued_workbench_task`、`reference_task_artifact`、`preview_task_artifact`、`release_completed_task` 与 `manual_end_task`。所有变更绑定当前任务、代次、版本与后端归属；预留前校验已登记项目与已有目录。补计划只用于尚未派发的任务；旧进程归属默认只读。取消入口只处理未派发排队请求；确认完成与人工结束均要求显式传入 `expectedDocumentRevision` 并由后端在账本 CAS 回调中重新读取文档。
 - 旧计划与事件继续使用固定本机账本目录内按任务哈希/代次区分的追加文件，保持崩溃恢复和人工释放纪律。Phase 3 看板使用 SQLite WAL 事务，事件缓冲区每任务有界；迁移在单事务内校验并写入。当前迁移输入契约为看板快照 `agentterm-board-snapshot.json`，原文件复制为只读归档并禁止旧版程序回写；它不是 `agentterm-main-task-ledger.log`、`agentterm-projects.json` 或 `agentterm-scheduled-tasks.json` 的全量迁移。`worktrees.writer_lease_id` 是单 Worktree 写者权威源，看板状态、Attempt、Steer、评审批注和人工放行都只写 SQLite。每次成功变更在同一事务递增持久化 `board_revision`；daemon 经已鉴权的 WS 连接推送带 revision 的轻量 `board/changed`，有界队列满时允许丢弃通知，客户端必须以 `board/snapshot` 为权威状态。
 - U2 起 Tauri 由 Rust 后台线程持有 daemon endpoint 与 Bearer token，订阅 `/ws` 并向 WebView 发送仅含 `revision` 或重连 `resync` 的 `board:changed` 事件；token 与长连接不进入 WebView。前端只按单调 revision 静默拉取 `board_snapshot`，不根据通知内容拼接或修改看板状态。订阅线程用有界指数退避重连，应用真实退出时停止并回收。
 - Phase 4b 复用同一条 daemon `/ws` 订阅，把 `workflow/changed` 转发为仅含 `{ revision, resync }` 的 `workflow:changed`；连接重试时同时为看板与工作流发送重同步信号，不另开第二条 WS 线程。Tauri 的 `workflow_snapshot`、`workflow_upsert`、`workflow_advance` IPC 先校验绑定项目仍为已登记目录，再经 Bearer loopback RPC 转发 daemon。WebView 只持有工作流领域快照与回调，不接触 endpoint、token 或原始 WS。
@@ -162,11 +162,11 @@ Ctrl+Insert/Shift+Insert。粘贴统一经过 xterm 的 `paste()` 处理换行�
 - `worktree_leases` 使用 `lease_epoch` 栅栏、10 秒心跳和 30 秒 TTL；Coder 结果、Reviewer 裁决、检查点与 Worktree 写操作都校验当前 epoch，过期写入返回 `ERR_STALE_LEASE`。Coder 在独立 Worktree 完成后写入 `refs/agentterm/checkpoints/<thread_id>/loop-<n>` 只创建检查点，Reviewer 在按 commit 固定的 detached Worktree 中只读审查并使用 `git --no-optional-locks`。自动流转受 `max_loops`、`max_turns`、`max_wall_secs`、连续非零退出与 `NOOP_DIFF` 熔断；格式异常裁决修复一次后仍失败则暂停。Windows 子进程放入 `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` Job Object，Unix 使用独立进程组；daemon 启动恢复会验证并终止遗留进程组、清理 `.git/index.lock`、将孤儿 Attempt 标为 `INTERRUPTED` 并记录系统通信事件，绝不静默重拉。
 - `/rpc` 增加 `workflow.dispatch`、`workflow.set_comm_policy` 与 `bot_comms.list`，`/ws` 增加 `bot_comms/appended`；出站所有路由都校验 `bot_comm_policies`，禁用边以 `BLOCKED_POLICY` 落盘。通信 payload 在持久化前移除终端控制序列，原始 PTY VT100/ANSI 字节不进入审计记录。Tauri 只把这三个命令和增量事件转发给 Workflow 与 Bot Comms 前端，不向 WebView 暴露 daemon token 或长连接。
 - `agentterm` 是 `agenttermd` package 内的轻量 binary。它从同一用户运行时目录读取受保护的 endpoint 与 token，先通过无凭据 `/identity` 核对由 token 派生的 daemon 标识，再调用本地 daemon 并核对 `/capabilities`。该标识只用于端口复用前确认服务身份；Bearer token 不到达其他监听进程。所有变更显式绑定 project、task、worktree、session 和预期 revision；CLI 不执行任意 shell、不提供任意路径访问、不输出 token，也不增加外部依赖。
-- 占用账本与文档是两个事务。排队请求可保存独立的 `requestSourceSessionId` 审计元数据，但不把它当 active owner 或执行 `sessionLink`；队首计划通过 `attach_queued_task_plan` 或“补全计划并预留”显式补齐，计划必须匹配 task/project/generation，已存在文档不覆盖。promotion 只产生 `Reserved`，不启动 CLI。“补全计划并预留”先在队首 CAS 下幂等保存计划，再以最新账本 revision promotion；文档已保存而 promotion 未知时保留文档与队列，后续按同一计划核实，不自动重建或重复派发。完成释放在账本 CAS 锁内重新读取文档并核对 evidence/产物/退出状态，校验失败保持 active。快照读取前后比对账本版本，拒绝混合不同任务；这是失败关闭的两文件流程，不宣称跨文件原子事务。
+- 占用账本与文档是两个事务。排队请求可保存独立的 `requestSourceSessionId` 审计元数据，但不把它当 active owner 或执行 `sessionLink`；队首计划通过 `attach_queued_task_plan` 或“补全计划并预留”显式补齐，计划必须匹配 task/project/generation，已存在文档不覆盖。promotion 只产生 `Reserved`，不启动 CLI。“补全计划并预留”先在队首 CAS 下幂等保存计划，再以最新账本 revision promotion；文档已保存而 promotion 未知时保留文档与队列，后续按同一计划核实，不自动重建或重复派发。确认完成在账本 CAS 锁内重新核对文档版本、对应证据、全部记录进程已退出和真实产物文件，且阻断未决 `UNKNOWN` 外部回执；人工结束允许释放 `waitingInput`、`recoveryRequired`、`recoveredReserved`，仅做进程退出与未决回执门禁，不写完成证据。校验失败保持 active 与文档不变。`workbench_snapshot` 仅在可释放阶段执行进程评估并返回 `evidenceValid` 与 `allProcessesExited`；快照读取前后比对账本版本，拒绝混合不同任务。这是失败关闭的两文件流程，不宣称跨文件原子事务。
 - 原生 `task_relay::run_recorded` 在启动前保存尝试意图，退出后保存报告摘要或故障状态；写入失败阻断接力并保持占用。事件按代次/账本版本/角色生成稳定 ID 与序号，重复相同事件无操作、同 ID 不同内容拒绝、乱序排序保存。页面按尝试取最新事件并拒绝较旧快照，避免重复或回退。`dispatch_controlled_task` 只接受已有任务、有效 `sessionLink`、仍运行的同项目 Claude 会话和最新账本票据，再由 Rust 重新构造只读 relay 计划；不接管当前终端，不扩大工具权限。
 - 产物只登记已有文件：输出目录必须为项目内已有真实目录；输入仅允许相对路径，拒绝 `..`、绝对路径、最终文件链接和解析后越界。允许 SQL/Markdown/TXT/JSON，要求 UTF-8 且不超过 1 MiB。保存内容摘要、字节数和版本，重复同内容不新增；预览重新读取并核对摘要，改版后旧版本不能冒充当前文件。只保存引用，不复制文件正文，不执行/覆盖 SQL。
 - `sha2` 0.10.9 直接复用锁文件已有版本，用于文档完整性与产物版本标识。摘要不是作者认证；同一 OS 用户恶意改写、文件路径竞争或硬链接攻击不属于本机文件机制的隔离保证。任务目标、报告摘要和用户选择的产物可能包含业务内容，应由使用者遵守现有凭据规范；不自动扫描项目，也不保存原始 CLI 日志。
-- 当前可验的是本地计划、记录、产物引用流程、历史任务只读回看、工作台持续状态推送、未派发预留恢复、运行中待核实接回、完成后释放和受限受控派发。仍缺少工具端权限隔离与独立证据放行；主任务占用、摘要变化和报告意见不能代替这些后续门禁。
+- 当前可验的是本地计划、记录、产物引用流程、历史任务只读回看、工作台持续状态推送、未派发预留恢复、运行中待核实接回、团队证据链、完成后释放、人工结束和受限受控派发。旧双角色文档继续使用 `evidence-gate-v1`；自动团队文档使用 `team-evidence-v1` 并校验完整角色链与审查输入绑定。工具端权限隔离仍独立验收；主任务占用、摘要变化和报告意见不能代替对应证据门禁。
 - 功能侧恢复核实已接入任务抽屉：`workbench_snapshot` 只读返回每个运行中尝试的进程观察结果，`resume_main_task_after_recovery` 在同一 command 内重新探针并校验 task ID、代次、revision、任务计划和全部 `Exited` 条件，然后才将账本迁移为 `RecoveredReserved`。该入口只恢复任务管理权，不启动 CLI、不自动完成、不释放占用；真实会话关联和受限 `dispatch_controlled_task` 已接入，真实桌面派发仍待验收。
 - 真实手动 CLI 会话可通过 `associate_task_session` 显式绑定到当前任务文档。后端同时核对 session ID 仍对应运行中的 PTY、项目路径与任务项目一致、账本票据未过期；文档中的 `sessionLink` 只允许从无到有或重复同值写入，禁止静默覆盖其他会话。该绑定建立可追溯关系，但不等于受管派发、权限隔离或外部会话接管。
 
@@ -200,6 +200,9 @@ Ctrl+Insert/Shift+Insert。粘贴统一经过 xterm 的 `paste()` 处理换行�
 - 规划、1–4 个有序分工和最终审查依次使用全新只读会话；每个角色的原始会话标识不写入任务记录，只以 SHA-256 哈希留档，并拒绝复用同一会话身份。每个角色进程沿用对应 CLI 的只读参数，回报正文仍按不可信输入有界解析。
 - Claude Code 回报必须通过 result/success 单对象校验。Codex 回报必须是完整 JSONL 轮次：恰好一次 `thread.started`，随后恰好一次 `turn.started`，至少一个 `agent_message` 的 `item.completed`，最后以 `turn.completed` 结束且之后不得再有事件。缺少完成标记、半行或非法 JSON、事件乱序、缺失或重复的线程/轮次身份，以及完成后的尾随事件均返回 `UnverifiedReport`，保持待核实并禁止自动重放；退出 0 或出现报告文本不等于成功。
 - 任一角色等待补充时流程暂停；人工回复总计最多 4 轮，只重试当前所问步骤，恢复后继续也必须重新通过当前会话绑定和 revision 校验。超时、未知、损坏或无法核实的回执继续占用主任务并进入待核实；最终审查通过也只等待人工核对，不代表审批通过或主任务完成。
+- 最终审查角色只接收已登记产物的有界摘要：相对路径、标签、版本、字节数与 SHA-256，不包含文件正文、绝对路径或原始会话；规划角色不接收产物列表。最终审查启动事件将计划、完整前序事件前缀、产物清单和可选回复绑定到 `input_sha256`，该字段只允许出现在 `team-reviewer` 的 Running 启动事件。
+- `team_chain_valid` 只接受固定的 `planner → agent-1..4 → team-reviewer` 顺序、1–4 项有唯一标题的分工、成对的 start/result、唯一会话哈希、已确认退出和最多 4 轮回复；缺失启动、跳步、乱序、重复会话、启动前已请求停止、未确认退出或成功后的迟到事件均拒绝。最终审查 pass 与 `team-evidence-v1` 证据在同一文档锁内写入；写入前重算审查输入并核验当前真实产物文件，变化时改写为 `Unknown` 待核实事件，不盖章。重复相同结果幂等且不重建证据，同 ID 冲突内容失败关闭。
+- 确认完成只适用于 `waitingInput`、有效团队证据或旧双角色 `evidence-gate-v1`、所有记录进程确认退出且无未决外部回执；人工结束只释放占用并保留计划、证据、产物与回执，同样阻断未决回执和未确认退出。前端把完成与人工结束作为不同确认动作，确认绑定账本 revision、文档 revision 与当前可用门禁，同一 revision 下证据或进程退出状态变化会让旧确认失效。
 
 ### 中断、停止与恢复
 
@@ -295,7 +298,7 @@ OS确认旧PID不存在或句柄已结束后，在同一账本锁下CAS追加恢
 - 历史目录固定取自已配置任务账本的同级目录，renderer 不能提交路径。扫描只收集 `agentterm-task-<64位小写哈希>-<generation>.log` 规范名称和文件修改时间；锁、归档、压缩标记及非规范名称被过滤，不读取其内容。
 - 列表按 `modifiedAtMs` 倒序、规范文件名升序稳定排序，游标只携带上一候选的 `modifiedAtMs` 与规范文件名；每页最多 50 条，只对切出的候选按需读取并完整校验日志头、逐记录摘要、连续 revision、计划和 schema。文件名哈希与计划 `taskId`、`generation` 必须一致，旧可选字段继续按 `Document` 默认值兼容。
 - 历史读取使用只读 `File::open`，不创建或占用 `.lock`，不调用账本写入、CLI、派发器或数据工具。符号链接、非普通文件、损坏日志和身份不符项按单项拒读并计入 `unreadableCount`，其他有效项继续展示，损坏原件保留原字节。
-- 历史详情复用文档 schema，证据状态由既有 `evidence-gate-v1` 检查器核验计划、事件、产物摘要和当前文件哈希；产物状态逐项核验登记路径、普通文件约束与 SHA-256。只读预览复用已通过日志校验的文档，不提供查询刷新入口，`canRefreshQuery` 恒为 false。
+- 历史详情复用文档 schema；旧双角色证据由 `evidence-gate-v1` 核验，自动团队证据由 `team-evidence-v1` 及完整角色链核验，均绑定计划、事件、产物清单和真实文件状态。产物按规范化相对路径逐项核验当前文件 SHA-256，同一路径多个版本时只以最新登记版本检查当前文件，历史引用继续保留；只读预览复用已通过日志校验的文档，不提供查询刷新入口，`canRefreshQuery` 恒为 false。
 - 前端延迟加载历史，只在用户打开区域后请求。列表、详情和预览分别使用请求序号丢弃迟到响应；当前账本任务标记取当前 `workbench_snapshot` 的 `taskId`、`generation`、`projectId` 三项精确匹配。界面只展示计划、事件、产物和可核验状态，不输出完成或取消结论。
 
 ### 手动 CLI 会话交互修复（2026-11-20）

@@ -16,6 +16,7 @@ export type TeamRecord = {
   assignments?: Assignment[];
   reply?: string;
   sessionHash?: string;
+  inputSha256?: string;
 };
 export type AttemptEvent = {
   id: string;
@@ -77,6 +78,7 @@ export type ExternalReceipt = {
   detail: string;
   artifactBindingSha256: string;
   recordedAtMs: number;
+  awaitingResult?: boolean;
   verifiedExecution?: boolean;
 };
 export type TaskDocument = {
@@ -121,6 +123,9 @@ export type WorkbenchView = {
   dispatchActive?: boolean;
   /** Added by newer backends; old snapshots omit it. */
   queue?: QueueItem[] | null;
+  /** Read-only backend-derived release gates; old snapshots omit them. */
+  evidenceValid?: boolean;
+  allProcessesExited?: boolean;
 };
 export type TaskHistoryCursor = {
   modifiedAtMs: number;
