@@ -277,9 +277,10 @@ impl Ledger {
                     File::open(self.path.parent().ok_or(LedgerError::InvalidPath)?)?.sync_all()?;
                     (Snapshot::default(), true)
                 }
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                    (self.with_data_locked(|file| Ok(read_state(file)?.snapshot()))?, false)
-                }
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => (
+                    self.with_data_locked(|file| Ok(read_state(file)?.snapshot()))?,
+                    false,
+                ),
                 Err(error) => return Err(error.into()),
             }
         };
@@ -1035,9 +1036,11 @@ mod tests {
             .unwrap();
         assert_eq!(duplicate.revision, queued.revision);
         assert!(receiver.try_recv().is_err());
-        assert!(ledger
-            .cancel_queued("missing", "request-1", queued.revision)
-            .is_err());
+        assert!(
+            ledger
+                .cancel_queued("missing", "request-1", queued.revision)
+                .is_err()
+        );
         assert!(receiver.try_recv().is_err());
 
         let running = ledger
@@ -1045,13 +1048,7 @@ mod tests {
             .unwrap();
         assert!(receiver.try_recv().is_ok());
         let waiting = ledger
-            .set_phase(
-                "owner",
-                "task-1",
-                1,
-                running.revision,
-                Phase::WaitingInput,
-            )
+            .set_phase("owner", "task-1", 1, running.revision, Phase::WaitingInput)
             .unwrap();
         assert!(receiver.try_recv().is_ok());
         ledger

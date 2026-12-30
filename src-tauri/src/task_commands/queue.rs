@@ -57,18 +57,20 @@ impl TaskLedgerState {
         if expected_item.project_id != input.project_id {
             return Err("排队任务与计划项目不匹配，不能补全计划".into());
         }
-        ledger
+        let changed = ledger
             .with_queue_front(expected_revision, &expected_item, |item, generation| {
                 let plan = self
                     .plan_input(projects, input, item.task_id.clone(), generation)
                     .map_err(|_| LedgerError::DocumentGate)?;
-                self.document_store(&item.task_id, generation)
+                let (_, changed) = self
+                    .document_store(&item.task_id, generation)
                     .map_err(|_| LedgerError::DocumentGate)?
-                    .create(plan)
+                    .create_without_notification(plan)
                     .map_err(|_| LedgerError::DocumentGate)?;
-                Ok(())
+                Ok(changed)
             })
             .map_err(|error| error.to_string())?;
+        self.notify_workbench_change_if(changed);
         self.workbench()
     }
 

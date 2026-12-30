@@ -90,11 +90,7 @@ impl WorkbenchChangeWorker {
     fn shutdown(&self) {
         self.stop.store(true, Ordering::SeqCst);
         let _ = self.wake.try_send(());
-        let thread = self
-            .thread
-            .lock()
-            .ok()
-            .and_then(|mut slot| slot.take());
+        let thread = self.thread.lock().ok().and_then(|mut slot| slot.take());
         if let Some(thread) = thread {
             let _ = thread.join();
         }

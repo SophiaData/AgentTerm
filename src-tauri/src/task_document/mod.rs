@@ -329,6 +329,20 @@ impl DocumentStore {
     }
 
     pub fn create(&self, plan: TaskPlan) -> Result<Document, String> {
+        let (document, created) = self.create_without_notification(plan)?;
+        if created {
+            self.notify_change();
+        }
+        Ok(document)
+    }
+
+    /// Creates a task document without emitting the store's change notification.
+    /// Callers holding an outer ledger lock must forward the returned `changed`
+    /// flag only after that lock has been released.
+    pub(crate) fn create_without_notification(
+        &self,
+        plan: TaskPlan,
+    ) -> Result<(Document, bool), String> {
         validate_plan(&plan)?;
         validate_roots(&plan)?;
         let (document, created) = {
@@ -359,10 +373,7 @@ impl DocumentStore {
                 (document, true)
             }
         };
-        if created {
-            self.notify_change();
-        }
-        Ok(document)
+        Ok((document, created))
     }
     pub fn snapshot(&self) -> Result<Document, String> {
         let _guard = self.lock(false)?;
@@ -532,6 +543,17 @@ impl DocumentStore {
         &self,
         apply: impl FnOnce(&mut Document) -> Result<bool, String>,
     ) -> Result<Document, String> {
+        let (document, changed) = self.update_with_change(apply)?;
+        if changed {
+            self.notify_change();
+        }
+        Ok(document)
+    }
+
+    fn update_with_change(
+        &self,
+        apply: impl FnOnce(&mut Document) -> Result<bool, String>,
+    ) -> Result<(Document, bool), String> {
         let (document, changed) = {
             let _guard = self.lock(false)?;
             let mut file = self.open()?;
@@ -546,19 +568,33 @@ impl DocumentStore {
                 (document, false)
             }
         };
-        if changed {
-            self.notify_change();
-        }
-        Ok(document)
+        Ok((document, changed))
     }
-    /// Only the recovery command may call this while holding the ledger lock.
+    /// Convenience wrapper for document-level tests. Recovery production paths
+    /// use the deferred method below so notification waits for the outer lock.
+    #[cfg(test)]
     pub(crate) fn reassociate_session(
         &self,
         expected_previous: &str,
         link: SessionLink,
     ) -> Result<Document, String> {
+        let (document, changed) =
+            self.reassociate_session_without_notification(expected_previous, link)?;
+        if changed {
+            self.notify_change();
+        }
+        Ok(document)
+    }
+    /// Reassociates a recovered task without emitting the store's change
+    /// notification. The caller must forward the returned `changed` flag after
+    /// releasing the outer ledger lock.
+    pub(crate) fn reassociate_session_without_notification(
+        &self,
+        expected_previous: &str,
+        link: SessionLink,
+    ) -> Result<(Document, bool), String> {
         validate_session_link(&link)?;
-        self.update(|document| {
+        self.update_with_change(|document| {
             let previous = document
                 .session_link
                 .as_ref()
@@ -1289,6 +1325,58 @@ mod tests {
         conflict.summary = "different".into();
         assert!(store.record(conflict).is_err());
         assert!(receiver.try_recv().is_err());
+    }
+
+    #[test]
+    fn deferred_document_writes_return_changes_without_notifying() {
+        let (store, plan) = fixture();
+        let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+        let store = store.with_change_notifier(sender.clone());
+
+        let (_, created) = store.create_without_notification(plan.clone()).unwrap();
+        assert!(created);
+        assert!(receiver.try_recv().is_err());
+        let (_, duplicate) = store.create_without_notification(plan.clone()).unwrap();
+        assert!(!duplicate);
+        assert!(receiver.try_recv().is_err());
+
+        let first = SessionLink {
+            id: "session-first".into(),
+            tool_id: "claude".into(),
+            tool_name: "Claude Code".into(),
+            project_path: plan.project_id.clone(),
+        };
+        store.associate_session(first.clone()).unwrap();
+        assert!(receiver.try_recv().is_ok());
+        let second = SessionLink {
+            id: "session-second".into(),
+            ..first.clone()
+        };
+        let (updated, changed) = store
+            .reassociate_session_without_notification(&first.id, second.clone())
+            .unwrap();
+        assert!(changed);
+        assert_eq!(updated.session_link, Some(second.clone()));
+        assert!(receiver.try_recv().is_err());
+        let (_, duplicate) = store
+            .reassociate_session_without_notification(&first.id, second.clone())
+            .unwrap();
+        assert!(!duplicate);
+        assert!(receiver.try_recv().is_err());
+
+        let third = SessionLink {
+            id: "session-third".into(),
+            ..second.clone()
+        };
+        assert!(
+            store
+                .reassociate_session_without_notification("stale-id", third)
+                .is_err()
+        );
+        assert!(receiver.try_recv().is_err());
+
+        sender.try_send(()).unwrap();
+        assert!(receiver.try_recv().is_ok());
     }
 
     #[test]

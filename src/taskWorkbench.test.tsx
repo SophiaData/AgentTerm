@@ -1691,9 +1691,7 @@ describe("task workbench", () => {
       await act(async () => vi.advanceTimersByTimeAsync(120));
       expect(snapshots).toBe(2);
       await act(async () => {
-        fireEvent.click(
-          screen.getByRole("button", { name: "补全计划并预留" }),
-        );
+        fireEvent.click(screen.getByRole("button", { name: "补全计划并预留" }));
         await Promise.resolve();
         await Promise.resolve();
       });

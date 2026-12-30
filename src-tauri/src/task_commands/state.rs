@@ -11,8 +11,8 @@ use crate::task_document::{
 };
 use crate::task_ledger::{Ledger, LedgerError, Phase, QueueSnapshot, Snapshot};
 use std::path::PathBuf;
-use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::sync::Mutex;
+use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub struct TaskLedgerState {
@@ -57,6 +57,12 @@ impl TaskLedgerState {
             .take()
             .ok_or_else(|| "任务工作台变更通知已经订阅".to_string())?;
         Ok((receiver, self.workbench_change_sender.clone()))
+    }
+
+    pub(super) fn notify_workbench_change_if(&self, changed: bool) {
+        if changed {
+            let _ = self.workbench_change_sender.try_send(());
+        }
     }
 
     /// Backend-only; the frontend cannot choose another ledger or owner ID.
@@ -506,6 +512,28 @@ impl TaskLedgerState {
             .resume_after_recovery(&self.owner_id, task_id, generation, revision)
             .map_err(|error| error.to_string())?;
         drop(runtime);
+        self.workbench()
+    }
+
+    pub(super) fn with_recovered_document_change(
+        &self,
+        task_id: &str,
+        generation: u64,
+        expected_revision: u64,
+        write: impl FnOnce(&DocumentStore) -> Result<bool, String>,
+    ) -> Result<WorkbenchView, String> {
+        let (_, store) = self.current_store(task_id, generation, expected_revision, true)?;
+        let changed = self
+            .ledger()?
+            .while_recovered(
+                &self.owner_id,
+                task_id,
+                generation,
+                expected_revision,
+                || write(&store),
+            )
+            .map_err(|error| error.to_string())??;
+        self.notify_workbench_change_if(changed);
         self.workbench()
     }
 

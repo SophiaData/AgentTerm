@@ -106,7 +106,8 @@ export default function TaskWorkbench({
   const mounted = useRef(true);
   const trailingRefresh = useRef(false);
   const loadRef = useRef<
-    ((quiet?: boolean, allowDuringMutation?: boolean) => Promise<boolean>) | null
+    | ((quiet?: boolean, allowDuringMutation?: boolean) => Promise<boolean>)
+    | null
   >(null);
   const draftRef = useRef(draft);
   useLayoutEffect(() => {
@@ -128,10 +129,7 @@ export default function TaskWorkbench({
     void loadRef.current?.(true);
   }, []);
   const load = useCallback(
-    async (
-      quiet = false,
-      allowDuringMutation = false,
-    ): Promise<boolean> => {
+    async (quiet = false, allowDuringMutation = false): Promise<boolean> => {
       if (!mounted.current) return false;
       if (!quiet && blockingRead.current) {
         trailingRefresh.current = true;
