@@ -167,6 +167,7 @@ mod dispatch;
 pub(crate) mod remote;
 mod tasks;
 mod worktrees;
+pub(crate) use background_pty::WebsocketPtyStreams;
 use board::broadcast;
 pub use control::{add_approval, handle_mobile_request, stopping, sync_approval};
 pub use dispatch::*;

@@ -87,6 +87,10 @@ pub fn capabilities_for(daemon_id: String, background_pty: bool) -> Capabilities
             protocol::BACKGROUND_PTY_INPUT.to_string(),
             protocol::BACKGROUND_PTY_RESIZE.to_string(),
             protocol::BACKGROUND_PTY_STOP.to_string(),
+            protocol::BACKGROUND_PTY_BLOCK_INPUT.to_string(),
+            protocol::BACKGROUND_PTY_FORGET.to_string(),
+            protocol::BACKGROUND_PTY_SUBSCRIBE.to_string(),
+            protocol::BACKGROUND_PTY_UNSUBSCRIBE.to_string(),
         ]);
     }
     Capabilities {
@@ -105,6 +109,26 @@ pub fn handle_with_board(
     state: &SharedState,
     board: Option<&BoardService>,
     daemon_id: &str,
+) -> RpcResponse {
+    handle_with_board_inner(request, state, board, daemon_id, None)
+}
+
+pub(crate) fn handle_websocket_with_board(
+    request: RpcRequest,
+    state: &SharedState,
+    board: Option<&BoardService>,
+    daemon_id: &str,
+    streams: &mut super::WebsocketPtyStreams,
+) -> RpcResponse {
+    handle_with_board_inner(request, state, board, daemon_id, Some(streams))
+}
+
+fn handle_with_board_inner(
+    request: RpcRequest,
+    state: &SharedState,
+    board: Option<&BoardService>,
+    daemon_id: &str,
+    streams: Option<&mut super::WebsocketPtyStreams>,
 ) -> RpcResponse {
     if request.jsonrpc != "2.0" || request.id.is_empty() || request.method.is_empty() {
         return protocol::error_response(
@@ -417,7 +441,7 @@ pub fn handle_with_board(
                 .map(RpcResult::OrchestratorPlan)
         }),
         method if method.starts_with("pty/") => {
-            super::background_pty::handle(method, &request.params, state)
+            super::background_pty::handle(method, &request.params, state, streams)
         }
         _ => Err(protocol::error(
             "METHOD_NOT_FOUND",
