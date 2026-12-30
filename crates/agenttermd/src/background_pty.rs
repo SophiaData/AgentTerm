@@ -1046,7 +1046,7 @@ fn notify_exit_locked(session: &ManagedPtySession, state: &mut SessionState) {
         return;
     }
     state.exit_event_sent = true;
-    let Ok(output) = session.output.lock() else {
+    let Ok(mut output) = session.output.lock() else {
         return;
     };
     if output.subscribers.is_empty() {
