@@ -643,7 +643,9 @@ describe("WorkspaceStartView", () => {
       target: { value: "重复提交" },
     });
     fireEvent.click(screen.getByRole("button", { name: "核对并发送" }));
-    expect(await screen.findByText("该目标正在提交，请稍候再试。")).toBeTruthy();
+    expect(
+      await screen.findByText("该目标正在提交，请稍候再试。"),
+    ).toBeTruthy();
     expect(
       vi
         .mocked(invoke)
@@ -740,9 +742,8 @@ describe("WorkspaceStartView", () => {
     expect(screen.queryByText("发送结果待核实")).toBeNull();
     expect(
       JSON.parse(
-        localStorage.getItem(
-          verificationStorageKey(restoredProject.path),
-        ) ?? "null",
+        localStorage.getItem(verificationStorageKey(restoredProject.path)) ??
+          "null",
       ),
     ).toEqual({
       version: 1,
