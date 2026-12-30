@@ -40,6 +40,16 @@
 - 响应契约直接对照 daemon `acp/permissionRespond`：成功为 `kind=Approval`，值包含匹配的 `requestId`、`sessionId`、`optionId` 与非零 `revision`；同时含 `result` 与 `error` 的信封失败关闭，审批路径保持结果待核实而非明确拒绝。真实后端移动 RPC 回归验证回执字段与请求一致、revision 为正整数且由后端独立生成，不与请求 `expectedRevision` 比较相等。测试仅使用合成地址、Token、页面与回执，不读取真实凭据。
 - 本机未运行测试、构建、lint、格式、检查、安装或打包；[PR #245](https://github.com/SophiaData/AgentTerm/pull/245) 最终 head `b750c6e521bfbbc8528c0ab3631f137a1f6e14ee` 的检查通过并已合入 `main`（`18035f29a888211c7aae70f79c392785db7bbe2f`），主线 [Project quality 52736166454](https://github.com/SophiaData/AgentTerm/actions/runs/52736166454) 通过，macOS 保持暂停。
 
+## 2026-12-30 · Windows 安装态自动团队与可回看证据验收（任务 62，待验证）
+
+- 复用 `windows-data-workbench` 与仅 Windows 的 `Build packages`，在 GitHub hosted Windows runner 临时安装并校验官方 Claude Code 2.1.358 与 Codex 0.180.0；不新增打包作业、不发布 npm、不恢复 macOS。
+- 对两款官方 CLI 分别执行安装态 UIA 流程：保留普通计划、Teambition 来源、查询续查、建模、首份含两条待核实事项的排障报告；关联当前会话后触发自动拆解并派发，隔离回环 fixture 按真实 `materials` / `response_contract` 协议回报，在首轮 `backendGate.canPass=false` 时故意返回 `pass`，等待后端强制显示“后端诊断材料门禁未通过”。
+- 阻塞态通过任务卡正常入口生成待核实为空的新报告并提交回复，验证只出现 `planner → agent-1 → team-reviewer → team-reviewer` 四次团队 CLI 调用；首轮 `pendingCount=2`、`canPass=false`、`latestReportIndex=0`，重试轮 `pendingCount=0`、`blockerCount=0`、`latestReportIndex=1`、`historyCount=1`、`qaCount=1`、新派发 ID。
+- 退出后只读解析任务文档与账本：两份固定 `pendingReview` 报告和十二份产物真实哈希一致，新报告完整替代旧待核实事项；事件链为 planner/agent 回报、首轮 reviewer 被后端写成 `blocked`、只重试 reviewer 后回报 `pass`；四个会话哈希互不相同，两次 reviewer 输入摘要不同，最终证据为 `team-evidence-v1`，流程结束仍为 `waitingInput`。
+- 人工确认后核对账本最后一条为 idle 且仅释放一次，人工完成决定绑定精确任务/代次/项目、文档 revision、等待账本 revision、当前证据、完整产物 ID 序列与 `serde_json::to_vec` 等价格式摘要，并重新计算 `decisionId`；历史界面显示人工决定、人工确认完成、人工已确认本地验收与证据已核验。测试仅使用合成数据与本地回环服务，不访问真实账号、凭据、线上模型或业务数据。
+- 本机未运行测试、构建、lint、格式、检查、安装或打包；完整验证由独立 PR 的 GitHub Actions 与仅 Windows `Build packages` 完成。
+- Windows 数据工作台的“自动拆解并派发”关键按钮须等待布局稳定后以真实坐标单击一次；实测 UIA `InvokePattern` 可能返回成功却未触发 WebView `onClick`，不可据此判定后端派发结果，也不得在无反馈时补点重放。
+
 ## 2026-12-30 · 人工确认完成与人工结束的可回看证据（任务 61，PR #244 已合入）
 
 - 文档回归覆盖人工完成决定绑定证据与全部产物前缀的紧凑 ID/长度/哈希摘要、历史投影从只追加产物还原、人工结束不绑定通过证据、决定字段不参与旧证据摘要且记录后证据仍有效、旧文档缺省字段兼容、32 条上限与日志压实后继续保留。

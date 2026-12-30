@@ -20,8 +20,8 @@ mod tests;
 pub use cli::Cli;
 pub(crate) use model::Envelope;
 pub use model::{
-    AttemptRecovery, Outcome, Plan, RecoveryObservation, RelayError, Report, ReportStatus, Role,
-    Ticket,
+    AttemptRecovery, CodexEnvelopeDiagnostic, CodexEnvelopeStage, Outcome, Plan,
+    RecoveryObservation, RelayError, Report, ReportStatus, Role, Ticket,
 };
 pub(crate) use recovery::assess_recovery;
 pub(crate) use runner::run_recorded_with_control;
