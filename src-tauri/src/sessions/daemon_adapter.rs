@@ -1431,10 +1431,10 @@ impl DaemonPtySessions {
                 }
             }
         }
-        if spawn_failed {
-            if let Err(error) = self.persist_checkpoint() {
-                eprintln!("AgentTerm could not persist failed reattach checkpoint: {error}");
-            }
+        if spawn_failed
+            && let Err(error) = self.persist_checkpoint()
+        {
+            eprintln!("AgentTerm could not persist failed reattach checkpoint: {error}");
         }
         Ok(next)
     }
@@ -1716,12 +1716,12 @@ impl DaemonPtySessions {
                         session.shared.state.lock().is_ok_and(|state| {
                             matches!(&state.local_status, LocalStatus::Failed(_))
                         });
-                    if should_persist {
-                        if let Err(persist_error) = self.persist_checkpoint() {
-                            eprintln!(
-                                "AgentTerm could not persist failed stopped daemon checkpoint: {persist_error}"
-                            );
-                        }
+                    if should_persist
+                        && let Err(persist_error) = self.persist_checkpoint()
+                    {
+                        eprintln!(
+                            "AgentTerm could not persist failed stopped daemon checkpoint: {persist_error}"
+                        );
                     }
                     return Err(error);
                 }
@@ -1751,12 +1751,12 @@ impl DaemonPtySessions {
                     } else {
                         false
                     };
-                    if should_persist {
-                        if let Err(error) = self.persist_checkpoint() {
-                            eprintln!(
-                                "AgentTerm could not persist failed stopped daemon checkpoint: {error}"
-                            );
-                        }
+                    if should_persist
+                        && let Err(error) = self.persist_checkpoint()
+                    {
+                        eprintln!(
+                            "AgentTerm could not persist failed stopped daemon checkpoint: {error}"
+                        );
                     }
                     return Err(failure);
                 }
@@ -2159,7 +2159,6 @@ fn run_subscription(
             Ok(Some(event)) if event.method == protocol::BACKGROUND_PTY_EXIT => {
                 match apply_exit_event(
                     &session,
-                    &owner,
                     &sink,
                     &session_id,
                     &subscription_id,
@@ -2297,7 +2296,6 @@ fn apply_output_event(
 
 fn apply_exit_event(
     session: &DaemonSession,
-    owner: &DaemonPtySessions,
     sink: &Arc<dyn SessionEventSink>,
     expected_session_id: &str,
     expected_subscription_id: &str,
@@ -2461,11 +2459,19 @@ mod tests {
 
     type FakeStreamEvent = Result<Option<RpcEvent>, DaemonPtyStreamError>;
 
+    #[derive(Clone)]
+    struct RecordedHistoryEnd {
+        session_id: String,
+        reason: String,
+        output_bytes: Option<u64>,
+        ended_at_ms: Option<u64>,
+    }
+
     struct RecordingSink {
         outputs: Mutex<Vec<SessionOutput>>,
         exits: Mutex<Vec<SessionExit>>,
         history_starts: Mutex<Vec<DaemonSessionCheckpoint>>,
-        history_ends: Mutex<Vec<(String, String, Option<u64>, Option<u64>)>>,
+        history_ends: Mutex<Vec<RecordedHistoryEnd>>,
     }
 
     impl RecordingSink {
@@ -2490,7 +2496,7 @@ mod tests {
             self.history_starts.lock().unwrap().clone()
         }
 
-        fn history_ends(&self) -> Vec<(String, String, Option<u64>, Option<u64>)> {
+        fn history_ends(&self) -> Vec<RecordedHistoryEnd> {
             self.history_ends.lock().unwrap().clone()
         }
     }
@@ -2515,12 +2521,12 @@ mod tests {
             output_bytes: Option<u64>,
             ended_at_ms: Option<u64>,
         ) {
-            self.history_ends.lock().unwrap().push((
-                session_id.to_string(),
-                reason.to_string(),
+            self.history_ends.lock().unwrap().push(RecordedHistoryEnd {
+                session_id: session_id.to_string(),
+                reason: reason.to_string(),
                 output_bytes,
                 ended_at_ms,
-            ));
+            });
         }
     }
 
@@ -2541,6 +2547,16 @@ mod tests {
         }
 
         fn close(&mut self) {}
+    }
+
+    struct SessionFixture<'a> {
+        session_id: &'a str,
+        state: BackgroundPtyState,
+        pid: u32,
+        created_at_ms: u64,
+        output_offset: u64,
+        replay_start_offset: u64,
+        replay: &'a [u8],
     }
 
     struct FakeBackend {
@@ -2622,23 +2638,18 @@ mod tests {
             snapshot.offset = offset;
         }
 
-        fn configure_session(
-            &self,
-            session_id: &str,
-            state: BackgroundPtyState,
-            pid: u32,
-            created_at_ms: u64,
-            output_offset: u64,
-            replay_start_offset: u64,
-            replay: &[u8],
-        ) {
+        fn configure_session(&self, fixture: SessionFixture<'_>) {
             let mut session = self.snapshot_state.lock().unwrap();
-            *session = synthetic_session_with_replay(session_id, output_offset, replay.len());
-            session.state = state;
-            session.pid = Some(pid);
-            session.created_at_ms = created_at_ms;
-            session.replay_start_offset = replay_start_offset;
-            session.replay_bytes = replay.len();
+            *session = synthetic_session_with_replay(
+                fixture.session_id,
+                fixture.output_offset,
+                fixture.replay.len(),
+            );
+            session.state = fixture.state;
+            session.pid = Some(fixture.pid);
+            session.created_at_ms = fixture.created_at_ms;
+            session.replay_start_offset = fixture.replay_start_offset;
+            session.replay_bytes = fixture.replay.len();
         }
 
         fn set_list_override(&self, sessions: Option<Vec<BackgroundPtySession>>) {
@@ -3338,9 +3349,9 @@ mod tests {
         assert_eq!(sink.outputs().last().unwrap().data, "bye");
         let ends = sink.history_ends();
         assert_eq!(ends.len(), 1);
-        assert_eq!(ends[0].0, "session-exit");
-        assert_eq!(ends[0].1, "exit code: 0");
-        assert_eq!(ends[0].2, Some(3));
+        assert_eq!(ends[0].session_id, "session-exit");
+        assert_eq!(ends[0].reason, "exit code: 0");
+        assert_eq!(ends[0].output_bytes, Some(3));
         backend.set_snapshot_state(BackgroundPtyState::Exited, 3);
         let snapshot = sessions.snapshot("session-exit").unwrap().unwrap();
         assert!(!snapshot.running);
@@ -3537,15 +3548,15 @@ mod tests {
             )
             .unwrap();
         let backend = FakeBackend::new(b"cdef".to_vec());
-        backend.configure_session(
-            "session-reattach",
-            BackgroundPtyState::Running,
-            42,
-            1_234,
-            6,
-            2,
-            b"cdef",
-        );
+        backend.configure_session(SessionFixture {
+            session_id: "session-reattach",
+            state: BackgroundPtyState::Running,
+            pid: 42,
+            created_at_ms: 1_234,
+            output_offset: 6,
+            replay_start_offset: 2,
+            replay: b"cdef",
+        });
         let sessions = DaemonPtySessions::with_backend(backend.clone());
         sessions.configure_checkpoint(store.clone()).unwrap();
         let sink = RecordingSink::new();
@@ -3630,15 +3641,15 @@ mod tests {
         store.replace(0, vec![checkpoint]).unwrap();
         let initial = [b'a', 0xE4, 0xBD];
         let backend = FakeBackend::new(initial.to_vec());
-        backend.configure_session(
-            "session-utf8-reattach",
-            BackgroundPtyState::Running,
-            42,
-            6_000,
-            3,
-            0,
-            &initial,
-        );
+        backend.configure_session(SessionFixture {
+            session_id: "session-utf8-reattach",
+            state: BackgroundPtyState::Running,
+            pid: 42,
+            created_at_ms: 6_000,
+            output_offset: 3,
+            replay_start_offset: 0,
+            replay: &initial,
+        });
         let sessions = DaemonPtySessions::with_backend(backend.clone());
         sessions.configure_checkpoint(store.clone()).unwrap();
         let sink = RecordingSink::new();
@@ -3683,15 +3694,15 @@ mod tests {
         let initial = [0xBD, 0xA0, b'!'];
         let mut backend = FakeBackend::new(initial.to_vec());
         Arc::get_mut(&mut backend).unwrap().reset_required = true;
-        backend.configure_session(
-            "session-reset-continuation",
-            BackgroundPtyState::Running,
-            42,
-            6_100,
-            4,
-            1,
-            &initial,
-        );
+        backend.configure_session(SessionFixture {
+            session_id: "session-reset-continuation",
+            state: BackgroundPtyState::Running,
+            pid: 42,
+            created_at_ms: 6_100,
+            output_offset: 4,
+            replay_start_offset: 1,
+            replay: &initial,
+        });
         let sessions = DaemonPtySessions::with_backend(backend.clone());
         sessions.configure_checkpoint(store.clone()).unwrap();
         let sink = RecordingSink::new();
@@ -3744,15 +3755,15 @@ mod tests {
             .replace(0, vec![checkpoint_for("session-gap", Some(42), 2_000, 2)])
             .unwrap();
         let backend = FakeBackend::new(b"6789".to_vec());
-        backend.configure_session(
-            "session-gap",
-            BackgroundPtyState::Running,
-            42,
-            2_000,
-            10,
-            6,
-            b"6789",
-        );
+        backend.configure_session(SessionFixture {
+            session_id: "session-gap",
+            state: BackgroundPtyState::Running,
+            pid: 42,
+            created_at_ms: 2_000,
+            output_offset: 10,
+            replay_start_offset: 6,
+            replay: b"6789",
+        });
         let sessions = DaemonPtySessions::with_backend(backend.clone());
         sessions.configure_checkpoint(store.clone()).unwrap();
         let sink = RecordingSink::new();
@@ -3779,15 +3790,15 @@ mod tests {
             .unwrap();
         let mut reset_backend = FakeBackend::new(b"6789".to_vec());
         Arc::get_mut(&mut reset_backend).unwrap().reset_required = true;
-        reset_backend.configure_session(
-            "session-reset-re",
-            BackgroundPtyState::Running,
-            42,
-            2_000,
-            10,
-            6,
-            b"6789",
-        );
+        reset_backend.configure_session(SessionFixture {
+            session_id: "session-reset-re",
+            state: BackgroundPtyState::Running,
+            pid: 42,
+            created_at_ms: 2_000,
+            output_offset: 10,
+            replay_start_offset: 6,
+            replay: b"6789",
+        });
         let reset_sessions = DaemonPtySessions::with_backend(reset_backend);
         reset_sessions
             .configure_checkpoint(reset_store.clone())
@@ -3828,15 +3839,15 @@ mod tests {
             Arc::get_mut(&mut backend)
                 .unwrap()
                 .corrupt_subscription_length = corrupt;
-            backend.configure_session(
-                &session_id,
-                BackgroundPtyState::Running,
-                42,
-                1_234,
-                6,
-                replay_start,
-                b"tail",
-            );
+            backend.configure_session(SessionFixture {
+                session_id: &session_id,
+                state: BackgroundPtyState::Running,
+                pid: 42,
+                created_at_ms: 1_234,
+                output_offset: 6,
+                replay_start_offset: replay_start,
+                replay: b"tail",
+            });
             if label == "missing" {
                 backend.set_list_override(Some(Vec::new()));
             }
@@ -3876,15 +3887,15 @@ mod tests {
             )
             .unwrap();
         let backend = FakeBackend::new(b"hello".to_vec());
-        backend.configure_session(
-            "session-exited-re",
-            BackgroundPtyState::Exited,
-            42,
-            3_000,
-            5,
-            0,
-            b"hello",
-        );
+        backend.configure_session(SessionFixture {
+            session_id: "session-exited-re",
+            state: BackgroundPtyState::Exited,
+            pid: 42,
+            created_at_ms: 3_000,
+            output_offset: 5,
+            replay_start_offset: 0,
+            replay: b"hello",
+        });
         let sessions = DaemonPtySessions::with_backend(backend.clone());
         sessions.configure_checkpoint(store.clone()).unwrap();
         let sink = RecordingSink::new();
@@ -3898,10 +3909,10 @@ mod tests {
         assert_eq!(sink.history_starts().len(), 1);
         let ends = sink.history_ends();
         assert_eq!(ends.len(), 1);
-        assert_eq!(ends[0].0, "session-exited-re");
-        assert_eq!(ends[0].1, "后台会话已退出");
-        assert_eq!(ends[0].2, Some(5));
-        assert!(ends[0].3.is_some());
+        assert_eq!(ends[0].session_id, "session-exited-re");
+        assert_eq!(ends[0].reason, "后台会话已退出");
+        assert_eq!(ends[0].output_bytes, Some(5));
+        assert!(ends[0].ended_at_ms.is_some());
         assert_eq!(next[0].output_offset, 5);
         let (_, saved) = store.snapshot().unwrap();
         assert_eq!(saved[0].lifecycle_state, DaemonCheckpointLifecycle::Exited);
@@ -3924,15 +3935,15 @@ mod tests {
             )
             .unwrap();
         let backend = FakeBackend::new(b"hello".to_vec());
-        backend.configure_session(
-            "session-exited-bad",
-            BackgroundPtyState::Exited,
-            42,
-            3_500,
-            5,
-            0,
-            b"hello",
-        );
+        backend.configure_session(SessionFixture {
+            session_id: "session-exited-bad",
+            state: BackgroundPtyState::Exited,
+            pid: 42,
+            created_at_ms: 3_500,
+            output_offset: 5,
+            replay_start_offset: 0,
+            replay: b"hello",
+        });
         backend.snapshot_state.lock().unwrap().replay_bytes = 4;
         let sessions = DaemonPtySessions::with_backend(backend);
         sessions.configure_checkpoint(store.clone()).unwrap();
@@ -3979,7 +3990,15 @@ mod tests {
             }
             store.replace(0, vec![item]).unwrap();
             let backend = FakeBackend::new(b"tail".to_vec());
-            backend.configure_session(&session_id, state, 42, 3_800, 4, 0, b"tail");
+            backend.configure_session(SessionFixture {
+                session_id: &session_id,
+                state,
+                pid: 42,
+                created_at_ms: 3_800,
+                output_offset: 4,
+                replay_start_offset: 0,
+                replay: b"tail",
+            });
             let sessions = DaemonPtySessions::with_backend(backend.clone());
             sessions.configure_checkpoint(store.clone()).unwrap();
             let sink = RecordingSink::new();
@@ -4030,15 +4049,15 @@ mod tests {
             )
             .unwrap();
         let backend = FakeBackend::new(b"part".to_vec());
-        backend.configure_session(
-            "session-stop-failed",
-            BackgroundPtyState::StopFailed,
-            42,
-            4_000,
-            4,
-            0,
-            b"part",
-        );
+        backend.configure_session(SessionFixture {
+            session_id: "session-stop-failed",
+            state: BackgroundPtyState::StopFailed,
+            pid: 42,
+            created_at_ms: 4_000,
+            output_offset: 4,
+            replay_start_offset: 0,
+            replay: b"part",
+        });
         backend.snapshot_state.lock().unwrap().stop_error = Some("STOP_UNCONFIRMED".to_string());
         let sessions = DaemonPtySessions::with_backend(backend.clone());
         sessions.configure_checkpoint(store.clone()).unwrap();
@@ -4081,15 +4100,15 @@ mod tests {
             .unwrap();
         let mut backend = FakeBackend::new(Vec::new());
         Arc::get_mut(&mut backend).unwrap().capability = Err("缺少 pty/direct".to_string());
-        backend.configure_session(
-            "session-no-cap",
-            BackgroundPtyState::Running,
-            42,
-            5_000,
-            0,
-            0,
-            b"",
-        );
+        backend.configure_session(SessionFixture {
+            session_id: "session-no-cap",
+            state: BackgroundPtyState::Running,
+            pid: 42,
+            created_at_ms: 5_000,
+            output_offset: 0,
+            replay_start_offset: 0,
+            replay: b"",
+        });
         let sessions = DaemonPtySessions::with_backend(backend.clone());
         sessions.configure_checkpoint(store.clone()).unwrap();
         let sink = RecordingSink::new();

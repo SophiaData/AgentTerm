@@ -712,10 +712,11 @@ struct SessionManagerDaemonEventSink {
 }
 
 fn daemon_history_reason(reason: &str) -> String {
-    if let Some(code) = reason.strip_prefix("exit code: ") {
-        if !code.is_empty() && code.bytes().all(|byte| byte.is_ascii_digit()) {
-            return format!("exit code: {code}");
-        }
+    if let Some(code) = reason.strip_prefix("exit code: ")
+        && !code.is_empty()
+        && code.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        return format!("exit code: {code}");
     }
     if matches!(reason, "已停止" | "应用退出" | "后台会话已退出") {
         return reason.to_string();
@@ -2570,8 +2571,10 @@ mod tests {
     #[test]
     fn daemon_reattach_gate_preserves_checkpoint_and_skips_daemon_when_disabled() {
         let backend = CountingDaemonBackend::new();
-        let mut manager = SessionManager::default();
-        manager.daemon_pty = DaemonPtySessions::with_backend(backend.clone());
+        let manager = SessionManager {
+            daemon_pty: DaemonPtySessions::with_backend(backend.clone()),
+            ..Default::default()
+        };
         let path = history_store("daemon-gate-disabled");
         let writer = super::DaemonCheckpointStore::default();
         writer.configure(path.clone()).unwrap();
@@ -2605,8 +2608,10 @@ mod tests {
     #[test]
     fn daemon_reattach_gate_runs_reconciliation_only_when_explicitly_enabled() {
         let backend = CountingDaemonBackend::new();
-        let mut manager = SessionManager::default();
-        manager.daemon_pty = DaemonPtySessions::with_backend(backend.clone());
+        let manager = SessionManager {
+            daemon_pty: DaemonPtySessions::with_backend(backend.clone()),
+            ..Default::default()
+        };
         let path = history_store("daemon-gate-enabled");
         let writer = super::DaemonCheckpointStore::default();
         writer.configure(path.clone()).unwrap();

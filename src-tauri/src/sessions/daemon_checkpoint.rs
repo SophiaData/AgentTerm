@@ -390,27 +390,25 @@ fn validate_sessions(sessions: &[DaemonSessionCheckpoint]) -> Result<(), String>
         {
             return Err(invalid_checkpoint());
         }
-        if let Some(title) = item.title.as_deref() {
-            if crate::session_history::normalize_session_title(title)
+        if item.title.as_deref().is_some_and(|title| {
+            crate::session_history::normalize_session_title(title)
                 .ok()
                 .as_deref()
                 != Some(title)
-            {
-                return Err(invalid_checkpoint());
-            }
+        }) {
+            return Err(invalid_checkpoint());
         }
-        if let Some(cli_id) = item.cli_session_id.as_deref() {
-            if !crate::session_history::is_valid_cli_session_id(&item.tool_id, cli_id) {
-                return Err(invalid_checkpoint());
-            }
+        if item.cli_session_id.as_deref().is_some_and(|cli_id| {
+            !crate::session_history::is_valid_cli_session_id(&item.tool_id, cli_id)
+        }) {
+            return Err(invalid_checkpoint());
         }
-        if let Some(worktree_id) = item.worktree_id.as_deref() {
-            if worktree_id.is_empty()
+        if item.worktree_id.as_deref().is_some_and(|worktree_id| {
+            worktree_id.is_empty()
                 || worktree_id.len() > 256
                 || worktree_id.chars().any(char::is_control)
-            {
-                return Err(invalid_checkpoint());
-            }
+        }) {
+            return Err(invalid_checkpoint());
         }
         match item.lifecycle_state {
             DaemonCheckpointLifecycle::Exited if item.lifecycle_ended_at_ms.is_none() => {
@@ -437,7 +435,7 @@ fn write_new_regular_or_replace(path: &Path, bytes: &[u8]) -> Result<(), String>
     if !exists {
         journal::install_new(path, bytes).map_err(|_| storage_error())
     } else {
-        let parent = path.parent().ok_or_else(|| storage_error())?;
+        let parent = path.parent().ok_or_else(storage_error)?;
         let mut candidate = None;
         for index in 0..8u32 {
             let temp = parent.join(format!(
@@ -473,6 +471,51 @@ fn write_new_regular_or_replace(path: &Path, bytes: &[u8]) -> Result<(), String>
 #[cfg(unix)]
 fn replace_file(temporary: &Path, destination: &Path) -> std::io::Result<()> {
     std::fs::rename(temporary, destination)
+}
+
+#[cfg(windows)]
+fn replace_file(temporary: &Path, destination: &Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW, REPLACEFILE_WRITE_THROUGH,
+        ReplaceFileW,
+    };
+
+    let from: Vec<u16> = temporary
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let to: Vec<u16> = destination
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let result = if destination.exists() {
+        unsafe {
+            ReplaceFileW(
+                to.as_ptr(),
+                from.as_ptr(),
+                std::ptr::null(),
+                REPLACEFILE_WRITE_THROUGH,
+                std::ptr::null(),
+                std::ptr::null_mut(),
+            )
+        }
+    } else {
+        unsafe {
+            MoveFileExW(
+                from.as_ptr(),
+                to.as_ptr(),
+                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+            )
+        }
+    };
+    if result == 0 {
+        Err(std::io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -737,50 +780,5 @@ mod tests {
         ] {
             assert!(object.contains_key(allowed), "missing field {allowed}");
         }
-    }
-}
-
-#[cfg(windows)]
-fn replace_file(temporary: &Path, destination: &Path) -> std::io::Result<()> {
-    use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::Storage::FileSystem::{
-        MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW, REPLACEFILE_WRITE_THROUGH,
-        ReplaceFileW,
-    };
-
-    let from: Vec<u16> = temporary
-        .as_os_str()
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect();
-    let to: Vec<u16> = destination
-        .as_os_str()
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect();
-    let result = if destination.exists() {
-        unsafe {
-            ReplaceFileW(
-                to.as_ptr(),
-                from.as_ptr(),
-                std::ptr::null(),
-                REPLACEFILE_WRITE_THROUGH,
-                std::ptr::null(),
-                std::ptr::null_mut(),
-            )
-        }
-    } else {
-        unsafe {
-            MoveFileExW(
-                from.as_ptr(),
-                to.as_ptr(),
-                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
-            )
-        }
-    };
-    if result == 0 {
-        Err(std::io::Error::last_os_error())
-    } else {
-        Ok(())
     }
 }
