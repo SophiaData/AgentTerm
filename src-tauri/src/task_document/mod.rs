@@ -19,6 +19,10 @@ pub use diagnostic::{
     DiagnosticArtifactView, DiagnosticEvidenceClue, DiagnosticEvidenceGroup, DiagnosticReportInput,
     DiagnosticReportView, DiagnosticSourceIdentityView, derive_diagnostic_evidence_groups,
 };
+pub(crate) use diagnostic::{
+    ReviewerDiagnosticInput, ReviewerDiagnosticReport, document_involves_diagnostics,
+    reviewer_diagnostic_input,
+};
 pub(crate) use validation::validate_manual_reconciliation_input;
 pub use validation::validate_new_plan;
 pub(crate) use validation::validate_source_identity;
@@ -29,12 +33,7 @@ use validation::{
     validate_process_identity, validate_roots, validate_session_link,
 };
 pub(crate) use validation::{
-    team_next_step, team_review_input_sha256, team_review_input_sha256_v2,
-    validate_assignments,
-};
-pub(crate) use diagnostic::{
-    ReviewerDiagnosticInput, ReviewerDiagnosticReport, document_involves_diagnostics,
-    reviewer_diagnostic_input,
+    team_next_step, team_review_input_sha256, team_review_input_sha256_v2, validate_assignments,
 };
 
 const HEADER: &str = "AGENTTERM_TASK_DOCUMENT\t1\n";
@@ -198,6 +197,14 @@ pub struct ReadonlyQueryEvidenceRegistration {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ReadonlyQueryRefreshCheck {
+    pub parent_artifact_id: String,
+    pub artifact_id: String,
+    pub job_code: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DiagnosticReportRecord {
     pub artifact_id: String,
     pub evidence_artifact_ids: Vec<String>,
@@ -305,6 +312,10 @@ pub struct Document {
     /// Empty on legacy documents so their hashed bytes remain unchanged.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub readonly_query_evidence: Vec<ReadonlyQueryEvidenceRegistration>,
+    /// Controlled refreshes of legacy unregistered query evidence. Empty on
+    /// older documents so their hashed bytes remain unchanged.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub readonly_query_refresh_checks: Vec<ReadonlyQueryRefreshCheck>,
     /// Reports derived from registered query evidence. Appended only by the
     /// native report command; empty on legacy documents.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -479,6 +490,7 @@ impl DocumentStore {
                     authorizations: Vec::new(),
                     external_receipts: Vec::new(),
                     readonly_query_evidence: Vec::new(),
+                    readonly_query_refresh_checks: Vec::new(),
                     diagnostic_reports: Vec::new(),
                 };
                 let line = encoded_record(&document)?;
@@ -1260,6 +1272,10 @@ fn read(file: &mut File) -> Result<Document, String> {
                     .starts_with(&before.readonly_query_evidence)
                 || !record
                     .document
+                    .readonly_query_refresh_checks
+                    .starts_with(&before.readonly_query_refresh_checks)
+                || !record
+                    .document
                     .diagnostic_reports
                     .starts_with(&before.diagnostic_reports)
                 || !before.events.iter().all(|old| {
@@ -1280,6 +1296,7 @@ fn read(file: &mut File) -> Result<Document, String> {
                     || record.document.session_link.is_some()
                     || !record.document.session_link_history.is_empty()
                     || !record.document.readonly_query_evidence.is_empty()
+                    || !record.document.readonly_query_refresh_checks.is_empty()
                     || !record.document.diagnostic_reports.is_empty()))
         {
             return Err(invalid());
@@ -1534,10 +1551,7 @@ fn evidence_gate(
     })
 }
 
-fn reviewer_diagnostic_blocked_event(
-    passed: &AttemptEvent,
-    blockers: &[String],
-) -> AttemptEvent {
+fn reviewer_diagnostic_blocked_event(passed: &AttemptEvent, blockers: &[String]) -> AttemptEvent {
     let mut blocked = passed.clone();
     blocked.state = AttemptState::Blocked;
     blocked.summary = diagnostic_review_blocker_summary(blockers);
@@ -1560,9 +1574,7 @@ fn diagnostic_review_blocker_summary(blockers: &[String]) -> String {
             continue;
         }
         if middle.is_empty() {
-            let available = LIMIT
-                .saturating_sub(prefix.len() + suffix.len())
-                .max(3);
+            let available = LIMIT.saturating_sub(prefix.len() + suffix.len()).max(3);
             let mut clipped = String::new();
             for character in blocker.chars() {
                 if clipped.len() + character.len_utf8() > available - 1 {
@@ -3456,17 +3468,19 @@ mod tests {
         let base = team_review_input_sha256_v2(&document, 100, None).unwrap();
 
         let mut changed_authorization = document.clone();
-        changed_authorization.authorizations.push(AuthorizationRecord {
-            authorization_id: "auth-1".into(),
-            idempotency_key: "key-1".into(),
-            user: "operator".into(),
-            object: "target".into(),
-            action: "read".into(),
-            scope: "one task".into(),
-            artifact_binding_sha256: "a".repeat(64),
-            granted_at_ms: 1,
-            expires_at_ms: None,
-        });
+        changed_authorization
+            .authorizations
+            .push(AuthorizationRecord {
+                authorization_id: "auth-1".into(),
+                idempotency_key: "key-1".into(),
+                user: "operator".into(),
+                object: "target".into(),
+                action: "read".into(),
+                scope: "one task".into(),
+                artifact_binding_sha256: "a".repeat(64),
+                granted_at_ms: 1,
+                expires_at_ms: None,
+            });
         assert_ne!(
             team_review_input_sha256_v2(&changed_authorization, 100, None).unwrap(),
             base
@@ -3486,6 +3500,19 @@ mod tests {
             base
         );
 
+        let mut changed_refresh = document.clone();
+        changed_refresh
+            .readonly_query_refresh_checks
+            .push(ReadonlyQueryRefreshCheck {
+                parent_artifact_id: "d".repeat(64),
+                artifact_id: "e".repeat(64),
+                job_code: "job-1".into(),
+            });
+        assert_ne!(
+            team_review_input_sha256_v2(&changed_refresh, 100, None).unwrap(),
+            base
+        );
+
         let mut changed_report = document.clone();
         changed_report
             .diagnostic_reports
@@ -3501,6 +3528,41 @@ mod tests {
             team_review_input_sha256_v2(&changed_report, 100, None).unwrap(),
             base
         );
+    }
+
+    #[test]
+    fn diagnostic_document_requires_v2_team_review_digest() {
+        use crate::data_mcp::QueryEvidence;
+
+        let (store, plan) = fixture();
+        store.create(plan).unwrap();
+        let legacy_team_pass = record_complete_team_document(&store);
+        assert!(store.evidence_valid_for_document(&legacy_team_pass));
+
+        let running = QueryEvidence {
+            queried_at: "2026-12-30T08:00:00Z".into(),
+            engine: "maxcompute".into(),
+            scope: "dwd.table dt=20261230".into(),
+            sql_sha256: "a".repeat(64),
+            job_code: Some("job-1".into()),
+            status: "RUNNING".into(),
+            total_rows: None,
+            total_chars: None,
+            result_sha256: None,
+            error: None,
+        };
+        let (with_query, changed) = store
+            .record_query_evidence_without_notification(
+                legacy_team_pass.revision,
+                &running,
+                None,
+            )
+            .unwrap();
+        assert!(changed);
+        assert!(document_involves_diagnostics(&with_query));
+        assert_eq!(store.snapshot().unwrap(), with_query);
+        assert!(!team_chain_valid(&with_query));
+        assert!(!store.evidence_valid_for_document(&with_query));
     }
 
     #[test]

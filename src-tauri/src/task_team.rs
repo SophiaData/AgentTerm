@@ -4,8 +4,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::task_document::{
-    Assignment, AttemptState, Document, ReadonlyQueryEvidenceOrigin,
-    ReviewerDiagnosticInput, ReviewerDiagnosticReport, validate_assignments,
+    Assignment, AttemptState, Document, ReadonlyQueryEvidenceOrigin, ReviewerDiagnosticInput,
+    ReviewerDiagnosticReport, validate_assignments,
 };
 use crate::task_relay::{Cli, Envelope, RelayError, ReportStatus, Ticket};
 
@@ -366,8 +366,26 @@ fn is_path_boundary(character: Option<char>) -> bool {
             || value.is_whitespace()
             || matches!(
                 value,
-                '(' | '[' | '{' | '"' | '\'' | '`' | '<' | '>' | ':' | '=' | ',' | ';' | ')'
-                    | ']' | '}' | '|' | '：' | '，' | '。' | '；' | '、'
+                '(' | '['
+                    | '{'
+                    | '"'
+                    | '\''
+                    | '`'
+                    | '<'
+                    | '>'
+                    | ':'
+                    | '='
+                    | ','
+                    | ';'
+                    | ')'
+                    | ']'
+                    | '}'
+                    | '|'
+                    | '：'
+                    | '，'
+                    | '。'
+                    | '；'
+                    | '、'
             )
     })
 }
@@ -403,9 +421,7 @@ fn path_has_separator_before_terminator(
 ) -> bool {
     characters[index + 1..]
         .iter()
-        .take_while(|character| {
-            !character.is_whitespace() && !is_path_hard_terminator(**character)
-        })
+        .take_while(|character| !character.is_whitespace() && !is_path_hard_terminator(**character))
         .any(|character| is_path_separator(*character, kind))
 }
 
@@ -465,9 +481,7 @@ fn absolute_path_kind(characters: &[char], index: usize) -> Option<AbsolutePathK
     if windows_drive {
         return Some(AbsolutePathKind::Windows);
     }
-    if matches!(character, '\\' | '/')
-        && next.is_some_and(|value| !value.is_whitespace())
-    {
+    if matches!(character, '\\' | '/') && next.is_some_and(|value| !value.is_whitespace()) {
         return Some(if character == '\\' {
             AbsolutePathKind::Windows
         } else {
@@ -532,7 +546,9 @@ fn redact_absolute_paths(line: &str) -> String {
             }
             continue;
         }
-        let previous = index.checked_sub(1).and_then(|before| characters.get(before).copied());
+        let previous = index
+            .checked_sub(1)
+            .and_then(|before| characters.get(before).copied());
         if is_path_boundary(previous)
             && let Some(kind) = absolute_path_kind(&characters, index)
         {
@@ -579,8 +595,14 @@ fn take_utf8_prefix(value: &str, max_bytes: usize) -> String {
     clipped
 }
 
+fn reviewer_safe_text_limited_with_status(value: &str, max_bytes: usize) -> (String, bool) {
+    let safe = reviewer_safe_text(value);
+    let truncated = safe.len() > max_bytes;
+    (take_utf8_prefix(&safe, max_bytes), truncated)
+}
+
 fn reviewer_safe_text_limited(value: &str, max_bytes: usize) -> String {
-    take_utf8_prefix(&reviewer_safe_text(value), max_bytes)
+    reviewer_safe_text_limited_with_status(value, max_bytes).0
 }
 
 fn source_origin_label(origin: Option<ReadonlyQueryEvidenceOrigin>) -> Option<&'static str> {
@@ -591,8 +613,23 @@ fn source_origin_label(origin: Option<ReadonlyQueryEvidenceOrigin>) -> Option<&'
     }
 }
 
-fn diagnostic_report_item(report: &ReviewerDiagnosticReport) -> DiagnosticReportItem {
-    DiagnosticReportItem {
+fn diagnostic_report_item(report: &ReviewerDiagnosticReport) -> (DiagnosticReportItem, bool) {
+    let (conclusion, conclusion_truncated) =
+        reviewer_safe_text_limited_with_status(&report.conclusion, 4096);
+    let mut field_truncated = conclusion_truncated;
+    let mut limitations = Vec::with_capacity(report.limitations.len());
+    for item in &report.limitations {
+        let (limited, truncated) = reviewer_safe_text_limited_with_status(item, 1024);
+        field_truncated |= truncated;
+        limitations.push(limited);
+    }
+    let mut pending_items = Vec::with_capacity(report.pending_items.len());
+    for item in &report.pending_items {
+        let (limited, truncated) = reviewer_safe_text_limited_with_status(item, 1024);
+        field_truncated |= truncated;
+        pending_items.push(limited);
+    }
+    let item = DiagnosticReportItem {
         report_index: report.report_index,
         report_artifact: DiagnosticReportArtifactItem {
             artifact_id: report.artifact.artifact_id.clone(),
@@ -601,17 +638,9 @@ fn diagnostic_report_item(report: &ReviewerDiagnosticReport) -> DiagnosticReport
             bytes: report.artifact.bytes,
             sha256: report.artifact.sha256.clone(),
         },
-        conclusion: reviewer_safe_text_limited(&report.conclusion, 4096),
-        limitations: report
-            .limitations
-            .iter()
-            .map(|item| reviewer_safe_text_limited(item, 1024))
-            .collect(),
-        pending_items: report
-            .pending_items
-            .iter()
-            .map(|item| reviewer_safe_text_limited(item, 1024))
-            .collect(),
+        conclusion,
+        limitations,
+        pending_items,
         pending_review: report.pending_review,
         evidence_groups: report
             .evidence_groups
@@ -655,7 +684,8 @@ fn diagnostic_report_item(report: &ReviewerDiagnosticReport) -> DiagnosticReport
                     .collect(),
             })
             .collect(),
-    }
+    };
+    (item, field_truncated)
 }
 
 fn diagnostic_history_item(report: &ReviewerDiagnosticReport) -> DiagnosticHistoryItem {
@@ -676,7 +706,13 @@ fn diagnostic_history_item(report: &ReviewerDiagnosticReport) -> DiagnosticHisto
 }
 
 fn reviewer_diagnostics(input: ReviewerDiagnosticInput) -> ReviewerDiagnostics {
-    let latest_report = input.reports.last().map(diagnostic_report_item);
+    let (latest_report, latest_fields_truncated) = match input.reports.last() {
+        Some(report) => {
+            let (item, truncated) = diagnostic_report_item(report);
+            (Some(item), truncated)
+        }
+        None => (None, false),
+    };
     let history_end = input.reports.len().saturating_sub(1);
     let history_start = history_end.saturating_sub(8);
     let previous_reports = input.reports[history_start..history_end]
@@ -689,12 +725,16 @@ fn reviewer_diagnostics(input: ReviewerDiagnosticInput) -> ReviewerDiagnostics {
         .into_iter()
         .map(|blocker| reviewer_safe_text_limited(&blocker, 1024))
         .collect();
-    ReviewerDiagnostics {
+    let mut review = ReviewerDiagnostics {
         required: input.required,
         latest_report,
         previous_reports,
         backend_gate: DiagnosticBackendGate { can_pass, blockers },
+    };
+    if latest_fields_truncated {
+        mark_reviewer_material_truncated(&mut review);
     }
+    review
 }
 
 fn sanitize_reviewer_materials(materials: &mut Materials) {
@@ -792,7 +832,12 @@ fn mark_reviewer_material_truncated(review: &mut ReviewerDiagnostics) {
     const NOTICE: &str =
         "审查材料超过 32 KiB 上限，部分结论、限制或摘要已截断；请精简排障报告后重新生成并回复重试";
     review.backend_gate.can_pass = false;
-    if !review.backend_gate.blockers.iter().any(|item| item == NOTICE) {
+    if !review
+        .backend_gate
+        .blockers
+        .iter()
+        .any(|item| item == NOTICE)
+    {
         review.backend_gate.blockers.push(NOTICE.into());
     }
 }
@@ -835,8 +880,7 @@ fn render_prompt(
     role: StepRole,
     contract_json: &str,
 ) -> Result<String, RelayError> {
-    let materials_json =
-        serde_json::to_string(materials).map_err(|_| RelayError::InvalidPlan)?;
+    let materials_json = serde_json::to_string(materials).map_err(|_| RelayError::InvalidPlan)?;
     let mut output = String::new();
     output.push_str(RULES);
     output.push_str(match role {
@@ -1047,7 +1091,16 @@ pub(crate) fn prompt_result(
     }
     let contract_json = example_report(ticket, step_id, role, dispatch)?;
     let mut output = render_prompt(&materials, role, &contract_json)?;
-    let mut reviewer_material_truncated = false;
+    let mut reviewer_material_truncated = materials
+        .diagnostic_review
+        .as_ref()
+        .is_some_and(|review| {
+            review
+                .backend_gate
+                .blockers
+                .iter()
+                .any(|blocker| blocker.contains("32 KiB"))
+        });
     if output.len() > PROMPT_LIMIT && role == StepRole::Reviewer {
         if materials.diagnostic_review.is_some() {
             for level in 1..=5 {
@@ -1302,6 +1355,7 @@ mod tests {
             authorizations: Vec::new(),
             external_receipts: Vec::new(),
             readonly_query_evidence: Vec::new(),
+            readonly_query_refresh_checks: Vec::new(),
             diagnostic_reports: Vec::new(),
         }
     }
@@ -1404,7 +1458,11 @@ mod tests {
             .create_without_notification(diagnostic_plan(&directory))
             .unwrap();
         let (next, _) = store
-            .record_query_evidence_without_notification(document.revision, &diagnostic_evidence(), None)
+            .record_query_evidence_without_notification(
+                document.revision,
+                &diagnostic_evidence(),
+                None,
+            )
             .unwrap();
         document = next;
         let evidence_id = document.readonly_query_evidence[0].artifact_id.clone();
@@ -1742,10 +1800,12 @@ mod tests {
         let review = &data["diagnosticReview"];
         assert_eq!(review["required"], true);
         assert_eq!(review["backendGate"]["canPass"], false);
-        assert!(!review["backendGate"]["blockers"]
-            .as_array()
-            .unwrap()
-            .is_empty());
+        assert!(
+            !review["backendGate"]["blockers"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
 
         let latest = &review["latestReport"];
         assert_eq!(latest["reportIndex"], json!(0));
@@ -1768,11 +1828,16 @@ mod tests {
             .artifacts
             .iter()
             .find(|artifact| {
-                artifact.relative_path.starts_with("agentterm-readonly-query-")
+                artifact
+                    .relative_path
+                    .starts_with("agentterm-readonly-query-")
                     && artifact.relative_path.ends_with(".json")
             })
             .unwrap();
-        assert_eq!(clue["relativePath"], evidence_artifact.relative_path.as_str());
+        assert_eq!(
+            clue["relativePath"],
+            evidence_artifact.relative_path.as_str()
+        );
         assert_eq!(clue["sha256"], evidence_artifact.sha256.as_str());
 
         assert!(text.contains("[REDACTED]"));
@@ -1823,15 +1888,7 @@ mod tests {
             "tampered",
         )
         .unwrap();
-        match prompt(
-            &ticket(),
-            &document,
-            "team-reviewer",
-            "3:9:7",
-            None,
-        )
-        .unwrap_err()
-        {
+        match prompt(&ticket(), &document, "team-reviewer", "3:9:7", None).unwrap_err() {
             RelayError::Document(message) => {
                 assert!(message.contains("产物文件已变化"), "{message}");
             }
@@ -1934,6 +1991,55 @@ mod tests {
         let data = prompt_data(&text);
         let gate = &data["diagnosticReview"]["backendGate"];
         assert_eq!(gate["canPass"], json!(false));
+        assert!(
+            gate["blockers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|blocker| blocker.as_str().unwrap().contains("32 KiB"))
+        );
+    }
+
+    #[test]
+    fn reviewer_prompt_marks_post_redaction_field_truncation_as_blocked() {
+        let (store, document, running_id) = diagnostic_store();
+        let success = QueryEvidence {
+            status: "SUCCESS".into(),
+            total_rows: Some(3),
+            total_chars: Some(30),
+            result_sha256: Some("b".repeat(64)),
+            error: None,
+            ..diagnostic_evidence()
+        };
+        let (with_success, _) = store
+            .record_query_evidence_without_notification(
+                document.revision,
+                &success,
+                Some(&running_id),
+            )
+            .unwrap();
+        let success_id = with_success.readonly_query_evidence[1].artifact_id.clone();
+        let conclusion = r"C:\a ".repeat(300);
+        assert!(conclusion.len() <= 4096);
+        let _ = write_report(
+            &store,
+            &with_success,
+            &success_id,
+            conclusion,
+            Vec::new(),
+            Vec::new(),
+        );
+        let report_document = team_document_with_diagnostic_events(&store);
+        let result =
+            prompt_result(&ticket(), &report_document, "team-reviewer", "3:9:7", None).unwrap();
+        assert!(result.reviewer_material_truncated);
+        let data = prompt_data(&result.text);
+        let latest = &data["diagnosticReview"]["latestReport"];
+        let rendered_conclusion = latest["conclusion"].as_str().unwrap();
+        assert!(rendered_conclusion.len() <= 4096);
+        assert!(rendered_conclusion.contains("[REDACTED_PATH]"));
+        let gate = &data["diagnosticReview"]["backendGate"];
+        assert_eq!(gate["canPass"], json!(false));
         assert!(gate["blockers"]
             .as_array()
             .unwrap()
@@ -1951,11 +2057,13 @@ mod tests {
         assert_eq!(review["required"], true);
         assert!(review.get("latestReport").is_none());
         assert_eq!(review["backendGate"]["canPass"], false);
-        assert!(review["backendGate"]["blockers"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|blocker| blocker.as_str().unwrap().contains("尚未生成排障报告")));
+        assert!(
+            review["backendGate"]["blockers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|blocker| blocker.as_str().unwrap().contains("尚未生成排障报告"))
+        );
         assert!(text.contains("必须返回 blocked"));
     }
 
@@ -1973,14 +2081,7 @@ mod tests {
             );
         }
         let small_document = team_document_with_diagnostic_events(&store);
-        let small = prompt(
-            &ticket(),
-            &small_document,
-            "team-reviewer",
-            "3:9:7",
-            None,
-        )
-        .unwrap();
+        let small = prompt(&ticket(), &small_document, "team-reviewer", "3:9:7", None).unwrap();
         let small_data = prompt_data(&small);
         assert_eq!(
             small_data["diagnosticReview"]["previousReports"]
@@ -2017,32 +2118,40 @@ mod tests {
         let large_data = prompt_data(&large);
         let latest = &large_data["diagnosticReview"]["latestReport"];
         assert_eq!(latest["reportIndex"], json!(11));
-        assert!(latest["reportArtifact"]["relativePath"]
-            .as_str()
-            .unwrap()
-            .starts_with("agentterm-diagnostic-report-"));
+        assert!(
+            latest["reportArtifact"]["relativePath"]
+                .as_str()
+                .unwrap()
+                .starts_with("agentterm-diagnostic-report-")
+        );
         assert_eq!(
             latest["evidenceGroups"][0]["clues"][0]["relativePath"],
             document
                 .artifacts
                 .iter()
                 .find(|artifact| {
-                    artifact.relative_path.starts_with("agentterm-readonly-query-")
+                    artifact
+                        .relative_path
+                        .starts_with("agentterm-readonly-query-")
                         && artifact.relative_path.ends_with(".json")
                 })
                 .unwrap()
                 .relative_path
                 .as_str()
         );
-        assert!(latest["evidenceGroups"][0]["scopeSummary"]
-            .as_str()
-            .unwrap()
-            .contains("dt=20261230"));
-        assert!(large_data["diagnosticReview"]["previousReports"]
-            .as_array()
-            .unwrap()
-            .len()
-            <= 8);
+        assert!(
+            latest["evidenceGroups"][0]["scopeSummary"]
+                .as_str()
+                .unwrap()
+                .contains("dt=20261230")
+        );
+        assert!(
+            large_data["diagnosticReview"]["previousReports"]
+                .as_array()
+                .unwrap()
+                .len()
+                <= 8
+        );
     }
 
     #[test]

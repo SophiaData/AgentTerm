@@ -8,9 +8,7 @@ use super::runner::{
 use super::team::{run_team_with_binary, team_next_step};
 use super::*;
 use crate::data_mcp::QueryEvidence;
-use crate::task_document::{
-    AttemptEvent, AttemptState, DiagnosticReportInput, DocumentStore,
-};
+use crate::task_document::{AttemptEvent, AttemptState, DiagnosticReportInput, DocumentStore};
 use crate::task_ledger::{Ledger, Phase};
 use crate::task_process::{self, ProcessControl, ProcessError, ProcessSpec};
 use std::path::PathBuf;
@@ -1406,11 +1404,7 @@ fn team_reviewer_pass_is_forced_blocked_then_retried_after_report_backfill() {
         ..running
     };
     let (with_success, _) = store
-        .record_query_evidence_without_notification(
-            blocked.revision,
-            &success,
-            Some(&running_id),
-        )
+        .record_query_evidence_without_notification(blocked.revision, &success, Some(&running_id))
         .unwrap();
     let success_id = with_success.readonly_query_evidence[1].artifact_id.clone();
     let (with_report, _) = store
@@ -1506,8 +1500,7 @@ fn reviewer_prompt_failure_after_dispatch_returns_waiting_input_without_a_runnin
         .find(|artifact| artifact.id == report_id)
         .unwrap();
     std::fs::write(
-        std::path::PathBuf::from(&with_report.plan.output_dir)
-            .join(&report_artifact.relative_path),
+        std::path::PathBuf::from(&with_report.plan.output_dir).join(&report_artifact.relative_path),
         "tampered",
     )
     .unwrap();
@@ -1559,10 +1552,12 @@ fn reviewer_prompt_failure_after_dispatch_returns_waiting_input_without_a_runnin
     );
     let document = store.snapshot().unwrap();
     assert_eq!(document.events.len(), 6);
-    assert!(document
-        .events
-        .iter()
-        .all(|event| event.step_id != "team-reviewer"));
+    assert!(
+        document
+            .events
+            .iter()
+            .all(|event| event.step_id != "team-reviewer")
+    );
     let last = document.events.last().unwrap();
     assert_eq!(last.step_id, "agent-2");
     assert_eq!(last.state, AttemptState::Reported);

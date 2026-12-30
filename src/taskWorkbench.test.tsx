@@ -361,6 +361,7 @@ describe("task workbench", () => {
         <TaskCard
           {...callbacks}
           busy={false}
+          preview={null}
           view={current}
           currentSession={linkedSession}
           onGenerateDiagnosticReport={() => {}}

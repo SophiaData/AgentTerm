@@ -299,10 +299,7 @@ pub(super) fn run_team_with_binary(
                 return Ok(());
             }
         };
-        if step == "team-reviewer"
-            && reviewer_material_truncated
-            && status == ReportStatus::Pass
-        {
+        if step == "team-reviewer" && reviewer_material_truncated && status == ReportStatus::Pass {
             status = ReportStatus::Blocked;
             summary =
                 "后端诊断材料门禁未通过，不能记为通过：审查材料超过 32 KiB 上限，部分结论、限制或摘要已截断；请精简排障报告后重新生成并回复重试。"
@@ -364,9 +361,7 @@ pub(super) fn run_team_with_binary(
                     .iter()
                     .rev()
                     .find(|event| event.id == result_event_id)
-                    .ok_or_else(|| {
-                        RelayError::Document("最终审查结果写入后无法回读".into())
-                    })?;
+                    .ok_or_else(|| RelayError::Document("最终审查结果写入后无法回读".into()))?;
                 state = recorded.state;
                 if state == AttemptState::Unknown {
                     rejected_review = true;

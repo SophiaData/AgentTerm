@@ -360,6 +360,58 @@ fn ordinary_document_change_does_not_drop_query_evidence_job_code() {
 }
 
 #[test]
+fn legacy_query_refresh_records_controlled_check_idempotently() {
+    let (_fixture, state, projects, project) = configured();
+    let workbench = state.create_task(&projects, input(project)).unwrap();
+    let task_id = workbench.ledger.active.as_ref().unwrap().task_id.clone();
+    let store = state.document_store(&task_id, 1).unwrap();
+    let mut legacy = diagnostic_evidence("ERROR", None);
+    legacy.error = None;
+    let legacy_content = crate::data_mcp::evidence_json(&legacy).unwrap();
+    let digest = format!(
+        "{:x}",
+        <sha2::Sha256 as sha2::Digest>::digest(legacy_content.as_bytes())
+    );
+    let legacy_document = store
+        .write_text_artifact(
+            &format!("agentterm-readonly-query-{digest}.json"),
+            "旧异常查询证据",
+            &legacy_content,
+        )
+        .unwrap();
+    let legacy_id = legacy_document.artifacts[0].id.clone();
+
+    let completed = diagnostic_evidence("SUCCESS", Some(3));
+    assert!(
+        state
+            .store_readonly_query_evidence(&task_id, 1, &completed, Some(&legacy_id), false)
+            .unwrap()
+    );
+    let after = store.snapshot().unwrap();
+    assert!(after.readonly_query_evidence.is_empty());
+    assert_eq!(after.readonly_query_refresh_checks.len(), 1);
+    let check = &after.readonly_query_refresh_checks[0];
+    assert_eq!(check.parent_artifact_id, legacy_id);
+    assert_eq!(check.job_code, "job-command-1");
+    let refreshed_id = after
+        .artifacts
+        .iter()
+        .find(|artifact| artifact.id != legacy_id && artifact.relative_path.ends_with(".json"))
+        .unwrap()
+        .id
+        .clone();
+    assert_eq!(check.artifact_id, refreshed_id);
+
+    let revision = after.revision;
+    assert!(
+        !state
+            .store_readonly_query_evidence(&task_id, 1, &completed, Some(&legacy_id), false)
+            .unwrap()
+    );
+    assert_eq!(store.snapshot().unwrap().revision, revision);
+}
+
+#[test]
 fn teambition_reservation_persists_source_and_blocks_replay() {
     let (_fixture, state, projects, project, _database, board_revision) = configured_with_source();
     let mut request = input(project.clone());
@@ -2269,6 +2321,7 @@ fn controlled_dispatch_fixture(link: Option<SessionLink>) -> (Snapshot, Document
             authorizations: Vec::new(),
             external_receipts: Vec::new(),
             readonly_query_evidence: Vec::new(),
+            readonly_query_refresh_checks: Vec::new(),
             diagnostic_reports: Vec::new(),
         },
         SessionInfo {
@@ -2480,7 +2533,9 @@ fn controlled_dispatch_rejects_stale_revision_cross_project_and_unsupported_tool
 #[test]
 fn controlled_dispatch_precheck_and_activation_reject_diagnostic_documents() {
     let (_workdir, state, projects, project) = configured();
-    let created = state.create_task(&projects, input(project.clone())).unwrap();
+    let created = state
+        .create_task(&projects, input(project.clone()))
+        .unwrap();
     let task_id = created.ledger.active.unwrap().task_id;
     let ledger_revision = created.ledger.revision;
     let store = state.document_store(&task_id, 1).unwrap();
@@ -2516,9 +2571,7 @@ fn controlled_dispatch_precheck_and_activation_reject_diagnostic_documents() {
         revision: ledger_revision,
     };
     let plan = RelayPlan {
-        project_dir: std::path::PathBuf::from(&project)
-            .canonicalize()
-            .unwrap(),
+        project_dir: std::path::PathBuf::from(&project).canonicalize().unwrap(),
         goal: with_query.plan.goal.clone(),
         worker: Cli::Claude,
         reviewer: Cli::Claude,
@@ -2548,9 +2601,11 @@ fn legacy_evidence_with_added_diagnostics_cannot_complete_but_can_be_ended_manua
         .unwrap();
     assert!(changed);
     assert!(!store.evidence_valid_for_document(&with_query));
-    assert!(store
-        .record_evidence(EVIDENCE_CHECKER_VERSION, true, true)
-        .is_err());
+    assert!(
+        store
+            .record_evidence(EVIDENCE_CHECKER_VERSION, true, true)
+            .is_err()
+    );
 
     let waiting = state
         .ledger()
@@ -2563,6 +2618,41 @@ fn legacy_evidence_with_added_diagnostics_cannot_complete_but_can_be_ended_manua
         .unwrap_err();
     assert!(rejected.contains("独立证据"), "{rejected}");
 
+    let ended = state
+        .manual_end(&task_id, 1, waiting.revision, before_document.revision)
+        .unwrap();
+    assert!(ended.ledger.active.is_none());
+}
+
+#[test]
+fn legacy_team_pass_with_added_diagnostics_requires_review_but_can_be_ended_manually() {
+    let (_workdir, state, projects, project) = configured();
+    let created = state.create_task(&projects, input(project)).unwrap();
+    let task_id = created.ledger.active.unwrap().task_id;
+    let store = state.document_store(&task_id, 1).unwrap();
+    let legacy_team = complete_team_document(&store, 1, Some(exited_process_identity()));
+    assert!(store.evidence_valid_for_document(&legacy_team));
+    let (with_query, changed) = store
+        .record_query_evidence_without_notification(
+            legacy_team.revision,
+            &diagnostic_evidence("RUNNING", None),
+            None,
+        )
+        .unwrap();
+    assert!(changed);
+    assert!(crate::task_document::document_involves_diagnostics(&with_query));
+    assert!(!store.evidence_valid_for_document(&with_query));
+
+    let waiting = state
+        .ledger()
+        .unwrap()
+        .set_phase(&state.owner_id, &task_id, 1, 1, Phase::WaitingInput)
+        .unwrap();
+    let before_document = store.snapshot().unwrap();
+    let rejected = state
+        .release_completed(&task_id, 1, waiting.revision, before_document.revision)
+        .unwrap_err();
+    assert!(rejected.contains("独立证据"), "{rejected}");
     let ended = state
         .manual_end(&task_id, 1, waiting.revision, before_document.revision)
         .unwrap();
