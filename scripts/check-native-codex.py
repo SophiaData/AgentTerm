@@ -1528,6 +1528,7 @@ class WindowsTeamCodexFixture(ResponsesFixture):
             print(f"Windows team Codex fixture rejected a request: {error}", flush=True)
             self.send_error(400)
             return
+        print(f"Windows Codex fixture response: {reply}", flush=True)
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
@@ -1569,6 +1570,32 @@ def check_team_fixture_calls(calls):
         or retry_review["dispatchId"] == first_review["dispatchId"]
     ):
         raise RuntimeError(f"Retried reviewer fixture did not receive only the new complete report and reply: {retry_review!r}")
+
+
+def print_desktop_team_failure(root, cli_name, model):
+    print(
+        f"Windows {cli_name} team fixture calls after failure: "
+        f"{[call['stepId'] for call in model.team_calls]}",
+        flush=True,
+    )
+    for path in sorted(root.glob("agentterm-task-*-*.log")):
+        try:
+            lines = path.read_text(encoding="utf-8").splitlines()
+            if len(lines) < 2:
+                continue
+            document = json.loads(lines[-1]).get("document", {})
+            events = [event for event in document.get("events", []) if event.get("stepId")]
+            if not events:
+                continue
+            last = events[-1]
+            print(
+                f"Windows {cli_name} last team event: "
+                f"state={last.get('state')} step={last.get('stepId')} "
+                f"summary={str(last.get('summary', ''))[:240]}",
+                flush=True,
+            )
+        except (OSError, TypeError, ValueError):
+            continue
 
 
 def register_desktop_fixture_project(root, project):
@@ -2314,6 +2341,7 @@ def check_desktop_data_for_cli(base_root, cli_name, claude_bin, codex_bin, gatew
                     timeout=300,
                 )
             except subprocess.CalledProcessError as error:
+                print_desktop_team_failure(root, cli_name, model)
                 if model.team_errors:
                     raise RuntimeError(
                         f"Windows {cli_name} team model fixture rejected requests: {model.team_errors!r}"
