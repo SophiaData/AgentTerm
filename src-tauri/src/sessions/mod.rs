@@ -32,8 +32,8 @@ use daemon_adapter::{
     DaemonPtySessions, DaemonPtyStartRequest, SessionEventSink, daemon_pty_opt_in,
     route_through_daemon,
 };
-use daemon_checkpoint::DaemonSessionCheckpoint;
 pub(crate) use daemon_checkpoint::DaemonCheckpointStore;
+use daemon_checkpoint::DaemonSessionCheckpoint;
 #[cfg(windows)]
 pub(crate) use pty_process::WinJob;
 #[cfg(unix)]
@@ -2461,9 +2461,9 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
+    use super::SessionManager;
     use super::daemon_adapter::{DaemonPtyBackend, DaemonPtySessions, SubscribedDaemonPty};
     use super::daemon_checkpoint::{DaemonCheckpointLifecycle, DaemonSessionCheckpoint};
-    use super::SessionManager;
     use crate::daemon_client::{DaemonPtyStreamError, DaemonPtyStreamErrorKind};
 
     struct CountingDaemonBackend {
@@ -2480,8 +2480,7 @@ mod tests {
         }
 
         fn total_calls(&self) -> usize {
-            self.capability_calls.load(Ordering::SeqCst)
-                + self.rpc_calls.load(Ordering::SeqCst)
+            self.capability_calls.load(Ordering::SeqCst) + self.rpc_calls.load(Ordering::SeqCst)
         }
     }
 
@@ -2587,7 +2586,9 @@ mod tests {
         for value in [None, Some(""), Some("0"), Some("false"), Some(" FALSE ")] {
             let enabled = super::daemon_adapter::daemon_reattach_gate(value).unwrap();
             assert!(!enabled);
-            manager.reattach_daemon_sessions_gated(&projects, &worktrees, enabled).unwrap();
+            manager
+                .reattach_daemon_sessions_gated(&projects, &worktrees, enabled)
+                .unwrap();
             assert_eq!(backend.total_calls(), 0);
             assert_eq!(std::fs::read(&path).unwrap(), before);
             assert_eq!(
@@ -2610,14 +2611,18 @@ mod tests {
         let path = history_store("daemon-gate-enabled");
         let writer = super::DaemonCheckpointStore::default();
         writer.configure(path.clone()).unwrap();
-        writer.replace(0, vec![daemon_gate_checkpoint("session-gate-enabled")]).unwrap();
+        writer
+            .replace(0, vec![daemon_gate_checkpoint("session-gate-enabled")])
+            .unwrap();
         manager.configure_daemon_checkpoint(path).unwrap();
         let projects = crate::projects::ProjectStore::default();
         let worktrees = crate::worktree::WorktreeManager::default();
 
         let enabled = super::daemon_adapter::daemon_reattach_gate(Some("true")).unwrap();
         assert!(enabled);
-        manager.reattach_daemon_sessions_gated(&projects, &worktrees, enabled).unwrap();
+        manager
+            .reattach_daemon_sessions_gated(&projects, &worktrees, enabled)
+            .unwrap();
         assert_eq!(backend.capability_calls.load(Ordering::SeqCst), 1);
         assert_eq!(backend.rpc_calls.load(Ordering::SeqCst), 1);
         assert_eq!(manager.daemon_checkpoint.snapshot().unwrap().0, 2);

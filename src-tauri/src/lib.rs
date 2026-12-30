@@ -361,9 +361,7 @@ pub fn run() {
                 .configure(directory.join("agentterm-worktrees"))
                 .map_err(std::io::Error::other)?;
             let sessions = app.state::<sessions::SessionManager>();
-            if sessions::SessionManager::daemon_reattach_enabled()
-                .map_err(std::io::Error::other)?
-            {
+            if sessions::SessionManager::daemon_reattach_enabled().map_err(std::io::Error::other)? {
                 sessions
                     .configure_daemon_checkpoint(directory.join("agentterm-daemon-sessions.json"))
                     .map_err(std::io::Error::other)?;

@@ -208,7 +208,10 @@ export default function SessionPanel({
           {session.reattached === true ? (
             <span
               className="badge badge-installed"
-              title={session.reattachNotice ?? "桌面重启后已重新附着到后台 daemon 会话"}
+              title={
+                session.reattachNotice ??
+                "桌面重启后已重新附着到后台 daemon 会话"
+              }
             >
               已重附着
             </span>
@@ -216,7 +219,10 @@ export default function SessionPanel({
           {session.replayGap === true ? (
             <span
               className="badge badge-attention"
-              title={session.reattachNotice ?? "回放窗口已裁剪或发生非连续 epoch，终端前缀丢失"}
+              title={
+                session.reattachNotice ??
+                "回放窗口已裁剪或发生非连续 epoch，终端前缀丢失"
+              }
             >
               尾部回放缺口
             </span>

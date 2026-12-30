@@ -15,8 +15,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::daemon_checkpoint::{
-    DaemonCheckpointLifecycle, DaemonCheckpointStore, DaemonSessionCheckpoint,
-    safe_error_summary,
+    DaemonCheckpointLifecycle, DaemonCheckpointStore, DaemonSessionCheckpoint, safe_error_summary,
 };
 use super::pty_process::{Utf8Stream, trim_buffer_front};
 use super::{
@@ -848,8 +847,8 @@ impl DaemonPtySessions {
     fn run_checkpoint_writer(&self) {
         loop {
             thread::sleep(CHECKPOINT_COALESCE_DELAY);
-            let target = self.checkpoint_generation.load(Ordering::Acquire)
-                & !CHECKPOINT_WRITER_RUNNING;
+            let target =
+                self.checkpoint_generation.load(Ordering::Acquire) & !CHECKPOINT_WRITER_RUNNING;
             if let Err(error) = self.persist_checkpoint() {
                 eprintln!("AgentTerm could not persist coalesced daemon checkpoint: {error}");
             }
@@ -884,10 +883,7 @@ impl DaemonPtySessions {
         self.persist_checkpoint_removing_unlocked(removed_id)
     }
 
-    fn persist_checkpoint_removing_unlocked(
-        &self,
-        removed_id: Option<&str>,
-    ) -> Result<(), String> {
+    fn persist_checkpoint_removing_unlocked(&self, removed_id: Option<&str>) -> Result<(), String> {
         let Some(store) = self.checkpoint_store() else {
             return Ok(());
         };
@@ -1049,11 +1045,8 @@ impl DaemonPtySessions {
             if !daemon_tool_supported(&item.tool_id) {
                 let reason = "会话工具不是 daemon PTY 支持范围".to_string();
                 let checkpoint = unknown_checkpoint(&item, &reason);
-                let session = self.install_unknown_checkpoint(
-                    &checkpoint,
-                    &reason,
-                    &item.project_path,
-                )?;
+                let session =
+                    self.install_unknown_checkpoint(&checkpoint, &reason, &item.project_path)?;
                 installed.push((item.session_id.clone(), session, None));
                 next.push(checkpoint);
                 continue;
@@ -1088,11 +1081,8 @@ impl DaemonPtySessions {
             {
                 let reason = "daemonId 与 checkpoint 不匹配".to_string();
                 let checkpoint = unknown_checkpoint(&item, &reason);
-                let session = self.install_unknown_checkpoint(
-                    &checkpoint,
-                    &reason,
-                    &launch_path_text,
-                )?;
+                let session =
+                    self.install_unknown_checkpoint(&checkpoint, &reason, &launch_path_text)?;
                 installed.push((item.session_id.clone(), session, None));
                 next.push(checkpoint);
                 continue;
@@ -1152,8 +1142,10 @@ impl DaemonPtySessions {
                         Ok((snapshot, final_offset)) => {
                             let mut exited = item;
                             exited.lifecycle_state = DaemonCheckpointLifecycle::Exited;
-                            exited.lifecycle_ended_at_ms =
-                                Some(crate::session_history::now_ms().max(exited.lifecycle_started_at_ms));
+                            exited.lifecycle_ended_at_ms = Some(
+                                crate::session_history::now_ms()
+                                    .max(exited.lifecycle_started_at_ms),
+                            );
                             exited.error_summary = None;
                             exited.daemon_pid = snapshot.session.pid;
                             exited.output_offset = final_offset;
@@ -1927,11 +1919,7 @@ fn validate_exited_snapshot(
     if bytes.len() != session.replay_bytes {
         return Err("回放长度与 replayBytes 不一致".to_string());
     }
-    if session
-        .replay_start_offset
-        .checked_add(bytes.len() as u64)
-        != Some(session.offset)
-    {
+    if session.replay_start_offset.checked_add(bytes.len() as u64) != Some(session.offset) {
         return Err("回放窗口与最终偏移不一致".to_string());
     }
     Ok(session.offset)
@@ -2410,6 +2398,7 @@ mod tests {
 
     struct FakeBackend {
         capability: Result<String, String>,
+        capability_calls: AtomicU64,
         subsequent_capability: Mutex<Option<Result<String, String>>>,
         subscribe_daemon_id: String,
         initial_output: Vec<u8>,
@@ -2429,6 +2418,7 @@ mod tests {
         fn new(initial_output: Vec<u8>) -> Arc<Self> {
             Arc::new(Self {
                 capability: Ok("daemon-test".to_string()),
+                capability_calls: AtomicU64::new(0),
                 subsequent_capability: Mutex::new(None),
                 subscribe_daemon_id: "daemon-test".to_string(),
                 initial_output,
@@ -2511,7 +2501,9 @@ mod tests {
 
     impl DaemonPtyBackend for FakeBackend {
         fn ensure_capability(&self) -> Result<String, String> {
-            if let Some(capability) = self.subsequent_capability.lock().unwrap().take() {
+            if self.capability_calls.fetch_add(1, Ordering::SeqCst) > 0
+                && let Some(capability) = self.subsequent_capability.lock().unwrap().take()
+            {
                 return capability;
             }
             self.capability.clone()
@@ -2855,12 +2847,13 @@ mod tests {
     #[test]
     fn subscription_daemon_id_mismatch_cleans_up_the_started_session() {
         let mut backend = FakeBackend::new(Vec::new());
-        Arc::get_mut(&mut backend)
-            .unwrap()
-            .subscribe_daemon_id = "daemon-restarted".to_string();
+        Arc::get_mut(&mut backend).unwrap().subscribe_daemon_id = "daemon-restarted".to_string();
         let sessions = DaemonPtySessions::with_backend(backend.clone());
         let error = sessions
-            .start_with_sink(start_request("session-daemon-mismatch"), RecordingSink::new())
+            .start_with_sink(
+                start_request("session-daemon-mismatch"),
+                RecordingSink::new(),
+            )
             .unwrap_err();
         assert!(error.contains("daemonId"));
         assert_eq!(backend.subscribe_count(), 1);
@@ -3447,9 +3440,15 @@ mod tests {
         sessions.configure_event_sink(sink.clone()).unwrap();
 
         sessions.reattach(&store, |_| Ok(launch_path())).unwrap();
-        let info = sessions.info("session-reset-continuation").unwrap().unwrap();
+        let info = sessions
+            .info("session-reset-continuation")
+            .unwrap()
+            .unwrap();
         assert_eq!(info.replay_gap, Some(true));
-        let snapshot = sessions.snapshot("session-reset-continuation").unwrap().unwrap();
+        let snapshot = sessions
+            .snapshot("session-reset-continuation")
+            .unwrap()
+            .unwrap();
         assert_eq!(snapshot.data, "!");
         assert_eq!(snapshot.offset, 1);
         assert_eq!(store.snapshot().unwrap().1[0].output_offset, 4);
@@ -3471,7 +3470,10 @@ mod tests {
                 .and_then(|(_, saved)| saved.first().map(|item| item.output_offset))
                 == Some(5)
         });
-        let snapshot = sessions.snapshot("session-reset-continuation").unwrap().unwrap();
+        let snapshot = sessions
+            .snapshot("session-reset-continuation")
+            .unwrap()
+            .unwrap();
         assert_eq!(snapshot.data, "!x");
         assert_eq!(snapshot.offset, 2);
         sessions.forget("session-reset-continuation").unwrap();
@@ -3697,8 +3699,16 @@ mod tests {
     #[test]
     fn reattach_rejects_unsupported_tool_without_subscribing() {
         for (label, state, lifecycle) in [
-            ("running", BackgroundPtyState::Running, DaemonCheckpointLifecycle::Running),
-            ("exited", BackgroundPtyState::Exited, DaemonCheckpointLifecycle::Exited),
+            (
+                "running",
+                BackgroundPtyState::Running,
+                DaemonCheckpointLifecycle::Running,
+            ),
+            (
+                "exited",
+                BackgroundPtyState::Exited,
+                DaemonCheckpointLifecycle::Exited,
+            ),
         ] {
             let session_id = format!("session-dsh-{label}");
             let (store, _) = checkpoint_store(&format!("unsupported-tool-{label}"));
