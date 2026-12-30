@@ -1,6 +1,6 @@
 # 自动团队审查证据与显式释放闸门（任务 53）
 
-- 状态：源码、回归与文档已完成，独立 PR 待创建；GitHub Actions 待验证。
+- 状态：源码、回归与文档已完成，PR #236 已创建；GitHub Actions 待验证。
 - 负责人：DeepSeek Flash 为执行者；主会话负责规划、只读审查、GitHub Actions 跟踪与后续集成。
 - 分支与基线：`feat/task53-team-release-20261230`，基线 `main` `74254b12986cd8254b85939148f987743f38e70e`。
 - 修改范围：`src-tauri/src/task_document/mod.rs`、`src-tauri/src/task_document/validation.rs`、`src-tauri/src/task_team.rs`、`src-tauri/src/task_relay/team.rs`、`src-tauri/src/task_relay/tests.rs`、`src-tauri/src/task_commands/model.rs`、`src-tauri/src/task_commands/state.rs`、`src-tauri/src/task_commands/commands.rs`、`src-tauri/src/task_commands/tests.rs`、`src-tauri/src/lib.rs`、`src/workbenchState.ts`、`src/taskCardModel.ts`、`src/taskCardModel.test.ts`、`src/TaskCard.tsx`、`src/TaskWorkbench.tsx`、`src/taskWorkbench.test.tsx`，以及 README、CHANGELOG、PRD、架构、任务台账、测试记录和任务日志。

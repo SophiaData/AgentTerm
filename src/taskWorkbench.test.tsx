@@ -926,7 +926,12 @@ describe("task workbench", () => {
     };
     expect(
       renderToStaticMarkup(
-        <TaskCard view={uncertain} busy={false} preview={null} {...callbacks} />,
+        <TaskCard
+          view={uncertain}
+          busy={false}
+          preview={null}
+          {...callbacks}
+        />,
       ),
     ).toContain("人工核实并结束任务");
   });
@@ -2547,9 +2552,7 @@ describe("task workbench", () => {
       fireEvent.click(
         screen.getByRole("button", { name: "确认完成并释放任务" }),
       );
-      fireEvent.click(
-        screen.getByRole("button", { name: "确认完成并释放" }),
-      );
+      fireEvent.click(screen.getByRole("button", { name: "确认完成并释放" }));
       await waitFor(() =>
         expect(invoke).toHaveBeenCalledWith("release_completed_task", {
           taskId: "task-1",
@@ -2682,10 +2685,10 @@ describe("task workbench", () => {
       await waitFor(() =>
         expect(screen.queryByText("确认任务已完成并释放占用？")).toBeNull(),
       );
+      expect(screen.getByRole("button", { name: "重新核对" })).toBeTruthy();
       expect(
-        screen.getByRole("button", { name: "重新核对" }),
-      ).toBeTruthy();
-      expect(screen.queryByRole("button", { name: "人工结束并释放任务" })).toBeNull();
+        screen.queryByRole("button", { name: "人工结束并释放任务" }),
+      ).toBeNull();
       expect(invoke).not.toHaveBeenCalledWith(
         "release_completed_task",
         expect.anything(),

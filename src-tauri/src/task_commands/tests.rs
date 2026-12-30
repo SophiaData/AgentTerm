@@ -4,7 +4,7 @@ use crate::sessions::SessionInfo;
 use crate::task_dispatch::{ActiveDispatch, validate_controlled_dispatch};
 use crate::task_document::{
     AttemptEvent, AttemptState, Document, DocumentStore, EVIDENCE_CHECKER_VERSION, ProcessIdentity,
-    SessionLink, Step, StopEvidence, TaskPlan, TeamRecord, TEAM_EVIDENCE_CHECKER_VERSION,
+    SessionLink, Step, StopEvidence, TEAM_EVIDENCE_CHECKER_VERSION, TaskPlan, TeamRecord,
 };
 use crate::task_ledger::{ActiveTask, Phase, Snapshot};
 use crate::task_relay::Cli;
@@ -1685,14 +1685,7 @@ fn release_completed_accepts_valid_team_evidence_and_preserves_document() {
     let task_id = created.ledger.active.unwrap().task_id;
     let store = state.document_store(&task_id, 1).unwrap();
     let name = format!("{task_id}-versioned.txt");
-    let path = std::path::PathBuf::from(
-        &store
-            .snapshot()
-            .unwrap()
-            .plan
-            .output_dir,
-    )
-    .join(&name);
+    let path = std::path::PathBuf::from(&store.snapshot().unwrap().plan.output_dir).join(&name);
     std::fs::write(&path, "version one").unwrap();
     store.reference(&name, "第一版").unwrap();
     std::fs::write(&path, "version two").unwrap();
@@ -1784,10 +1777,11 @@ fn manual_end_accepts_recovered_reserved_task_without_evidence() {
     recovered
         .configure(old.path.lock().unwrap().clone().unwrap())
         .unwrap();
-    let view = recovered
-        .recover(&projects, &task_id, 1, 1, false)
-        .unwrap();
-    assert_eq!(view.ledger.active.as_ref().unwrap().phase, "recoveredReserved");
+    let view = recovered.recover(&projects, &task_id, 1, 1, false).unwrap();
+    assert_eq!(
+        view.ledger.active.as_ref().unwrap().phase,
+        "recoveredReserved"
+    );
     let store = recovered.document_store(&task_id, 1).unwrap();
     store
         .record(team_start_event(

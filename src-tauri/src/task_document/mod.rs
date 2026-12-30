@@ -14,9 +14,6 @@ use crate::journal;
 
 mod validation;
 
-pub(crate) use validation::{
-    team_next_step, team_review_input_sha256, validate_assignments,
-};
 pub use validation::validate_new_plan;
 use validation::{
     evidence_valid_document, evidence_valid_for_document as document_evidence_valid,
@@ -24,6 +21,7 @@ use validation::{
     validate_external_receipt, validate_plan, validate_process_identity, validate_roots,
     validate_session_link,
 };
+pub(crate) use validation::{team_next_step, team_review_input_sha256, validate_assignments};
 
 const HEADER: &str = "AGENTTERM_TASK_DOCUMENT\t1\n";
 const JOURNAL_LIMIT: u64 = 8 * 1024 * 1024;
@@ -2400,10 +2398,7 @@ mod tests {
         );
         assert_eq!(json["sessionHash"].as_str(), Some(session_hash().as_str()));
         assert_eq!(json["reply"].as_str(), Some("请继续"));
-        assert_eq!(
-            json["inputSha256"].as_str(),
-            Some(session_hash().as_str())
-        );
+        assert_eq!(json["inputSha256"].as_str(), Some(session_hash().as_str()));
         assert!(json.get("session_hash").is_none());
         assert!(json.get("input_sha256").is_none());
         assert_eq!(serde_json::from_value::<TeamRecord>(json).unwrap(), full);
@@ -2906,11 +2901,7 @@ mod tests {
         assert!(!team_chain_valid(&duplicate_session));
 
         let mut unconfirmed_exit = valid.clone();
-        unconfirmed_exit.events[3]
-            .stop
-            .as_mut()
-            .unwrap()
-            .confirmed = false;
+        unconfirmed_exit.events[3].stop.as_mut().unwrap().confirmed = false;
         assert!(!team_chain_valid(&unconfirmed_exit));
 
         let mut requested_stop = valid.clone();
@@ -2922,11 +2913,7 @@ mod tests {
         assert!(!team_chain_valid(&requested_stop));
 
         let mut missing_input = valid.clone();
-        missing_input.events[4]
-            .team
-            .as_mut()
-            .unwrap()
-            .input_sha256 = None;
+        missing_input.events[4].team.as_mut().unwrap().input_sha256 = None;
         assert!(!team_chain_valid(&missing_input));
 
         let mut changed_prefix = valid.clone();
@@ -2965,12 +2952,7 @@ mod tests {
         store
             .write_text_artifact(&first, "阻塞产物", "content")
             .unwrap();
-        let blocked_start = team_event(
-            2,
-            "planner",
-            AttemptState::Running,
-            TeamRecord::default(),
-        );
+        let blocked_start = team_event(2, "planner", AttemptState::Running, TeamRecord::default());
         let mut document = store.snapshot().unwrap();
         document.events.push(blocked_start);
         document.events.push(team_result_event(
@@ -3040,11 +3022,7 @@ mod tests {
             reason: "用户曾请求停止".into(),
         });
         let rebound = team_review_input_sha256(&document, 10, None).unwrap();
-        document.events[6]
-            .team
-            .as_mut()
-            .unwrap()
-            .input_sha256 = Some(rebound);
+        document.events[6].team.as_mut().unwrap().input_sha256 = Some(rebound);
         assert!(!team_chain_valid(&document));
     }
 

@@ -501,10 +501,7 @@ export default function TaskWorkbench({
             ? "旧执行尝试已确认退出，任务已安全接回；不会自动重放，请按条件回复所问步骤、明确继续后续步骤或人工核对。"
             : "旧执行尝试已确认退出，任务已接回，可以继续派发。",
         ),
-      onComplete: (
-        ledgerRevision: number,
-        documentRevision: number,
-      ) =>
+      onComplete: (ledgerRevision: number, documentRevision: number) =>
         void act(
           "release_completed_task",
           {
@@ -514,10 +511,7 @@ export default function TaskWorkbench({
           },
           "任务已确认完成并释放，可以安排下一项任务。",
         ),
-      onManualEnd: (
-        ledgerRevision: number,
-        documentRevision: number,
-      ) =>
+      onManualEnd: (ledgerRevision: number, documentRevision: number) =>
         void act(
           "manual_end_task",
           {

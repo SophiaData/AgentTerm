@@ -36,7 +36,8 @@ export function taskCardModel(
     (!document || document.events.length === 0);
   const recovery = view.recovery;
   const pendingExternalReceipt = (document?.externalReceipts ?? []).some(
-    (receipt) => receipt.awaitingResult === true || receipt.status === "UNKNOWN",
+    (receipt) =>
+      receipt.awaitingResult === true || receipt.status === "UNKNOWN",
   );
   const recoveryAllExited =
     !!recovery?.attempts.length &&

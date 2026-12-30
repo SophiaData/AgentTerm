@@ -348,14 +348,8 @@ fn validate_team_prefix(document: &Document) -> Result<TeamProgress, String> {
                 return Err(invalid());
             }
         }
-        if start
-            .stop
-            .as_ref()
-            .is_some_and(|stop| stop.requested)
-            && matches!(
-                result.state,
-                AttemptState::Reported | AttemptState::Blocked
-            )
+        if start.stop.as_ref().is_some_and(|stop| stop.requested)
+            && matches!(result.state, AttemptState::Reported | AttemptState::Blocked)
         {
             return Err(invalid());
         }
@@ -373,11 +367,7 @@ fn validate_team_prefix(document: &Document) -> Result<TeamProgress, String> {
                 if !valid_session_hash(session) || !seen_sessions.insert(session) {
                     return Err(invalid());
                 }
-                if !result
-                    .stop
-                    .as_ref()
-                    .is_some_and(|stop| stop.confirmed)
-                {
+                if !result.stop.as_ref().is_some_and(|stop| stop.confirmed) {
                     return Err(invalid());
                 }
             }
@@ -391,39 +381,37 @@ fn validate_team_prefix(document: &Document) -> Result<TeamProgress, String> {
             AttemptState::Blocked => {
                 waiting_reply_for = Some(start.step_id.clone());
             }
-            AttemptState::Reported => {
-                match start.step_id.as_str() {
-                    "planner" => {
-                        validate_assignments(&result_team.assignments)?;
-                        agent_count = Some(result_team.assignments.len());
-                        expected = "agent-1".into();
-                    }
-                    step if step.starts_with("agent-") => {
-                        let Some(count) = agent_count else {
-                            return Err(invalid());
-                        };
-                        let index = step
-                            .strip_prefix("agent-")
-                            .and_then(|value| value.parse::<usize>().ok())
-                            .ok_or_else(invalid)?;
-                        if index == 0 || index > count {
-                            return Err(invalid());
-                        }
-                        expected = if index == count {
-                            "team-reviewer".into()
-                        } else {
-                            format!("agent-{}", index + 1)
-                        };
-                    }
-                    "team-reviewer" => {
-                        if agent_count.is_none() {
-                            return Err(invalid());
-                        }
-                        complete = true;
-                    }
-                    _ => return Err(invalid()),
+            AttemptState::Reported => match start.step_id.as_str() {
+                "planner" => {
+                    validate_assignments(&result_team.assignments)?;
+                    agent_count = Some(result_team.assignments.len());
+                    expected = "agent-1".into();
                 }
-            }
+                step if step.starts_with("agent-") => {
+                    let Some(count) = agent_count else {
+                        return Err(invalid());
+                    };
+                    let index = step
+                        .strip_prefix("agent-")
+                        .and_then(|value| value.parse::<usize>().ok())
+                        .ok_or_else(invalid)?;
+                    if index == 0 || index > count {
+                        return Err(invalid());
+                    }
+                    expected = if index == count {
+                        "team-reviewer".into()
+                    } else {
+                        format!("agent-{}", index + 1)
+                    };
+                }
+                "team-reviewer" => {
+                    if agent_count.is_none() {
+                        return Err(invalid());
+                    }
+                    complete = true;
+                }
+                _ => return Err(invalid()),
+            },
             AttemptState::Failed | AttemptState::Unknown => {
                 if index + 2 != document.events.len() {
                     return Err(invalid());
@@ -445,10 +433,7 @@ fn validate_team_prefix(document: &Document) -> Result<TeamProgress, String> {
     })
 }
 
-pub(crate) fn team_next_step(
-    document: &Document,
-    reply: Option<&str>,
-) -> Result<String, String> {
+pub(crate) fn team_next_step(document: &Document, reply: Option<&str>) -> Result<String, String> {
     let progress = validate_team_prefix(document)?;
     let reply_rounds = document
         .events

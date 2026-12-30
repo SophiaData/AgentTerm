@@ -438,20 +438,20 @@ impl TaskLedgerState {
         let recovery = if recovery_needed {
             let attempts = assessment
                 .into_iter()
-                    .map(|attempt| RecoveryAttemptView {
-                        attempt_id: attempt.attempt_id,
-                        step_id: attempt.step_id,
-                        observation: recovery_observation_name(attempt.observation).into(),
-                        safe_to_resume: attempt.observation
-                            == crate::task_relay::RecoveryObservation::Exited,
-                    })
-                    .collect::<Vec<_>>();
-                let all_exited =
-                    !attempts.is_empty() && attempts.iter().all(|attempt| attempt.safe_to_resume);
-                Some(RecoveryView {
-                    attempts,
-                    all_exited,
+                .map(|attempt| RecoveryAttemptView {
+                    attempt_id: attempt.attempt_id,
+                    step_id: attempt.step_id,
+                    observation: recovery_observation_name(attempt.observation).into(),
+                    safe_to_resume: attempt.observation
+                        == crate::task_relay::RecoveryObservation::Exited,
                 })
+                .collect::<Vec<_>>();
+            let all_exited =
+                !attempts.is_empty() && attempts.iter().all(|attempt| attempt.safe_to_resume);
+            Some(RecoveryView {
+                attempts,
+                all_exited,
+            })
         } else {
             None
         };
@@ -611,30 +611,26 @@ impl TaskLedgerState {
             return Err("受控执行仍在运行，不能释放任务占用".into());
         }
         let mut failure = None;
-        let released = self
-            .ledger()?
-            .release_completed_or_recovered_checked(
-                &self.owner_id,
+        let released = self.ledger()?.release_completed_or_recovered_checked(
+            &self.owner_id,
+            task_id,
+            generation,
+            revision,
+            |active| match verify_release_document(
+                &store,
+                active,
                 task_id,
                 generation,
-                revision,
-                |active| {
-                    match verify_release_document(
-                        &store,
-                        active,
-                        task_id,
-                        generation,
-                        expected_document_revision,
-                        manual,
-                    ) {
-                        Ok(()) => Ok(()),
-                        Err(message) => {
-                            failure = Some(message);
-                            Err(LedgerError::DocumentGate)
-                        }
-                    }
-                },
-            );
+                expected_document_revision,
+                manual,
+            ) {
+                Ok(()) => Ok(()),
+                Err(message) => {
+                    failure = Some(message);
+                    Err(LedgerError::DocumentGate)
+                }
+            },
+        );
         if let Err(error) = released {
             return Err(failure.unwrap_or_else(|| error.to_string()));
         }
@@ -867,9 +863,7 @@ fn verify_release_document(
             return Err("当前任务阶段不能人工结束".into());
         }
         if !all_exited {
-            return Err(
-                "执行进程尚未全部确认退出，任务继续保持占用；请先重新核对".into(),
-            );
+            return Err("执行进程尚未全部确认退出，任务继续保持占用；请先重新核对".into());
         }
         return Ok(());
     }
