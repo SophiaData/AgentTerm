@@ -218,6 +218,158 @@ function Set-FormText($window, [string] $name, [string] $value) {
   Write-Output "Windows data workbench filled: $name"
 }
 
+function Find-FormField($window, [string] $name) {
+  $type = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Edit)
+  $deadline = (Get-Date).AddSeconds(20)
+  do {
+    $edits = $window.FindAll([System.Windows.Automation.TreeScope]::Descendants, $type)
+    $field = $edits | Where-Object { $_.Current.IsEnabled -and $_.Current.Name.Trim() -eq $name } | Select-Object -First 1
+    if ($field) { return $field }
+    Start-Sleep -Milliseconds 250
+  } while ((Get-Date) -lt $deadline)
+  $edits = $window.FindAll([System.Windows.Automation.TreeScope]::Descendants, $type)
+  Write-Output ('UIA edit names: ' + (($edits | ForEach-Object { $_.Current.Name }) -join ' | '))
+  throw "Form field not found: $name"
+}
+
+function Get-FormText($window, [string] $name) {
+  $field = Find-FormField $window $name
+  $pattern = $null
+  if (-not $field.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$pattern)) {
+    throw "Form field value is unavailable: $name"
+  }
+  return $pattern.Current.Value
+}
+
+function Find-ComboBox($window, [string] $nameContains, [int] $seconds = 20) {
+  $type = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::ComboBox)
+  $deadline = (Get-Date).AddSeconds($seconds)
+  do {
+    $combos = $window.FindAll([System.Windows.Automation.TreeScope]::Descendants, $type)
+    foreach ($combo in $combos) {
+      if (-not $nameContains -or $combo.Current.Name.Contains($nameContains)) { return $combo }
+    }
+    Start-Sleep -Milliseconds 250
+  } while ((Get-Date) -lt $deadline)
+  Write-Output ('UIA combo names: ' + (($combos | ForEach-Object { $_.Current.Name }) -join ' | '))
+  throw "Combo box not found: $nameContains"
+}
+
+function Get-ComboBoxSelection($combo) {
+  $values = @()
+  $valuePattern = $null
+  if ($combo.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$valuePattern)) {
+    $value = $valuePattern.Current.Value
+    if ($value -and $value.Trim()) { $values += $value }
+  }
+  $selection = $null
+  if ($combo.TryGetCurrentPattern([System.Windows.Automation.SelectionPattern]::Pattern, [ref]$selection)) {
+    $selected = @($selection.Current.GetSelection())
+    if ($selected.Count -gt 0) {
+      $values += ($selected | ForEach-Object { $_.Current.Name })
+    }
+  }
+  $itemType = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::ListItem)
+  $items = $combo.FindAll([System.Windows.Automation.TreeScope]::Descendants, $itemType)
+  foreach ($item in $items) {
+    $itemSelection = $null
+    if ($item.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$itemSelection) -and
+        $itemSelection.Current.IsSelected) { $values += $item.Current.Name }
+  }
+  return (($values | Where-Object { $_ }) -join ',')
+}
+
+function Select-ComboBoxOption($window, [string] $nameContains, [string] $expectedContains, [int] $optionIndex = 1) {
+  $combo = Find-ComboBox $window $nameContains
+  if ((Get-ComboBoxSelection $combo).Contains($expectedContains)) { return }
+  if ([ProbeWindow]::GetForegroundWindow() -ne $desktop.MainWindowHandle) {
+    [void] [ProbeWindow]::SetForegroundWindow($desktop.MainWindowHandle)
+    Start-Sleep -Milliseconds 250
+  }
+  $scroll = $null
+  if ($combo.TryGetCurrentPattern([System.Windows.Automation.ScrollItemPattern]::Pattern, [ref]$scroll)) {
+    $scroll.ScrollIntoView()
+  }
+  $point = New-Object System.Windows.Point
+  if (-not $combo.TryGetClickablePoint([ref]$point) -or
+      -not [ProbeWindow]::ClickWithinWindow($desktop.MainWindowHandle, [int]$point.X, [int]$point.Y)) {
+    throw "Cannot click combo box: $nameContains"
+  }
+  Start-Sleep -Milliseconds 300
+  $itemType = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::ListItem)
+  $candidates = @($combo.FindAll([System.Windows.Automation.TreeScope]::Descendants, $itemType))
+  if ($candidates.Count -eq 0) {
+    $candidates = @($window.FindAll([System.Windows.Automation.TreeScope]::Descendants, $itemType))
+  }
+  $option = $candidates | Where-Object { $_.Current.Name.Contains($expectedContains) } | Select-Object -First 1
+  if ($option) {
+    $selection = $null
+    if ($option.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$selection)) {
+      $selection.Select()
+    }
+  }
+  Start-Sleep -Milliseconds 300
+  $combo = Find-ComboBox $window $nameContains
+  if (-not (Get-ComboBoxSelection $combo).Contains($expectedContains)) {
+    [void] [ProbeWindow]::SetForegroundWindow($desktop.MainWindowHandle)
+    [System.Windows.Forms.SendKeys]::SendWait('{HOME}')
+    for ($index = 0; $index -lt $optionIndex; $index++) {
+      [System.Windows.Forms.SendKeys]::SendWait('{DOWN}')
+    }
+    [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
+  }
+  $deadline = (Get-Date).AddSeconds(10)
+  do {
+    $combo = Find-ComboBox $window $nameContains
+    if ((Get-ComboBoxSelection $combo).Contains($expectedContains)) { return }
+    Start-Sleep -Milliseconds 200
+  } while ((Get-Date) -lt $deadline)
+  throw "Combo box '$nameContains' did not select '$expectedContains'. Current: '$(Get-ComboBoxSelection $combo)'"
+}
+
+function Assert-ComboBoxSelection($window, [string] $nameContains, [string] $expectedContains, [bool] $enabled) {
+  $combo = Find-ComboBox $window $nameContains
+  if ($combo.Current.IsEnabled -ne $enabled) {
+    throw "Combo box '$nameContains' enabled state was $($combo.Current.IsEnabled), expected $enabled"
+  }
+  $selected = Get-ComboBoxSelection $combo
+  if (-not $selected.Contains($expectedContains)) {
+    throw "Combo box '$nameContains' selected '$selected', expected '$expectedContains'"
+  }
+}
+
+function Set-ConfirmationCheckbox($window) {
+  $type = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::CheckBox)
+  $deadline = (Get-Date).AddSeconds(20)
+  do {
+    $boxes = $window.FindAll([System.Windows.Automation.TreeScope]::Descendants, $type)
+    $box = $boxes | Where-Object { $_.Current.Name.Contains('我已确认负责人') } | Select-Object -First 1
+    if ($box) { break }
+    Start-Sleep -Milliseconds 250
+  } while ((Get-Date) -lt $deadline)
+  if (-not $box) { throw 'Source plan confirmation checkbox was not found' }
+  $toggle = $null
+  if (-not $box.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$toggle)) {
+    throw 'Source plan confirmation checkbox state was unavailable'
+  }
+  if ($toggle.Current.ToggleState -eq [System.Windows.Automation.ToggleState]::On) { return }
+  $scroll = $null
+  if ($box.TryGetCurrentPattern([System.Windows.Automation.ScrollItemPattern]::Pattern, [ref]$scroll)) {
+    $scroll.ScrollIntoView()
+  }
+  $point = New-Object System.Windows.Point
+  if (-not $box.TryGetClickablePoint([ref]$point) -or
+      -not [ProbeWindow]::ClickWithinWindow($desktop.MainWindowHandle, [int]$point.X, [int]$point.Y)) {
+    throw 'Cannot click the source plan confirmation checkbox'
+  }
+  $deadline = (Get-Date).AddSeconds(10)
+  do {
+    if ($toggle.Current.ToggleState -eq [System.Windows.Automation.ToggleState]::On) { return }
+    Start-Sleep -Milliseconds 100
+  } while ((Get-Date) -lt $deadline)
+  throw 'Source plan confirmation checkbox did not become checked'
+}
+
 function Open-QueryEvidence($window) {
   $name = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, '只读数据查询证据 JSON')
   $label = $window.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $name)
@@ -248,7 +400,7 @@ function Test-DataWorkbench($window) {
   if (-not (Test-Path -LiteralPath (Join-Path $data 'agentterm-main-task-ledger.log'))) { throw 'Task ledger initialization did not produce the ledger file' }
   [void] (Wait-Button $window '保存任务计划' 30)
   Write-Output 'Windows data task plan form is ready'
-  Set-FormText $window '任务目标' 'Verify read-only query evidence'
+  Set-FormText $window '任务目标' 'Verify manual read-only task plan'
   Set-FormText $window '工作范围' 'Constant expression through isolated local gateway'
   Invoke-DataButton $window '保存任务计划'
   try {
@@ -261,7 +413,64 @@ function Test-DataWorkbench($window) {
     Write-Output ('Data task form feedback: ' + (($messages | ForEach-Object { $_.Current.Name } | Select-Object -Last 25) -join ' | '))
     throw
   }
-  Write-Output 'Windows read-only task card is ready'
+  Write-Output 'Windows existing manual task plan entry reserved through its normal UI'
+  Invoke-DataButton $window '取消这项任务'
+  [void] (Wait-Button $window '确认取消任务' 20)
+  Invoke-DataButton $window '确认取消任务'
+  Wait-Text $window '任务已取消，计划和文件记录已保留。' 30
+  [void] (Wait-Button $window '保存任务计划' 30)
+  Write-Output 'Windows existing manual task plan cancelled before Teambition intake'
+
+  $openBoard = Find-Button $window '打开看板' $false
+  if ($openBoard) { Invoke-DataButton $window '打开看板' }
+  Invoke-DataButton $window '导入外部任务'
+  Select-ComboBoxOption $window '本地项目' 'project' 1
+  Set-FormText $window 'Teambition 项目 ID' 'tbProject01'
+  Invoke-DataButton $window '查询未完成任务'
+  Wait-TextContaining $window 'AgentTerm Teambition Fixture' 30
+  Select-ComboBoxOption $window '来源任务' 'AT-TEAMBITION-SOURCE-TITLE' 1
+  Wait-TextContaining $window 'AT-TEAMBITION-SOURCE-NOTE' 20
+  Invoke-DataButton $window '导入所选任务'
+  Wait-Text $window '外部任务已导入，可在工作流中确认派发。' 30
+  Invoke-DataButton $window '进入工作台排障计划'
+  Wait-Text $window '确认本地排障计划' 30
+  Wait-TextContaining $window 'tbOrg01/tbProject01/tbTask01' 20
+  Wait-TextContaining $window 'AT-TEAMBITION-SOURCE-TITLE' 20
+  Wait-TextContaining $window 'AT-TEAMBITION-SOURCE-NOTE' 20
+  Assert-ComboBoxSelection $window '所属项目' 'project' $false
+  if ((Get-FormText $window '本地任务目标（可修改）') -ne 'AT-TEAMBITION-SOURCE-TITLE') {
+    throw 'Source plan did not prefill the local goal from the source title'
+  }
+  if ((Get-FormText $window '负责人') -ne '主 Agent') {
+    throw 'Source plan did not default the owner to 主 Agent'
+  }
+  if ((Get-FormText $window '交付目录') -ne '.') {
+    throw 'Source plan did not default the output directory to the project root'
+  }
+  Set-FormText $window '本地任务目标（可修改）' 'Verify Teambition read-only query evidence'
+  Set-FormText $window '工作范围' 'Constant expression through isolated local gateway'
+  if ((Get-FormText $window '本地任务目标（可修改）') -match 'AT-TEAMBITION-SOURCE-NOTE' -or
+      (Get-FormText $window '工作范围') -match 'AT-TEAMBITION-SOURCE-NOTE') {
+    throw 'Source note was copied into the local plan fields'
+  }
+  $ledgerPath = Join-Path $data 'agentterm-main-task-ledger.log'
+  $ledgerSize = (Get-Item -LiteralPath $ledgerPath).Length
+  if (Find-Button $window '确认并预留排障计划' $false) {
+    throw 'Source plan reservation was enabled before manual confirmation'
+  }
+  if ((Get-Item -LiteralPath $ledgerPath).Length -ne $ledgerSize) {
+    throw 'Source plan wrote to the task ledger before manual confirmation'
+  }
+  Set-ConfirmationCheckbox $window
+  [void] (Wait-Button $window '确认并预留排障计划' 20)
+  if ((Get-Item -LiteralPath $ledgerPath).Length -ne $ledgerSize) {
+    throw 'Ticking confirmation wrote to the task ledger before submit'
+  }
+  Invoke-DataButton $window '确认并预留排障计划'
+  Wait-Text $window '已按来源任务预留本地排障计划；尚未派发、未写回看板。' 45
+  [void] (Wait-Button $window '生成只读排障草稿' 30)
+  Write-Output 'Windows Teambition source was imported, reviewed, explicitly confirmed, and reserved as one local task'
+
   Set-FormText $window '查询范围' 'Constant expression'
   Set-FormText $window '只读 SQL' 'SELECT 1'
   Invoke-DataButton $window '执行只读查询'

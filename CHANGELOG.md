@@ -8,13 +8,23 @@
 - 后端只接纳规范 `agentterm-readonly-query-<sha256>.json` 文件名、登记哈希、真实文件 SHA 和严格字段全部一致的证据；拒绝不完整成功、篡改、跨任务、过期版本和冲突成功结果。原生查询创建/续查登记来源，旧版或手工同名 JSON 仍可显式按作业号核实但保持来源未核实；同一查询时间、范围、SQL 哈希和作业号合并 `RUNNING → SUCCESS` 并保留全部查证线索。
 - 报告与任务文档在同一个文档锁边界内原子登记，输出根目录的 `agentterm-diagnostic-report-<sha256>.md`，包含可选 Teambition 结构化来源身份（不复制原文）、时间/范围/引擎、作业/行数/字符数/结果哈希、结论、限制、待复核标记和证据路径；同内容幂等、不同内容拒绝覆盖、受 32 个产物上限和有界输入/路径逃逸校验约束。新增只读 `read_diagnostic_report` 供后续独立 reviewer 核验任务/代次/文档 revision、报告记录、真实文件 SHA 和证据归属。补齐 Rust/前端回归并同步架构、测试、任务台账、日志与交接记录；本机未运行测试、构建、lint、格式、检查、安装或打包，完整验证交由独立 PR 的 GitHub Actions，macOS 保持暂停。
 
-## 未发布：Teambition 来源看板任务进入工作台排障计划（任务 56）
+## 未发布：Windows 安装态 Teambition 只读数据任务验收（任务 57，PR #240 已合入）
+
+- Windows NSIS 安装态的既有 `windows-data-workbench` 作业增加原生 UIA 路径：从 Teambition 导入合成来源任务，选择本地项目和来源任务，核对来源身份、标题与原文，并在显式勾选人工确认前核对预留按钮禁用和任务账本不变。
+- 来源任务使用循环临时目录内由 C# 编译器生成的原生 `teambition-cli.exe`，通过 `PATH` 注入，只接受 `project query` 与 `project task-query` 两个固定只读动作并记录精确参数；不访问真实 Teambition、账号、Cookie、Token 或业务数据。
+- 预留后在同一任务文档下完成一次隔离 MaxCompute 查询与按原作业号续查，保存两份 `RUNNING` / `SUCCESS` JSON 与 Markdown 证据，并生成六份建模草稿；断言核对来源专用任务 ID、原文未进入计划目标或范围、两组成对证据和六份产物哈希。保留原有人工计划入口并通过取消该预留复核普通路径。
+- 本机未运行测试、构建、lint、格式、检查、安装或打包；完整验证交由独立 PR 的 GitHub Actions 与 Windows `Build packages` 手动派发，macOS 保持暂停。
+- 验证结果：PR head `268f170bd458fc2abfbc0185452c5a526430ac99` 的 Project quality `52698612407` 通过（`changes`、`frontend`、`rust-windows` 成功，macOS 跳过）；仅 Windows 的 Build packages `52698625349` 通过，`windows-data-workbench` 日志确认普通计划入口、来源导入与显式确认、单次查询与续查、同一任务文档两份证据与六份建模产物全部通过，`tui`、`publish-npm`、`publish-prerelease` 按参数跳过。
+- 最终结果：[PR #240](https://github.com/SophiaData/AgentTerm/pull/240) 已合入 `main`（`7e2c1be1f3de3619640b0896d589daf8efe6e7ed`）。
+
+## 未发布：Teambition 来源看板任务进入工作台排障计划（任务 56，PR #239 已合入）
 
 - 看板任务详情为符合条件的 Teambition 来源任务增加「进入工作台排障计划」入口：仅 `Todo`、无执行占用或写者租约、无排队/并行/受管工作流占用、前置任务已终审且来源身份为合法 `org/project/task` 三段时启用；已绑定来源计划的任务显示「已在工作台排障计划中」并禁用重复进入。看板快照现在从同一只读 SQLite 连接派生全局工作流与排队状态；状态缺失或读取失败会失败关闭，刷新看板后恢复。
 - 进入后计划表单以只读方式展示来源标题与原文并锁定来源项目，目标预填标题且可人工修改；负责人默认 `主 Agent`，已有交付目录默认 `.` 且可调整，工作范围初始为空并需人工填写，用户还须显式勾选确认，任一字段修改都会重置确认；取消来源计划丢弃来源草稿，普通草稿保持原样。
 - 新增 `reserve_teambition_plan`：运行时锁内按预期账本 revision 做 CAS，再只读校验看板 revision、项目归属、来源身份、`Todo` 状态、任务与全部 worktree 写者租约、前置依赖已终审、无排队、无并行组且无受管工作流占用，并在占用落盘前校验来源身份（含 128 KiB 序列化上限）；任一校验失败不写账本。来源任务使用固定 `teambition-plan:` 哈希 ID，普通占用、排队、补计划、晋升和看板交接均拒绝来源专用标识或已绑定来源的计划，避免重复看板项。
 - 任务文档新增可选 `source` 段并保持旧文档哈希兼容，历史重放要求来源逐条不可变；首次文档改为同目录临时文件完整写入并刷盘后做不覆盖的原子安装，遗留临时文件不阻断，已有或损坏正式文档不会被覆盖。文档落盘失败保留可取消占用并提示取消后重新从看板进入。任务卡和历史详情只读展示来源身份、标题与原文，明确其不自动成为执行指令、外部授权或写回依据，原文不进入计划目标、范围或 CLI 提示词。
 - 补齐 Rust/前端回归（含看板版本、项目、状态、任务与 worktree 写者租约、依赖、排队/并行/受管工作流阻断、派生状态与旧快照兼容、临时文件隔离、CAS 失败、来源不可变与篡改拒绝、锁定项目、确认失效、未知状态刷新恢复、取消与陈旧回读）。本机未运行测试、构建、lint、格式、检查、安装或打包，完整验证交由独立 PR 的 GitHub Actions，macOS 保持暂停。
+- 最终结果：主审通过；PR head `6359aec8544905e8bd24f6dcf6251adc8aac19a8` 的 Project quality `52694678294` 成功（`changes`、`frontend`、`rust-windows` 通过，macOS 跳过），PR #239 已合入 `main`（`1ca84a782436ebeb767443f647b923d428f87258`）；主线 Project quality `52696108129` 的 `changes`、`frontend`、`rust-windows` 通过，macOS 跳过。
 
 ## 待核实外部回执人工核实与解锁（任务 55，PR 已合入）
 

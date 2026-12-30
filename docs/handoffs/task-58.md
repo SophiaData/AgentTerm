@@ -2,7 +2,7 @@
 
 - 状态：PR #241 已创建；已完成本轮审查修复与格式修复，待推送新 head、GitHub Actions 验证与主代理复审；合并需主代理明确批准精确 head。
 - 负责人：DeepSeek Flash 为执行者；主会话负责规划复核、只读审查、CI 跟踪、冲突处理和合并决策。
-- 分支、PR 与基线：`feat/task58-diagnostic-report-20261230`，PR [#241](https://github.com/SophiaData/AgentTerm/pull/241)，基线 `origin/main` `1ca84a782436ebeb767443f647b923d428f87258`（任务 56 PR #239 合并后主线，任务 57 尚未合入主线）。
+- 分支、PR 与基线：`feat/task58-diagnostic-report-20261230`，PR [#241](https://github.com/SophiaData/AgentTerm/pull/241)，已同步 `origin/main` `7e2c1be1f3de3619640b0896d589daf8efe6e7ed`（任务 56 PR #239 与任务 57 PR #240 均已合入）。
 - 修改范围：任务文档可选查询来源与报告记录、严格查询证据解析、原生查询落盘安全追加、单文档锁报告原子生成、只读报告核验命令、任务卡与工作台前端入口、Rust/前端回归，以及 README、CHANGELOG、架构、测试、任务台账、任务日志和本交接。
 - 修改前备份：工作树 `backups/task58-before/`，`backups/` 不提交。
 - 共享资源：不操作其他 worktree、全局配置、真实账号、会话、凭据、线上模型、外部系统、数据工具或生产环境；不修改 `task_relay`、`task_team` 运行逻辑或 `packages/Windows` 原生脚本（`task_team.rs` 仅同步测试文档结构字面量）。
@@ -30,5 +30,5 @@
 - 初始提交 `8af751de56ee6e58c6fc2afb0112817d509bd676` 的 `Project quality`（run `52700754949`）仅因 Prettier 与 `cargo fmt --check` 格式问题失败；远端格式补丁已应用到当前工作树，待连同本轮审查回归提交并推送。
 - 本机未运行测试、构建、lint、格式、检查、安装或打包；完整验证只走 GitHub Actions 的 `Project quality`，macOS 保持暂停。
 - 推送后持续跟踪新 head 的 `Project quality`，如有失败继续修复；最终 head 的 Windows 安装版 `Build packages → windows-data-workbench` 由主代理另行安排。
-- 任务 57 先合入 `main` 时，由主代理通知本分支同步最新主线、解决冲突并更新任务 57 已合并状态；`docs/tasks.md` 当前用 HTML 注释分隔以保留任务 58 编号，同步任务 57 后移除该注释并合并为连续列表。
+- 已同步任务 57 合并后的 `main`，保留 #240 的桌面验收脚本与文档，移除 `docs/tasks.md` 的临时编号注释，并将任务 56/57 更新为已合入状态。
 - 只有主代理明确批准精确 head 后才可合并 PR #241；合并后继续核实 `main` 的 CI 状态。
