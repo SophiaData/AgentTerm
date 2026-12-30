@@ -540,8 +540,7 @@ function DesktopApp() {
       return;
     }
     let settled = false;
-    let request!: ManualHandoffDraftRequest;
-    request = {
+    const request: ManualHandoffDraftRequest = {
       id: `manual-handoff-${++handoffSequence.current}`,
       sourceSessionId: source.info.id,
       sourceProjectPath: source.info.projectPath,
