@@ -6,6 +6,7 @@
 //! that a process is alive.
 
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -18,7 +19,13 @@ use agentterm_core::protocol::{
 };
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use portable_pty::{CommandBuilder, MasterPty, PtySize, PtySystem, native_pty_system};
+use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
+
+#[cfg(windows)]
+type ManagedChildAndJob = (
+    Box<dyn portable_pty::Child + Send + Sync>,
+    Box<dyn portable_pty::JobControl>,
+);
 
 pub const MAX_SESSIONS: usize = 16;
 pub const MAX_REPLAY_BYTES: usize = 128 * 1024;
@@ -247,11 +254,14 @@ impl BackgroundPtyService {
                 .map_err(|_| BackgroundPtyError::internal("后台 PTY 会话表暂时不可用"))?;
             if sessions.len() >= MAX_SESSIONS {
                 Some(format!("后台 PTY 会话最多 {MAX_SESSIONS} 个"))
-            } else if sessions.contains_key(&session_id) {
-                Some("后台 PTY 会话标识冲突，请重试".to_string())
             } else {
-                sessions.insert(session_id, Arc::clone(&session));
-                None
+                match sessions.entry(session_id) {
+                    Entry::Vacant(entry) => {
+                        entry.insert(Arc::clone(&session));
+                        None
+                    }
+                    Entry::Occupied(_) => Some("后台 PTY 会话标识冲突，请重试".to_string()),
+                }
             }
         };
         if let Some(message) = insertion_error {
@@ -726,15 +736,14 @@ fn spawn_watcher(session: &Arc<ManagedPtySession>) -> Result<(), BackgroundPtyEr
                     Ok(Some(exit_code)) => {
                         session.writer.block();
                         let _ = wait_for_reader(&session.reader_done, DRAIN_TIMEOUT);
-                        if let Ok(mut state) = session.state.lock() {
-                            if state.status == BackgroundPtyState::Running
-                                && !state.stop_in_progress
-                            {
-                                state.status = BackgroundPtyState::Exited;
-                                state.exit_code = Some(exit_code);
-                                state.exit_reason = Some("exited".into());
-                                state.process = None;
-                            }
+                        if let Ok(mut state) = session.state.lock()
+                            && state.status == BackgroundPtyState::Running
+                            && !state.stop_in_progress
+                        {
+                            state.status = BackgroundPtyState::Exited;
+                            state.exit_code = Some(exit_code);
+                            state.exit_reason = Some("exited".into());
+                            state.process = None;
                         }
                         break;
                     }
@@ -772,13 +781,7 @@ fn wait_for_reader(done: &Arc<(Mutex<bool>, Condvar)>, timeout: Duration) -> boo
 fn spawn_in_job(
     slave: &dyn portable_pty::SlavePty,
     command: CommandBuilder,
-) -> Result<
-    (
-        Box<dyn portable_pty::Child + Send + Sync>,
-        Box<dyn portable_pty::JobControl>,
-    ),
-    BackgroundPtyError,
-> {
+) -> Result<ManagedChildAndJob, BackgroundPtyError> {
     slave
         .spawn_command_in_job(command)
         .map_err(|error| BackgroundPtyError::internal(format!("无法启动受管 PTY 进程：{error}")))
