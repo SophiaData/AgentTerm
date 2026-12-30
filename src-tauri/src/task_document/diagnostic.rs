@@ -125,9 +125,23 @@ pub(crate) struct ReviewerDiagnosticInput {
 
 #[derive(Clone)]
 struct QueryEvidenceFact {
+    artifact_id: String,
     relative_path: String,
+    artifact_order: usize,
+    registration: Option<ReadonlyQueryEvidenceRegistration>,
     evidence: QueryEvidence,
-    timestamp_micros: i64,
+}
+
+#[derive(Clone)]
+struct QueryEvidenceIssue {
+    relative_path: String,
+    artifact_order: usize,
+    job_code: Option<String>,
+    scope: Option<String>,
+    sql_sha256: Option<String>,
+    status: Option<String>,
+    native: bool,
+    reason: String,
 }
 
 fn valid_sha256(value: &str) -> bool {
@@ -142,12 +156,6 @@ fn canonical_query_evidence_path(relative_path: &str) -> bool {
         .strip_prefix(EVIDENCE_PREFIX)
         .and_then(|value| value.strip_suffix(".json"))
         .is_some_and(valid_sha256)
-}
-
-fn query_time(value: &str) -> Result<i64, String> {
-    chrono::DateTime::parse_from_rfc3339(value)
-        .map(|time| time.timestamp() * 1_000_000 + i64::from(time.timestamp_subsec_micros()))
-        .map_err(|_| "查询证据时间无效".to_string())
 }
 
 fn short_sql_sha256(value: &str) -> &str {
@@ -186,7 +194,46 @@ fn diagnostic_report_view(
     })
 }
 
-fn load_query_evidence_facts(document: &Document) -> Result<Vec<QueryEvidenceFact>, String> {
+fn receipt_text(value: &serde_json::Value, field: &str) -> Option<String> {
+    value
+        .get(field)
+        .and_then(serde_json::Value::as_str)
+        .filter(|item| !item.trim().is_empty() && item.len() <= 512)
+        .map(str::to_owned)
+}
+
+fn query_evidence_issue(
+    artifact: &Artifact,
+    artifact_order: usize,
+    registration: Option<&ReadonlyQueryEvidenceRegistration>,
+    content: Option<&str>,
+    reason: String,
+) -> QueryEvidenceIssue {
+    let value = content.and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok());
+    let job_code = value
+        .as_ref()
+        .and_then(|item| receipt_text(item, "jobCode"))
+        .filter(|item| crate::data_mcp::valid_job_code(item))
+        .or_else(|| registration.map(|item| item.job_code.clone()));
+    QueryEvidenceIssue {
+        relative_path: artifact.relative_path.clone(),
+        artifact_order,
+        job_code,
+        scope: value.as_ref().and_then(|item| receipt_text(item, "scope")),
+        sql_sha256: value
+            .as_ref()
+            .and_then(|item| receipt_text(item, "sqlSha256"))
+            .map(|item| item.to_ascii_lowercase())
+            .filter(|item| valid_sha256(item)),
+        status: value.as_ref().and_then(|item| receipt_text(item, "status")),
+        native: registration.is_some(),
+        reason,
+    }
+}
+
+fn load_query_evidence_facts(
+    document: &Document,
+) -> (Vec<QueryEvidenceFact>, Vec<QueryEvidenceIssue>) {
     let registrations: HashMap<&str, &ReadonlyQueryEvidenceRegistration> = document
         .readonly_query_evidence
         .iter()
@@ -194,52 +241,73 @@ fn load_query_evidence_facts(document: &Document) -> Result<Vec<QueryEvidenceFac
         .collect();
     let mut seen = HashSet::new();
     let mut facts = Vec::new();
-    for artifact in &document.artifacts {
+    let mut issues = Vec::new();
+    for (artifact_order, artifact) in document.artifacts.iter().enumerate() {
         if !canonical_query_evidence_path(&artifact.relative_path)
             || !seen.insert(artifact.id.as_str())
         {
             continue;
         }
-        let bytes = verify_registered_artifact(document, artifact)?;
-        let content =
-            String::from_utf8(bytes).map_err(|_| "查询证据不是有效 UTF-8".to_string())?;
-        let evidence = parse_query_evidence(&artifact.relative_path, &content)
-            .map_err(|error| format!("查询证据无效：{error}"))?;
         let registration = registrations.get(artifact.id.as_str()).copied();
-        if let Some(registration) = registration
-            && registration.job_code != evidence.job_code.as_deref().unwrap_or_default()
-        {
-            return Err("原生查询来源登记与证据作业号不一致".into());
-        }
-        facts.push(QueryEvidenceFact {
-            relative_path: artifact.relative_path.clone(),
-            timestamp_micros: query_time(&evidence.queried_at)?,
-            evidence,
-        });
-    }
-    Ok(facts)
-}
-
-fn report_resolves_query(
-    report_groups: &[DiagnosticEvidenceGroup],
-    scope: &str,
-    sql_sha256: &str,
-    after_micros: i64,
-    strictly_after: bool,
-) -> bool {
-    report_groups.iter().any(|group| {
-        if !group.verified || group.scope != scope || group.sql_sha256 != sql_sha256 {
-            return false;
-        }
-        let Ok(time) = query_time(&group.queried_at) else {
-            return false;
+        let bytes = match verify_registered_artifact(document, artifact) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                issues.push(query_evidence_issue(
+                    artifact,
+                    artifact_order,
+                    registration,
+                    None,
+                    error,
+                ));
+                continue;
+            }
         };
-        if strictly_after {
-            time > after_micros
-        } else {
-            time >= after_micros
+        let content = match String::from_utf8(bytes) {
+            Ok(content) => content,
+            Err(_) => {
+                issues.push(query_evidence_issue(
+                    artifact,
+                    artifact_order,
+                    registration,
+                    None,
+                    "查询证据不是有效 UTF-8".into(),
+                ));
+                continue;
+            }
+        };
+        match parse_query_evidence(&artifact.relative_path, &content) {
+            Ok(evidence) => {
+                if let Some(registration) = registration
+                    && registration.job_code
+                        != evidence.job_code.as_deref().unwrap_or_default()
+                {
+                    issues.push(query_evidence_issue(
+                        artifact,
+                        artifact_order,
+                        Some(registration),
+                        Some(content.as_str()),
+                        "原生查询来源登记与证据作业号不一致".into(),
+                    ));
+                    continue;
+                }
+                facts.push(QueryEvidenceFact {
+                    artifact_id: artifact.id.clone(),
+                    relative_path: artifact.relative_path.clone(),
+                    artifact_order,
+                    registration: registration.cloned(),
+                    evidence,
+                });
+            }
+            Err(error) => issues.push(query_evidence_issue(
+                artifact,
+                artifact_order,
+                registration,
+                Some(content.as_str()),
+                format!("查询证据无法严格核实：{error}"),
+            )),
         }
-    })
+    }
+    (facts, issues)
 }
 
 fn query_issue_blocker(
@@ -256,116 +324,611 @@ fn query_issue_blocker(
     )
 }
 
+fn is_pending_or_unknown(status: &str) -> bool {
+    matches!(status, "RUNNING" | "ERROR" | "UNKNOWN")
+}
+
+fn is_confirmed_failure(status: &str) -> bool {
+    matches!(status, "FAILED" | "CANCELLED" | "NOT_FOUND")
+}
+
+fn report_covers_fact(
+    report_groups: &[DiagnosticEvidenceGroup],
+    fact: &QueryEvidenceFact,
+) -> bool {
+    let Some(job_code) = fact.evidence.job_code.as_deref() else {
+        return false;
+    };
+    report_groups.iter().any(|group| {
+        group.verified
+            && group.scope == fact.evidence.scope
+            && group.sql_sha256 == fact.evidence.sql_sha256
+            && group.job_code == job_code
+            && group.total_rows == fact.evidence.total_rows
+            && group.total_chars == fact.evidence.total_chars
+            && group.result_sha256 == fact.evidence.result_sha256
+            && group
+                .clues
+                .iter()
+                .any(|clue| clue.evidence_artifact_id == fact.artifact_id)
+    })
+}
+
+fn later_covered_native_success<'a>(
+    facts: &[&'a QueryEvidenceFact],
+    latest_groups: Option<&[DiagnosticEvidenceGroup]>,
+    scope: Option<&str>,
+    sql_sha256: Option<&str>,
+    after_order: usize,
+) -> Option<&'a QueryEvidenceFact> {
+    let groups = latest_groups?;
+    facts
+        .iter()
+        .copied()
+        .filter(|fact| {
+            fact.registration.is_some()
+                && fact.evidence.status == "SUCCESS"
+                && fact.artifact_order > after_order
+                && scope.is_none_or(|value| fact.evidence.scope == value)
+                && sql_sha256.is_none_or(|value| fact.evidence.sql_sha256 == value)
+        })
+        .filter(|fact| report_covers_fact(groups, fact))
+        .max_by_key(|fact| fact.artifact_order)
+}
+
+fn covered_native_success_after<'a>(
+    facts: &[&'a QueryEvidenceFact],
+    latest_groups: Option<&[DiagnosticEvidenceGroup]>,
+    scope: Option<&str>,
+    sql_sha256: Option<&str>,
+    after_order: usize,
+) -> bool {
+    later_covered_native_success(facts, latest_groups, scope, sql_sha256, after_order).is_some()
+}
+
+fn covered_success_after_issue(
+    facts: &[&QueryEvidenceFact],
+    latest_groups: Option<&[DiagnosticEvidenceGroup]>,
+    issue: &QueryEvidenceIssue,
+    require_same_sql: bool,
+) -> bool {
+    let Some(scope) = issue.scope.as_deref() else {
+        return false;
+    };
+    let sql_sha256 = if require_same_sql {
+        let Some(sql_sha256) = issue.sql_sha256.as_deref() else {
+            return false;
+        };
+        Some(sql_sha256)
+    } else {
+        None
+    };
+    covered_native_success_after(
+        facts,
+        latest_groups,
+        Some(scope),
+        sql_sha256,
+        issue.artifact_order,
+    )
+}
+
+fn later_native_same_job<'a>(
+    facts: &[&'a QueryEvidenceFact],
+    job_code: &str,
+    after_order: usize,
+    scope: Option<&str>,
+    sql_sha256: Option<&str>,
+) -> Option<&'a QueryEvidenceFact> {
+    facts
+        .iter()
+        .copied()
+        .filter(|fact| {
+            fact.registration.is_some()
+                && fact.evidence.job_code.as_deref() == Some(job_code)
+                && fact.artifact_order > after_order
+                && scope.is_none_or(|value| fact.evidence.scope == value)
+                && sql_sha256.is_none_or(|value| fact.evidence.sql_sha256 == value)
+        })
+        .max_by_key(|fact| fact.artifact_order)
+}
+
 fn collect_query_blockers(
     facts: &[QueryEvidenceFact],
+    issues: &[QueryEvidenceIssue],
     latest_groups: Option<&[DiagnosticEvidenceGroup]>,
 ) -> Vec<String> {
     let mut blockers = std::collections::BTreeSet::new();
-    if let Some(groups) = latest_groups {
-        for group in groups.iter().filter(|group| !group.verified) {
-            if report_resolves_query(
-                groups,
-                &group.scope,
-                &group.sql_sha256,
-                query_time(&group.queried_at).unwrap_or(i64::MIN),
-                true,
-            ) {
-                continue;
-            }
-            if group.status != "SUCCESS" {
-                blockers.insert(query_issue_blocker(
-                    "最新排障报告中的",
-                    &group.job_code,
-                    &group.sql_sha256,
-                    &format!("状态为 {}，查询尚未成功", group.status),
-                    "请刷新或重跑该查询，并生成待核实为空的新报告",
-                ));
-            } else {
-                blockers.insert(query_issue_blocker(
-                    "最新排障报告中的",
-                    &group.job_code,
-                    &group.sql_sha256,
-                    "来源尚未核实",
-                    "请用原生只读查询的已核实成功证据生成新报告",
-                ));
-            }
-        }
-    }
-
-    let mut groups: BTreeMap<(String, String, String, String), Vec<&QueryEvidenceFact>> =
-        BTreeMap::new();
-    for fact in facts {
-        let job_code = fact.evidence.job_code.as_deref().unwrap_or_default();
-        groups
+    let mut ordered: Vec<&QueryEvidenceFact> = facts.iter().collect();
+    ordered.sort_by_key(|fact| fact.artifact_order);
+    let mut scope_groups: BTreeMap<(String, String), Vec<&QueryEvidenceFact>> = BTreeMap::new();
+    for fact in &ordered {
+        scope_groups
             .entry((
-                fact.evidence.queried_at.clone(),
                 fact.evidence.scope.clone(),
                 fact.evidence.sql_sha256.clone(),
-                job_code.to_string(),
             ))
             .or_default()
-            .push(fact);
+            .push(*fact);
     }
-    for ((_, scope, sql_sha256, job_code), group) in &groups {
-        let resolved = |after_micros: i64, strictly_after: bool| {
-            latest_groups.is_some_and(|groups| {
-                report_resolves_query(groups, scope, sql_sha256, after_micros, strictly_after)
-            })
-        };
 
-        let successes: Vec<&QueryEvidenceFact> = group
+    for ((_, sql_sha256), group) in &scope_groups {
+        let native_facts: Vec<&QueryEvidenceFact> = group
+            .iter()
+            .copied()
+            .filter(|fact| fact.registration.is_some())
+            .collect();
+        let unverified_facts: Vec<&QueryEvidenceFact> = group
+            .iter()
+            .copied()
+            .filter(|fact| fact.registration.is_none())
+            .collect();
+        let native_successes: Vec<&QueryEvidenceFact> = native_facts
             .iter()
             .copied()
             .filter(|fact| fact.evidence.status == "SUCCESS")
             .collect();
-        let first = successes.first().map(|fact| {
-            (
-                fact.evidence.total_rows,
-                fact.evidence.total_chars,
-                fact.evidence.result_sha256.as_deref(),
-            )
+        let latest_native_success = native_successes
+            .iter()
+            .copied()
+            .max_by_key(|fact| fact.artifact_order);
+        let latest_covered = latest_native_success.is_some_and(|fact| {
+            latest_groups.is_some_and(|groups| report_covers_fact(groups, fact))
         });
-        let conflicting = first.is_some_and(|first| {
-            successes.iter().any(|fact| {
+
+        let mut jobs: BTreeMap<&str, Vec<&QueryEvidenceFact>> = BTreeMap::new();
+        for fact in &native_facts {
+            if let Some(job_code) = fact.evidence.job_code.as_deref() {
+                jobs.entry(job_code).or_default().push(*fact);
+            } else if fact.evidence.status == "REJECTED" {
+                let resolved = later_covered_native_success(
+                    &ordered,
+                    latest_groups,
+                    Some(fact.evidence.scope.as_str()),
+                    None,
+                    fact.artifact_order,
+                )
+                .is_some();
+                if !resolved {
+                    blockers.insert(query_issue_blocker(
+                        "原生提交前回执",
+                        "无有效作业号",
+                        sql_sha256,
+                        "已被拒绝，尚未形成可核实查询事实",
+                        "请修正查询限制后重新发起有效只读查询，并生成包含原生成功证据的新报告",
+                    ));
+                }
+            } else if fact.evidence.status == "SUCCESS" {
+                blockers.insert(query_issue_blocker(
+                    "原生查询回执",
+                    "无有效作业号",
+                    sql_sha256,
+                    "成功结果缺少有效作业号，不能作为已核实查询事实",
+                    "请重新取得包含有效作业号和完整结果的原生查询证据，并生成新报告",
+                ));
+            } else {
+                let status = fact.evidence.status.as_str();
+                if is_pending_or_unknown(status) || status == "REJECTED" {
+                    let resolved = later_covered_native_success(
+                        &ordered,
+                        latest_groups,
+                        Some(fact.evidence.scope.as_str()),
+                        None,
+                        fact.artifact_order,
+                    )
+                    .is_some();
+                    if !resolved {
+                        blockers.insert(query_issue_blocker(
+                            "原生查询回执",
+                            "无有效作业号",
+                            sql_sha256,
+                            &format!("状态为 {}，不能作为已核实查询事实", status),
+                            "请先核对原回执；确认无未决作业后，再以原生只读查询重新取证并生成新报告",
+                        ));
+                    }
+                }
+            }
+        }
+        for (job_code, job_facts) in jobs {
+            let Some(latest) = job_facts.last().copied() else {
+                continue;
+            };
+            let successes: Vec<&QueryEvidenceFact> = job_facts
+                .iter()
+                .copied()
+                .filter(|fact| fact.evidence.status == "SUCCESS")
+                .collect();
+            let first_result = successes.first().map(|fact| {
                 (
                     fact.evidence.total_rows,
                     fact.evidence.total_chars,
                     fact.evidence.result_sha256.as_deref(),
-                ) != first
-            })
-        });
-        if conflicting {
-            let newest = group
-                .iter()
-                .map(|fact| fact.timestamp_micros)
-                .max()
-                .unwrap_or_default();
-            if !resolved(newest, true) {
-                blockers.insert(query_issue_blocker(
-                    "",
-                    job_code,
-                    sql_sha256,
-                    "存在同组成功结果冲突",
-                    "请重新执行同一查询，并以较新的原生成功证据生成新报告",
-                ));
+                )
+            });
+            let conflicting = first_result.is_some_and(|first| {
+                successes.iter().any(|fact| {
+                    (
+                        fact.evidence.total_rows,
+                        fact.evidence.total_chars,
+                        fact.evidence.result_sha256.as_deref(),
+                    ) != first
+                })
+            });
+            if conflicting && !is_pending_or_unknown(latest.evidence.status.as_str()) {
+                let newest_conflict = successes
+                    .iter()
+                    .map(|fact| fact.artifact_order)
+                    .max()
+                    .unwrap_or_default();
+                let replaced = native_successes
+                    .iter()
+                    .copied()
+                    .filter(|fact| fact.artifact_order > newest_conflict)
+                    .max_by_key(|fact| fact.artifact_order)
+                    .is_some_and(|fact| {
+                        latest_groups.is_some_and(|groups| report_covers_fact(groups, fact))
+                    });
+                if !replaced {
+                    blockers.insert(query_issue_blocker(
+                        "",
+                        job_code,
+                        sql_sha256,
+                        "同一原生作业存在成功结果冲突",
+                        "请重新执行同一查询，并以较新的原生成功证据生成新报告",
+                    ));
+                }
+            }
+            match latest.evidence.status.as_str() {
+                "RUNNING" | "ERROR" | "UNKNOWN" => {
+                    blockers.insert(query_issue_blocker(
+                        "原生查询",
+                        job_code,
+                        sql_sha256,
+                        &format!("状态为 {}，尚未获得明确终态", latest.evidence.status),
+                        &format!(
+                            "请按原作业号 {} 续查并生成包含同源同作业终态的新报告，不要直接发起新作业",
+                            job_code
+                        ),
+                    ));
+                }
+                status if is_confirmed_failure(status) => {
+                    if !covered_native_success_after(
+                        &ordered,
+                        latest_groups,
+                        Some(latest.evidence.scope.as_str()),
+                        Some(sql_sha256),
+                        latest.artifact_order,
+                    ) {
+                        blockers.insert(query_issue_blocker(
+                            "原生查询",
+                            job_code,
+                            sql_sha256,
+                            &format!("已确认终止（{}），但缺少之后的原生成功补证", latest.evidence.status),
+                            "请重新执行同范围同 SQL 的原生只读查询，并生成包含后续成功证据的新报告",
+                        ));
+                    }
+                }
+                "REJECTED" => {
+                    if !covered_native_success_after(
+                        &ordered,
+                        latest_groups,
+                        Some(latest.evidence.scope.as_str()),
+                        None,
+                        latest.artifact_order,
+                    ) {
+                        blockers.insert(query_issue_blocker(
+                            "原生提交前回执",
+                            job_code,
+                            sql_sha256,
+                            "已被拒绝，未形成有效作业",
+                            "请修正查询限制后重新发起有效只读查询，并生成包含原生成功证据的新报告",
+                        ));
+                    }
+                }
+                _ => {}
             }
         }
 
-        for fact in group.iter().filter(|fact| fact.evidence.status != "SUCCESS") {
-            if resolved(fact.timestamp_micros, false) {
-                continue;
-            }
+        if let Some(latest_success) = latest_native_success
+            && !latest_covered
+        {
             blockers.insert(query_issue_blocker(
-                "",
-                job_code,
+                "当前有效",
+                latest_success.evidence.job_code.as_deref().unwrap_or_default(),
                 sql_sha256,
-                &format!("存在未完成结果（{}）", fact.evidence.status),
+                "原生成功证据尚未被最新排障报告覆盖",
                 &format!(
-                    "请刷新或重跑该查询（证据 {}），再生成包含已核实成功结果的新报告",
-                    fact.relative_path
+                    "请生成包含该原生成功证据（{}）且待核实为空的新报告",
+                    latest_success.relative_path
                 ),
             ));
         }
+
+        if let Some(unverified_success) = unverified_facts
+            .iter()
+            .copied()
+            .filter(|fact| fact.evidence.status == "SUCCESS")
+            .max_by_key(|fact| fact.artifact_order)
+        {
+            let superseded = latest_native_success.is_some_and(|native| {
+                native.artifact_order > unverified_success.artifact_order
+                    && latest_groups.is_some_and(|groups| report_covers_fact(groups, native))
+            });
+            if !superseded {
+                blockers.insert(query_issue_blocker(
+                    "存在来源未核实的",
+                    unverified_success
+                        .evidence
+                        .job_code
+                        .as_deref()
+                        .unwrap_or_default(),
+                    sql_sha256,
+                    "成功证据，不能作为通过依据",
+                    &format!(
+                        "请用原生只读查询重新取证并生成包含已核实成功证据的新报告（{}）",
+                        unverified_success.relative_path
+                    ),
+                ));
+            }
+        }
+        for fact in unverified_facts
+            .iter()
+            .copied()
+            .filter(|fact| fact.evidence.status != "SUCCESS")
+        {
+            let known_job = fact.evidence.job_code.as_deref();
+            let status = fact.evidence.status.as_str();
+            if is_pending_or_unknown(status) {
+                if let Some(job_code) = known_job {
+                    let terminal = later_native_same_job(
+                        &ordered,
+                        job_code,
+                        fact.artifact_order,
+                        Some(fact.evidence.scope.as_str()),
+                        Some(fact.evidence.sql_sha256.as_str()),
+                    );
+                    if let Some(terminal) = terminal {
+                        match terminal.evidence.status.as_str() {
+                            "SUCCESS" => {
+                                if latest_groups
+                                    .is_some_and(|groups| report_covers_fact(groups, terminal))
+                                {
+                                    continue;
+                                }
+                                blockers.insert(query_issue_blocker(
+                                    "存在来源未核实的",
+                                    job_code,
+                                    sql_sha256,
+                                    "查询回执，同源同作业终态尚未被最新排障报告覆盖",
+                                    "请生成包含该同源同作业终态证据的新报告",
+                                ));
+                                continue;
+                            }
+                            status if is_confirmed_failure(status) => {
+                                if covered_native_success_after(
+                                    &ordered,
+                                    latest_groups,
+                                    Some(fact.evidence.scope.as_str()),
+                                    Some(sql_sha256.as_str()),
+                                    terminal.artifact_order,
+                                ) {
+                                    continue;
+                                }
+                                blockers.insert(query_issue_blocker(
+                                    "存在来源未核实的",
+                                    job_code,
+                                    sql_sha256,
+                                    &format!(
+                                        "查询回执，同源同作业已确认终止（{status}），但缺少之后的原生成功补证"
+                                    ),
+                                    "请重新执行同范围同 SQL 的原生只读查询，并生成包含后续成功证据的新报告",
+                                ));
+                                continue;
+                            }
+                            _ => {}
+                        }
+                    }
+                    blockers.insert(query_issue_blocker(
+                        "存在来源未核实的",
+                        job_code,
+                        sql_sha256,
+                        &format!("查询回执（{status}），尚无可核实的同源同作业终态"),
+                        &format!(
+                            "请按原作业号 {job_code} 续查或核实，取得同源同作业终态后生成新报告，不要直接发起新作业"
+                        ),
+                    ));
+                    continue;
+                }
+            }
+            let require_same_sql = status != "REJECTED"
+                && (known_job.is_some() || !fact.evidence.sql_sha256.is_empty());
+            let superseded = covered_native_success_after(
+                &ordered,
+                latest_groups,
+                Some(fact.evidence.scope.as_str()),
+                require_same_sql.then_some(sql_sha256.as_str()),
+                fact.artifact_order,
+            );
+            if !superseded {
+                let action = if known_job.is_some() {
+                    "该证据没有原生来源；请按原作业号续查或核实，并通过原生只读查询重新取证后生成新报告"
+                } else {
+                    "该证据没有原生来源和有效作业号；请先核对原回执，确认无未决作业后再用原生只读查询重新取证并生成新报告"
+                };
+                blockers.insert(query_issue_blocker(
+                    "存在来源未核实或不完整的",
+                    known_job.unwrap_or("无有效作业号"),
+                    sql_sha256,
+                    &format!("查询证据（{}），不能作为通过依据", fact.evidence.status),
+                    action,
+                ));
+            }
+        }
+    }
+
+    for issue in issues {
+        let issue_scope = issue.scope.as_deref();
+        let issue_sql = issue.sql_sha256.as_deref();
+        let issue_status = issue.status.as_deref().unwrap_or("UNKNOWN");
+        let known_job = issue.job_code.as_deref();
+
+        if let Some(job_code) = known_job
+            && is_pending_or_unknown(issue_status)
+        {
+            let terminal = later_native_same_job(
+                &ordered,
+                job_code,
+                issue.artifact_order,
+                issue_scope,
+                issue_sql,
+            );
+            if let Some(fact) = terminal {
+                match fact.evidence.status.as_str() {
+                    "SUCCESS" => {
+                        if latest_groups.is_some_and(|groups| report_covers_fact(groups, fact)) {
+                            continue;
+                        }
+                        blockers.insert(query_issue_blocker(
+                            if issue.native {
+                                "原生查询回执"
+                            } else {
+                                "来源未核实的查询回执"
+                            },
+                            job_code,
+                            issue_sql.unwrap_or(""),
+                            "的同源同作业终态尚未被最新排障报告覆盖",
+                            "请生成包含该同源同作业终态证据的新报告",
+                        ));
+                        continue;
+                    }
+                    status if is_confirmed_failure(status) => {
+                        let resolved = issue_scope.zip(issue_sql).is_some_and(|(scope, sql)| {
+                            covered_native_success_after(
+                                &ordered,
+                                latest_groups,
+                                Some(scope),
+                                Some(sql),
+                                fact.artifact_order,
+                            )
+                        });
+                        if resolved {
+                            continue;
+                        }
+                        blockers.insert(query_issue_blocker(
+                            if issue.native {
+                                "原生查询"
+                            } else {
+                                "来源未核实的查询"
+                            },
+                            job_code,
+                            issue_sql.unwrap_or(""),
+                            &format!("已确认终止（{}），但缺少之后的原生成功补证", status),
+                            "请重新执行同范围同 SQL 的原生只读查询，并生成包含后续成功证据的新报告",
+                        ));
+                        continue;
+                    }
+                    status if is_pending_or_unknown(status) => {
+                        blockers.insert(query_issue_blocker(
+                            if issue.native {
+                                "原生查询"
+                            } else {
+                                "来源未核实的查询"
+                            },
+                            job_code,
+                            issue_sql.unwrap_or(""),
+                            &format!("状态为 {}，尚未获得明确终态", status),
+                            &format!(
+                                "请按原作业号 {} 续查并生成包含同源同作业终态的新报告，不要直接发起新作业",
+                                job_code
+                            ),
+                        ));
+                        continue;
+                    }
+                    _ => {}
+                }
+            }
+            let action = if issue.native {
+                format!(
+                    "请按原作业号 {job_code} 续查并生成包含同源同作业终态的新报告，不要直接发起新作业"
+                )
+            } else {
+                format!(
+                    "该回执没有原生来源；请按原作业号 {job_code} 续查或核实，取得同源同作业终态后生成新报告，不要直接发起新作业"
+                )
+            };
+            blockers.insert(query_issue_blocker(
+                if issue.native {
+                    "原生查询回执"
+                } else {
+                    "来源未核实的查询回执"
+                },
+                job_code,
+                issue_sql.unwrap_or(""),
+                &format!("状态为 {}，尚未获得明确终态", issue_status),
+                &action,
+            ));
+            continue;
+        }
+
+        if issue.native
+            && let Some(job_code) = known_job
+            && is_confirmed_failure(issue_status)
+        {
+            if covered_success_after_issue(&ordered, latest_groups, issue, true) {
+                continue;
+            }
+            blockers.insert(query_issue_blocker(
+                "原生查询",
+                job_code,
+                issue_sql.unwrap_or(""),
+                &format!("已确认终止（{}），但缺少之后的原生成功补证", issue_status),
+                "请重新执行同范围同 SQL 的原生只读查询，并生成包含后续成功证据的新报告",
+            ));
+            continue;
+        }
+
+        if issue.native && known_job.is_none() && is_confirmed_failure(issue_status) {
+            if covered_success_after_issue(&ordered, latest_groups, issue, true) {
+                continue;
+            }
+            blockers.insert(format!(
+                "查询回执无法作为已核实查询事实（{}，状态 {}，无有效作业号）：{}。请核对原回执；确认无未决作业后重新执行同范围同 SQL 的原生只读查询，并生成包含后续成功证据的新报告",
+                issue.relative_path, issue_status, issue.reason
+            ));
+            continue;
+        }
+
+        if issue.native && known_job.is_none() && issue_status == "REJECTED" {
+            if covered_success_after_issue(&ordered, latest_groups, issue, false) {
+                continue;
+            }
+            blockers.insert(format!(
+                "原生提交前回执已被拒绝，未形成可核实作业（{}）：{}。请修正查询限制后重新发起有效只读查询并生成新报告",
+                issue.relative_path, issue.reason
+            ));
+            continue;
+        }
+
+        let require_same_sql = known_job.is_some()
+            || (issue_status != "REJECTED" && issue_sql.is_some());
+        if covered_success_after_issue(&ordered, latest_groups, issue, require_same_sql) {
+            continue;
+        }
+        let job_label = known_job.unwrap_or("无有效作业号");
+        let action = if issue.native {
+            if known_job.is_some() {
+                "请按原作业号核对或续查；确认无未决作业后，再用原生只读查询重新取证并生成新报告"
+            } else {
+                "请先核对原回执；确认无未决作业后，再用原生只读查询重新取证并生成新报告"
+            }
+        } else if known_job.is_some() {
+            "该回执没有原生来源；请按原作业号续查或核实，并通过原生只读查询重新取证后生成新报告"
+        } else {
+            "该回执没有原生来源和有效作业号；请先核对原回执，确认无未决作业后再用原生只读查询重新取证并生成新报告"
+        };
+        blockers.insert(format!(
+            "查询回执无法作为已核实查询事实（{}，状态 {}，作业 {}）：{}{}",
+            issue.relative_path, issue_status, job_label, issue.reason, action
+        ));
     }
     blockers.into_iter().collect()
 }
@@ -412,7 +975,7 @@ pub(crate) fn reviewer_diagnostic_input(
         });
     }
 
-    let facts = load_query_evidence_facts(document)?;
+    let (facts, issues) = load_query_evidence_facts(document);
     let mut blockers = std::collections::BTreeSet::new();
     if reports.is_empty() {
         blockers.insert(
@@ -427,7 +990,7 @@ pub(crate) fn reviewer_diagnostic_input(
         ));
     }
     let latest_groups = reports.last().map(|report| report.evidence_groups.as_slice());
-    blockers.extend(collect_query_blockers(&facts, latest_groups));
+    blockers.extend(collect_query_blockers(&facts, &issues, latest_groups));
     let blockers = bounded_reviewer_blockers(blockers.into_iter().collect());
 
     Ok(ReviewerDiagnosticInput {
@@ -1261,32 +1824,7 @@ impl DocumentStore {
             .find(|record| record.artifact_id == artifact_id)
             .cloned()
             .ok_or_else(|| "排障报告不存在或不属于当前任务".to_string())?;
-        let report_artifact = document
-            .artifacts
-            .iter()
-            .find(|artifact| artifact.id == artifact_id)
-            .ok_or_else(|| "排障报告产物登记缺失".to_string())?;
-        let groups = derive_diagnostic_evidence_groups(&document, &record.evidence_artifact_ids)?;
-        let expected_markdown = report_markdown(&document, &record, &groups);
-        let actual = verify_registered_artifact(&document, report_artifact)?;
-        if actual != expected_markdown.as_bytes() {
-            return Err("排障报告文件已变化或引用的证据已失效，请重新生成".into());
-        }
-        Ok(DiagnosticReportView {
-            task_id: document.plan.task_id.clone(),
-            generation: document.plan.generation,
-            project_id: document.plan.project_id.clone(),
-            goal: document.plan.goal.clone(),
-            scope: document.plan.scope.clone(),
-            output_dir: document.plan.output_dir.clone(),
-            source: document.source.as_ref().map(source_identity_view),
-            report_artifact: artifact_view(report_artifact),
-            conclusion: record.conclusion,
-            limitations: record.limitations,
-            pending_items: record.pending_items,
-            pending_review: true,
-            evidence_groups: groups,
-        })
+        diagnostic_report_view(&document, &record)
     }
 }
 
@@ -2160,6 +2698,617 @@ mod tests {
                 1,
                 &next.plan.project_id,
                 &native_report,
+            )
+            .unwrap();
+        assert!(changed);
+        let ready = reviewer_diagnostic_input(&ready_document).unwrap();
+        assert!(ready.blockers.is_empty(), "{:?}", ready.blockers);
+    }
+
+    #[test]
+    fn reviewer_gate_requires_latest_native_success_for_every_scope_and_sql() {
+        let directory = history_directory();
+        let store = DocumentStore::at(&directory, "task-review-cover", 1).unwrap();
+        let (mut document, _) = store
+            .create_without_notification(plan(&directory, "task-review-cover"))
+            .unwrap();
+        let first = query_evidence(
+            "SUCCESS",
+            "2026-12-30T10:00:00Z",
+            "cover.scope",
+            &"1".repeat(64),
+            "job-a",
+            1,
+        );
+        let (next, _) = store
+            .record_query_evidence_without_notification(document.revision, &first, None)
+            .unwrap();
+        document = next;
+        let first_id = document.readonly_query_evidence[0].artifact_id.clone();
+        let newer_same_sql = query_evidence(
+            "SUCCESS",
+            "2026-12-30T08:00:00Z",
+            "cover.scope",
+            &"1".repeat(64),
+            "job-b",
+            2,
+        );
+        let (next, _) = store
+            .record_query_evidence_without_notification(
+                document.revision,
+                &newer_same_sql,
+                None,
+            )
+            .unwrap();
+        document = next;
+        let newer_id = document.readonly_query_evidence[1].artifact_id.clone();
+        let other_scope = query_evidence(
+            "SUCCESS",
+            "2026-12-30T09:00:00Z",
+            "other.scope",
+            &"1".repeat(64),
+            "job-c",
+            3,
+        );
+        let (next, _) = store
+            .record_query_evidence_without_notification(document.revision, &other_scope, None)
+            .unwrap();
+        document = next;
+        let other_id = document.readonly_query_evidence[2].artifact_id.clone();
+
+        let partial = DiagnosticReportInput {
+            evidence_artifact_ids: vec![first_id],
+            conclusion: "只引用同组较早成功结果".into(),
+            limitations: Vec::new(),
+            pending_items: Vec::new(),
+        };
+        let (partial_document, changed) = store
+            .write_diagnostic_report_without_notification(
+                document.revision,
+                "task-review-cover",
+                1,
+                &document.plan.project_id,
+                &partial,
+            )
+            .unwrap();
+        assert!(changed);
+        let blocked = reviewer_diagnostic_input(&partial_document).unwrap();
+        assert!(blocked
+            .blockers
+            .iter()
+            .any(|blocker| blocker.contains("job-b")));
+        assert!(blocked
+            .blockers
+            .iter()
+            .any(|blocker| blocker.contains("job-c")));
+
+        let complete = DiagnosticReportInput {
+            evidence_artifact_ids: vec![newer_id, other_id],
+            conclusion: "覆盖各范围最新原生成功结果".into(),
+            limitations: Vec::new(),
+            pending_items: Vec::new(),
+        };
+        let (complete_document, changed) = store
+            .write_diagnostic_report_without_notification(
+                partial_document.revision,
+                "task-review-cover",
+                1,
+                &partial_document.plan.project_id,
+                &complete,
+            )
+            .unwrap();
+        assert!(changed);
+        let ready = reviewer_diagnostic_input(&complete_document).unwrap();
+        assert!(ready.blockers.is_empty(), "{:?}", ready.blockers);
+    }
+
+    #[test]
+    fn reviewer_gate_requires_same_native_job_terminal_for_running_query() {
+        let directory = history_directory();
+        let store = DocumentStore::at(&directory, "task-review-running-job", 1).unwrap();
+        let (mut document, _) = store
+            .create_without_notification(plan(&directory, "task-review-running-job"))
+            .unwrap();
+        let running = query_evidence(
+            "RUNNING",
+            "2026-12-30T08:00:00Z",
+            "running.scope",
+            &"2".repeat(64),
+            "job-running",
+            0,
+        );
+        let (next, _) = store
+            .record_query_evidence_without_notification(document.revision, &running, None)
+            .unwrap();
+        document = next;
+        let running_id = document.readonly_query_evidence[0].artifact_id.clone();
+        let other_success = query_evidence(
+            "SUCCESS",
+            "2026-12-30T08:05:00Z",
+            "running.scope",
+            &"2".repeat(64),
+            "job-other",
+            2,
+        );
+        let (next, _) = store
+            .record_query_evidence_without_notification(document.revision, &other_success, None)
+            .unwrap();
+        document = next;
+        let other_id = document.readonly_query_evidence[1].artifact_id.clone();
+        let partial = DiagnosticReportInput {
+            evidence_artifact_ids: vec![running_id.clone(), other_id.clone()],
+            conclusion: "另一个作业已成功".into(),
+            limitations: Vec::new(),
+            pending_items: Vec::new(),
+        };
+        let (partial_document, changed) = store
+            .write_diagnostic_report_without_notification(
+                document.revision,
+                "task-review-running-job",
+                1,
+                &document.plan.project_id,
+                &partial,
+            )
+            .unwrap();
+        assert!(changed);
+        let blocked = reviewer_diagnostic_input(&partial_document).unwrap();
+        let blocker = blocked
+            .blockers
+            .iter()
+            .find(|blocker| blocker.contains("job-running"))
+            .expect("running job blocker");
+        assert!(blocker.contains("按原作业号 job-running 续查"), "{blocker}");
+        assert!(!blocker.contains("重跑"), "{blocker}");
+
+        let completed_running = query_evidence(
+            "SUCCESS",
+            "2026-12-30T08:00:00Z",
+            "running.scope",
+            &"2".repeat(64),
+            "job-running",
+            3,
+        );
+        let (next, _) = store
+            .record_query_evidence_without_notification(
+                partial_document.revision,
+                &completed_running,
+                Some(&running_id),
+            )
+            .unwrap();
+        let completed_id = next.readonly_query_evidence[2].artifact_id.clone();
+        let complete = DiagnosticReportInput {
+            evidence_artifact_ids: vec![completed_id, other_id],
+            conclusion: "原作业已按作业号取得终态".into(),
+            limitations: Vec::new(),
+            pending_items: Vec::new(),
+        };
+        let (complete_document, changed) = store
+            .write_diagnostic_report_without_notification(
+                next.revision,
+                "task-review-running-job",
+                1,
+                &next.plan.project_id,
+                &complete,
+            )
+            .unwrap();
+        assert!(changed);
+        let ready = reviewer_diagnostic_input(&complete_document).unwrap();
+        assert!(ready.blockers.is_empty(), "{:?}", ready.blockers);
+    }
+
+    #[test]
+    fn reviewer_gate_uses_registration_order_for_failed_query_replacement() {
+        let directory = history_directory();
+        let store = DocumentStore::at(&directory, "task-review-future-time", 1).unwrap();
+        let (mut document, _) = store
+            .create_without_notification(plan(&directory, "task-review-future-time"))
+            .unwrap();
+        let failed = query_evidence(
+            "FAILED",
+            "2026-12-31T23:59:59Z",
+            "retry.scope",
+            &"3".repeat(64),
+            "job-failed",
+            0,
+        );
+        let (next, _) = store
+            .record_query_evidence_without_notification(document.revision, &failed, None)
+            .unwrap();
+        document = next;
+        let failed_id = document.readonly_query_evidence[0].artifact_id.clone();
+        let retry = query_evidence(
+            "SUCCESS",
+            "2026-12-30T08:00:00Z",
+            "retry.scope",
+            &"3".repeat(64),
+            "job-retry",
+            3,
+        );
+        let (next, _) = store
+            .record_query_evidence_without_notification(document.revision, &retry, None)
+            .unwrap();
+        document = next;
+        let retry_id = document.readonly_query_evidence[1].artifact_id.clone();
+        let partial = DiagnosticReportInput {
+            evidence_artifact_ids: vec![failed_id],
+            conclusion: "仅记录失败回执".into(),
+            limitations: Vec::new(),
+            pending_items: Vec::new(),
+        };
+        let (partial_document, changed) = store
+            .write_diagnostic_report_without_notification(
+                document.revision,
+                "task-review-future-time",
+                1,
+                &document.plan.project_id,
+                &partial,
+            )
+            .unwrap();
+        assert!(changed);
+        let blocked = reviewer_diagnostic_input(&partial_document).unwrap();
+        assert!(blocked
+            .blockers
+            .iter()
+            .any(|blocker| blocker.contains("job-failed") && blocker.contains("FAILED")));
+
+        let complete = DiagnosticReportInput {
+            evidence_artifact_ids: vec![retry_id],
+            conclusion: "登记顺序在后的原生成功结果已补证".into(),
+            limitations: Vec::new(),
+            pending_items: Vec::new(),
+        };
+        let (complete_document, changed) = store
+            .write_diagnostic_report_without_notification(
+                partial_document.revision,
+                "task-review-future-time",
+                1,
+                &partial_document.plan.project_id,
+                &complete,
+            )
+            .unwrap();
+        assert!(changed);
+        let ready = reviewer_diagnostic_input(&complete_document).unwrap();
+        assert!(ready.blockers.is_empty(), "{:?}", ready.blockers);
+    }
+
+    #[test]
+    fn reviewer_gate_handles_legacy_error_and_non_job_receipts_without_invalid_plan() {
+        let directory = history_directory();
+        let legacy_store = DocumentStore::at(&directory, "task-review-old-error", 1).unwrap();
+        let (mut document, _) = legacy_store
+            .create_without_notification(plan(&directory, "task-review-old-error"))
+            .unwrap();
+        let mut legacy = query_evidence(
+            "ERROR",
+            "2026-12-30T08:00:00Z",
+            "legacy-error.scope",
+            &"4".repeat(64),
+            "legacy-job",
+            0,
+        );
+        legacy.error = None;
+        let legacy_json = evidence_json(&legacy).unwrap();
+        document = legacy_store
+            .write_text_artifact(&evidence_path(&legacy), "旧版异常证据", &legacy_json)
+            .unwrap();
+        assert!(document.artifacts.len() == 1);
+        let blocked = reviewer_diagnostic_input(&document).unwrap();
+        assert!(blocked
+            .blockers
+            .iter()
+            .any(|blocker| blocker.contains("legacy-job") && blocker.contains("续查")));
+
+        let native = query_evidence(
+            "SUCCESS",
+            "2026-12-30T09:00:00Z",
+            "legacy-error.scope",
+            &"4".repeat(64),
+            "native-replace",
+            2,
+        );
+        let (with_native, _) = legacy_store
+            .record_query_evidence_without_notification(document.revision, &native, None)
+            .unwrap();
+        let native_id = with_native
+            .readonly_query_evidence
+            .last()
+            .unwrap()
+            .artifact_id
+            .clone();
+        let report = DiagnosticReportInput {
+            evidence_artifact_ids: vec![native_id],
+            conclusion: "另一个作业已成功，但旧未决作业仍需按原作业号续查".into(),
+            limitations: Vec::new(),
+            pending_items: Vec::new(),
+        };
+        let (still_blocked_document, changed) = legacy_store
+            .write_diagnostic_report_without_notification(
+                with_native.revision,
+                "task-review-old-error",
+                1,
+                &with_native.plan.project_id,
+                &report,
+            )
+            .unwrap();
+        assert!(changed);
+        let still_blocked = reviewer_diagnostic_input(&still_blocked_document).unwrap();
+        assert!(still_blocked
+            .blockers
+            .iter()
+            .any(|blocker| blocker.contains("legacy-job") && blocker.contains("按原作业号")));
+
+        let same_job = query_evidence(
+            "SUCCESS",
+            "2026-12-30T10:00:00Z",
+            "legacy-error.scope",
+            &"4".repeat(64),
+            "legacy-job",
+            2,
+        );
+        let (with_same_job, _) = legacy_store
+            .record_query_evidence_without_notification(
+                still_blocked_document.revision,
+                &same_job,
+                None,
+            )
+            .unwrap();
+        let same_job_id = with_same_job
+            .readonly_query_evidence
+            .last()
+            .unwrap()
+            .artifact_id
+            .clone();
+        let same_job_report = DiagnosticReportInput {
+            evidence_artifact_ids: vec![same_job_id],
+            conclusion: "旧异常已按原作业号取得同源同作业终态".into(),
+            limitations: Vec::new(),
+            pending_items: Vec::new(),
+        };
+        let (ready_document, changed) = legacy_store
+            .write_diagnostic_report_without_notification(
+                with_same_job.revision,
+                "task-review-old-error",
+                1,
+                &with_same_job.plan.project_id,
+                &same_job_report,
+            )
+            .unwrap();
+        assert!(changed);
+        let ready = reviewer_diagnostic_input(&ready_document).unwrap();
+        assert!(ready.blockers.is_empty(), "{:?}", ready.blockers);
+
+        let rejected_store = DocumentStore::at(&directory, "task-review-rejected", 1).unwrap();
+        let (mut rejected_document, _) = rejected_store
+            .create_without_notification(plan(&directory, "task-review-rejected"))
+            .unwrap();
+        let mut rejected = query_evidence(
+            "REJECTED",
+            "2026-12-30T08:00:00Z",
+            "rejected.scope",
+            &"5".repeat(64),
+            "ignored-job",
+            0,
+        );
+        rejected.job_code = None;
+        rejected_document = rejected_store
+            .write_text_artifact(
+                &evidence_path(&rejected),
+                "提交前拒绝回执",
+                &evidence_json(&rejected).unwrap(),
+            )
+            .unwrap();
+        let blocked = reviewer_diagnostic_input(&rejected_document).unwrap();
+        let blocker = blocked
+            .blockers
+            .iter()
+            .find(|blocker| blocker.contains("无有效作业号"))
+            .expect("invalid receipt blocker");
+        assert!(blocker.contains("核对原回执"), "{blocker}");
+        assert!(!blocker.contains("重跑"), "{blocker}");
+
+        let valid = query_evidence(
+            "SUCCESS",
+            "2026-12-30T09:00:00Z",
+            "rejected.scope",
+            &"6".repeat(64),
+            "valid-job",
+            1,
+        );
+        let (with_valid, _) = rejected_store
+            .record_query_evidence_without_notification(rejected_document.revision, &valid, None)
+            .unwrap();
+        let valid_id = with_valid
+            .readonly_query_evidence
+            .last()
+            .unwrap()
+            .artifact_id
+            .clone();
+        let report = DiagnosticReportInput {
+            evidence_artifact_ids: vec![valid_id],
+            conclusion: "已重新发起并通过原生查询取证".into(),
+            limitations: Vec::new(),
+            pending_items: Vec::new(),
+        };
+        let (ready_document, changed) = rejected_store
+            .write_diagnostic_report_without_notification(
+                with_valid.revision,
+                "task-review-rejected",
+                1,
+                &with_valid.plan.project_id,
+                &report,
+            )
+            .unwrap();
+        assert!(changed);
+        let ready = reviewer_diagnostic_input(&ready_document).unwrap();
+        assert!(ready.blockers.is_empty(), "{:?}", ready.blockers);
+
+        let no_job_store = DocumentStore::at(&directory, "task-review-no-job-error", 1).unwrap();
+        let (mut no_job_document, _) = no_job_store
+            .create_without_notification(plan(&directory, "task-review-no-job-error"))
+            .unwrap();
+        let mut no_job_error = query_evidence(
+            "ERROR",
+            "2026-12-30T08:00:00Z",
+            "no-job-error.scope",
+            &"7".repeat(64),
+            "placeholder-job",
+            0,
+        );
+        no_job_error.job_code = None;
+        no_job_error.error = Some("查询异常".into());
+        no_job_document = no_job_store
+            .write_text_artifact(
+                &evidence_path(&no_job_error),
+                "无作业号异常回执",
+                &evidence_json(&no_job_error).unwrap(),
+            )
+            .unwrap();
+        let blocked = reviewer_diagnostic_input(&no_job_document).unwrap();
+        let blocker = blocked
+            .blockers
+            .iter()
+            .find(|blocker| blocker.contains("无有效作业号"))
+            .expect("no-job error blocker");
+        assert!(blocker.contains("核对原回执"), "{blocker}");
+        assert!(!blocker.contains("重跑"), "{blocker}");
+
+        let no_job_recovery = query_evidence(
+            "SUCCESS",
+            "2026-12-30T09:00:00Z",
+            "no-job-error.scope",
+            &"7".repeat(64),
+            "native-no-job-recovery",
+            1,
+        );
+        let (with_recovery, _) = no_job_store
+            .record_query_evidence_without_notification(
+                no_job_document.revision,
+                &no_job_recovery,
+                None,
+            )
+            .unwrap();
+        let recovery_id = with_recovery
+            .readonly_query_evidence
+            .last()
+            .unwrap()
+            .artifact_id
+            .clone();
+        let recovery_report = DiagnosticReportInput {
+            evidence_artifact_ids: vec![recovery_id],
+            conclusion: "核对原回执并重新取得原生成功证据".into(),
+            limitations: Vec::new(),
+            pending_items: Vec::new(),
+        };
+        let (ready_document, changed) = no_job_store
+            .write_diagnostic_report_without_notification(
+                with_recovery.revision,
+                "task-review-no-job-error",
+                1,
+                &with_recovery.plan.project_id,
+                &recovery_report,
+            )
+            .unwrap();
+        assert!(changed);
+        let ready = reviewer_diagnostic_input(&ready_document).unwrap();
+        assert!(ready.blockers.is_empty(), "{:?}", ready.blockers);
+    }
+
+    #[test]
+    fn reviewer_gate_requires_same_job_terminal_for_unregistered_running_fact() {
+        let directory = history_directory();
+        let store =
+            DocumentStore::at(&directory, "task-review-unregistered-running", 1).unwrap();
+        let (mut document, _) = store
+            .create_without_notification(plan(&directory, "task-review-unregistered-running"))
+            .unwrap();
+        let running = query_evidence(
+            "RUNNING",
+            "2026-12-30T08:00:00Z",
+            "manual-running.scope",
+            &"8".repeat(64),
+            "manual-job",
+            0,
+        );
+        document = store
+            .write_text_artifact(
+                &evidence_path(&running),
+                "手工运行中证据",
+                &evidence_json(&running).unwrap(),
+            )
+            .unwrap();
+        let other_job = query_evidence(
+            "SUCCESS",
+            "2026-12-30T08:05:00Z",
+            "manual-running.scope",
+            &"8".repeat(64),
+            "other-job",
+            1,
+        );
+        let (with_other, _) = store
+            .record_query_evidence_without_notification(document.revision, &other_job, None)
+            .unwrap();
+        let other_id = with_other
+            .readonly_query_evidence
+            .last()
+            .unwrap()
+            .artifact_id
+            .clone();
+        let other_report = DiagnosticReportInput {
+            evidence_artifact_ids: vec![other_id],
+            conclusion: "其他作业成功不能解除原未决作业".into(),
+            limitations: Vec::new(),
+            pending_items: Vec::new(),
+        };
+        let (blocked_document, changed) = store
+            .write_diagnostic_report_without_notification(
+                with_other.revision,
+                "task-review-unregistered-running",
+                1,
+                &with_other.plan.project_id,
+                &other_report,
+            )
+            .unwrap();
+        assert!(changed);
+        let blocked = reviewer_diagnostic_input(&blocked_document).unwrap();
+        assert!(blocked
+            .blockers
+            .iter()
+            .any(|blocker| blocker.contains("manual-job") && blocker.contains("按原作业号")));
+
+        let same_job = query_evidence(
+            "SUCCESS",
+            "2026-12-30T09:00:00Z",
+            "manual-running.scope",
+            &"8".repeat(64),
+            "manual-job",
+            2,
+        );
+        let (with_same_job, _) = store
+            .record_query_evidence_without_notification(
+                blocked_document.revision,
+                &same_job,
+                None,
+            )
+            .unwrap();
+        let same_job_id = with_same_job
+            .readonly_query_evidence
+            .last()
+            .unwrap()
+            .artifact_id
+            .clone();
+        let same_job_report = DiagnosticReportInput {
+            evidence_artifact_ids: vec![same_job_id],
+            conclusion: "已按原作业号取得同源同作业终态".into(),
+            limitations: Vec::new(),
+            pending_items: Vec::new(),
+        };
+        let (ready_document, changed) = store
+            .write_diagnostic_report_without_notification(
+                with_same_job.revision,
+                "task-review-unregistered-running",
+                1,
+                &with_same_job.plan.project_id,
+                &same_job_report,
             )
             .unwrap();
         assert!(changed);

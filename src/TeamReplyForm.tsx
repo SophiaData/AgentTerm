@@ -48,7 +48,7 @@ function TeamReplyFormView({
         {latestAttemptStepId === "team-reviewer" ? (
           <p className="tool-detail">
             如果最终审查因排障材料不足而阻塞，请先在“交付文件 →
-            生成排障报告”刷新或重跑必要查询，生成包含当前相关证据且待核实为空的新报告，再提交回复重试。
+            生成排障报告”按阻塞原因续查原作业、核对原回执或补证，生成包含当前相关证据且待核实为空的新报告，再提交回复重试。
           </p>
         ) : null}
       </div>

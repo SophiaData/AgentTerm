@@ -816,7 +816,12 @@ pub fn dispatch_team_task(
         ),
         reply.as_deref(),
     )
-    .map_err(|error| format!("团队计划校验失败：{error:?}"))?;
+    .map_err(|error| match error {
+        crate::task_relay::RelayError::Document(message) => {
+            format!("团队计划校验失败：{message}")
+        }
+        _ => format!("团队计划校验失败：{error:?}"),
+    })?;
     let project_dir = PathBuf::from(&info.project_path)
         .canonicalize()
         .map_err(|_| "项目目录不可用，不能派发".to_string())?;

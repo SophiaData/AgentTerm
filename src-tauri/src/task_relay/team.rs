@@ -118,6 +118,21 @@ pub(super) fn team_next_step(
     crate::task_document::team_next_step(document, reply).map_err(|_| RelayError::InvalidPlan)
 }
 
+fn recover_failed_team_prompt(
+    ledger: &Ledger,
+    ticket: &Ticket,
+    current: &crate::task_ledger::Snapshot,
+) {
+    if current
+        .active
+        .as_ref()
+        .is_some_and(|active| matches!(active.phase, Phase::Running | Phase::Verifying))
+        && let Err(error) = phase(ledger, ticket, current, Phase::WaitingInput)
+    {
+        eprintln!("AgentTerm team prompt recovery failed: {error:?}");
+    }
+}
+
 pub(crate) fn team_next_step_for_command(
     document: &Document,
     reply: Option<&str>,
@@ -163,41 +178,60 @@ pub(super) fn run_team_with_binary(
     loop {
         let document = store.snapshot().map_err(RelayError::Document)?;
         let step = team_next_step(&document, reply.as_deref())?;
+        let role = team_role_number(&step).ok_or(RelayError::InvalidPlan)?;
+        let next_revision = current
+            .revision
+            .checked_add(1)
+            .ok_or(RelayError::InvalidPlan)?;
+        let dispatch = format!("{}:{}:{}", ticket.generation, next_revision, role);
+        let event_sequence = next_revision
+            .checked_mul(2)
+            .ok_or(RelayError::InvalidPlan)?;
+        let prompt = match crate::task_team::prompt_result(
+            ticket,
+            &document,
+            &step,
+            &dispatch,
+            reply.as_deref(),
+        ) {
+            Ok(prompt) => prompt,
+            Err(error) => {
+                recover_failed_team_prompt(ledger, ticket, &current);
+                return Err(error);
+            }
+        };
+        let reviewer_material_truncated = prompt.reviewer_material_truncated;
+        let prompt = prompt.text;
         if step == "team-reviewer" && !store.artifacts_verified(&document) {
+            recover_failed_team_prompt(ledger, ticket, &current);
             return Err(RelayError::Document(
                 "任务产物与登记哈希不一致，不能启动最终审查".into(),
             ));
         }
-        current = phase(
-            ledger,
-            ticket,
-            &current,
-            if step == "team-reviewer" {
-                Phase::Verifying
-            } else {
-                Phase::Running
-            },
-        )?;
-        let role = team_role_number(&step).ok_or(RelayError::InvalidPlan)?;
-        let dispatch = format!("{}:{}:{}", ticket.generation, current.revision, role);
-        let event_sequence = current
-            .revision
-            .checked_mul(2)
-            .ok_or(RelayError::InvalidPlan)?;
-        let prompt =
-            crate::task_team::prompt(ticket, &document, &step, &dispatch, reply.as_deref())?;
         let input_sha256 = if step == "team-reviewer" {
-            Some(
-                crate::task_document::team_review_input_sha256_v2(
-                    &document,
-                    event_sequence,
-                    reply.as_deref(),
-                )
-                .map_err(RelayError::Document)?,
-            )
+            match crate::task_document::team_review_input_sha256_v2(
+                &document,
+                event_sequence,
+                reply.as_deref(),
+            ) {
+                Ok(digest) => Some(digest),
+                Err(error) => {
+                    recover_failed_team_prompt(ledger, ticket, &current);
+                    return Err(RelayError::Document(error));
+                }
+            }
         } else {
             None
         };
+        let next_phase = if step == "team-reviewer" {
+            Phase::Verifying
+        } else {
+            Phase::Running
+        };
+        current = phase(ledger, ticket, &current, next_phase)?;
+        if current.revision != next_revision {
+            return Err(RelayError::Stale);
+        }
         let start_event = AttemptEvent {
             id: format!("{dispatch}:start"),
             sequence: event_sequence,
@@ -226,7 +260,7 @@ pub(super) fn run_team_with_binary(
         let parsed = output.and_then(|bytes| {
             crate::task_team::parse(plan.worker, &bytes, ticket, &step, &dispatch)
         });
-        let (status, summary, assignments, session_hash) = match parsed {
+        let (mut status, mut summary, assignments, session_hash) = match parsed {
             Ok(parsed) if seen_hashes.insert(parsed.3.clone()) => parsed,
             Ok(_) => {
                 let error = RelayError::ReusedSession;
@@ -265,6 +299,15 @@ pub(super) fn run_team_with_binary(
                 return Ok(());
             }
         };
+        if step == "team-reviewer"
+            && reviewer_material_truncated
+            && status == ReportStatus::Pass
+        {
+            status = ReportStatus::Blocked;
+            summary =
+                "后端诊断材料门禁未通过，不能记为通过：审查材料超过 32 KiB 上限，部分结论、限制或摘要已截断；请精简排障报告后重新生成并回复重试。"
+                    .into();
+        }
         let mut state = match status {
             ReportStatus::Blocked => AttemptState::Blocked,
             ReportStatus::Fail => AttemptState::Failed,
