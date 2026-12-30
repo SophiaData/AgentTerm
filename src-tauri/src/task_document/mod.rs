@@ -14,6 +14,7 @@ use crate::journal;
 
 mod validation;
 
+pub(crate) use validation::validate_manual_reconciliation_input;
 pub use validation::validate_new_plan;
 use validation::{
     evidence_valid_document, evidence_valid_for_document as document_evidence_valid,
@@ -21,7 +22,6 @@ use validation::{
     validate_external_receipt, validate_manual_reconciliation, validate_plan,
     validate_process_identity, validate_roots, validate_session_link,
 };
-pub(crate) use validation::validate_manual_reconciliation_input;
 pub(crate) use validation::{team_next_step, team_review_input_sha256, validate_assignments};
 
 const HEADER: &str = "AGENTTERM_TASK_DOCUMENT\t1\n";
@@ -221,8 +221,7 @@ pub struct ExternalReceipt {
 
 impl ExternalReceipt {
     pub fn is_unresolved(&self) -> bool {
-        self.manual_reconciliation.is_none()
-            && (self.awaiting_result || self.status == "UNKNOWN")
+        self.manual_reconciliation.is_none() && (self.awaiting_result || self.status == "UNKNOWN")
     }
 }
 
@@ -1807,10 +1806,12 @@ mod tests {
                 manual_reconciliation: None,
             })
             .unwrap();
-        assert!(serde_json::to_value(&before.external_receipts[0])
-            .unwrap()
-            .get("manualReconciliation")
-            .is_none());
+        assert!(
+            serde_json::to_value(&before.external_receipts[0])
+                .unwrap()
+                .get("manualReconciliation")
+                .is_none()
+        );
         let (after, changed) = store
             .reconcile_external_receipt_without_notification(
                 before.revision,
@@ -1842,24 +1843,28 @@ mod tests {
             .unwrap();
         assert!(!changed);
         assert_eq!(retried, after);
-        assert!(store
-            .reconcile_external_receipt_without_notification(
-                after.revision,
-                "receipt-1",
-                MANUAL_VERIFIED_FAILED,
-                "已人工核对外部对象上的最终状态",
-                31,
-            )
-            .is_err());
-        assert!(store
-            .reconcile_external_receipt_without_notification(
-                after.revision,
-                "receipt-1",
-                MANUAL_VERIFIED_SUCCEEDED,
-                "不同的人工核实依据",
-                31,
-            )
-            .is_err());
+        assert!(
+            store
+                .reconcile_external_receipt_without_notification(
+                    after.revision,
+                    "receipt-1",
+                    MANUAL_VERIFIED_FAILED,
+                    "已人工核对外部对象上的最终状态",
+                    31,
+                )
+                .is_err()
+        );
+        assert!(
+            store
+                .reconcile_external_receipt_without_notification(
+                    after.revision,
+                    "receipt-1",
+                    MANUAL_VERIFIED_SUCCEEDED,
+                    "不同的人工核实依据",
+                    31,
+                )
+                .is_err()
+        );
         assert_eq!(store.snapshot().unwrap(), after);
 
         let mut removed = after.clone();
@@ -1885,11 +1890,10 @@ mod tests {
             validate_manual_reconciliation_input(MANUAL_VERIFIED_SUCCEEDED, "含控制字符\u{1}")
                 .is_err()
         );
-        assert!(validate_manual_reconciliation_input(
-            MANUAL_VERIFIED_SUCCEEDED,
-            &"a".repeat(4097)
-        )
-        .is_err());
+        assert!(
+            validate_manual_reconciliation_input(MANUAL_VERIFIED_SUCCEEDED, &"a".repeat(4097))
+                .is_err()
+        );
         let (store, plan) = fixture();
         let binding = "c".repeat(64);
         store.create(plan).unwrap();
@@ -2001,9 +2005,11 @@ mod tests {
             .unwrap();
         assert!(changed);
         assert!(reconciled.external_receipts[0].awaiting_result);
-        assert!(store
-            .reserve_external_receipt(reconciled.revision, pending)
-            .is_err());
+        assert!(
+            store
+                .reserve_external_receipt(reconciled.revision, pending)
+                .is_err()
+        );
         assert_eq!(store.snapshot().unwrap(), reconciled);
     }
 

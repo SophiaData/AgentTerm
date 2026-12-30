@@ -2,9 +2,8 @@ use super::{
     ActiveTaskView, ExternalOperationInput, ExternalReceiptInput,
     ExternalReceiptReconciliationInput, ExternalReceiptReconciliationView, PlanInput,
     QueueItemView, RecoveryAttemptView, RecoveryView, TaskHistoryArtifactState,
-    TaskHistoryArtifactView, TaskHistoryCursor, TaskHistoryDetailView,
-    TaskHistoryEvidenceState, TaskHistoryItemView, TaskHistoryPageView, TaskLedgerView,
-    WorkbenchView,
+    TaskHistoryArtifactView, TaskHistoryCursor, TaskHistoryDetailView, TaskHistoryEvidenceState,
+    TaskHistoryItemView, TaskHistoryPageView, TaskLedgerView, WorkbenchView,
 };
 use crate::projects::ProjectStore;
 use crate::task_dispatch::DispatchRuntime;
@@ -981,21 +980,19 @@ impl TaskLedgerState {
                 task_id,
                 generation,
                 expected_revision,
-                |active, same_owner| {
-                    match reconcile_receipt_document(
-                        &store,
-                        active,
-                        same_owner,
-                        task_id,
-                        generation,
-                        expected_document_revision,
-                        &input,
-                    ) {
-                        Ok(changed) => Ok(changed),
-                        Err(message) => {
-                            failure = Some(message);
-                            Err(LedgerError::DocumentGate)
-                        }
+                |active, same_owner| match reconcile_receipt_document(
+                    &store,
+                    active,
+                    same_owner,
+                    task_id,
+                    generation,
+                    expected_document_revision,
+                    &input,
+                ) {
+                    Ok(changed) => Ok(changed),
+                    Err(message) => {
+                        failure = Some(message);
+                        Err(LedgerError::DocumentGate)
                     }
                 },
             ) {

@@ -357,9 +357,9 @@ describe("taskCardModel", () => {
     continuation.ledger.active!.phase = "recoveredReserved";
     continuation.document!.events = [plannerStart, plannerReported];
     continuation.document!.externalReceipts = [externalReceipt()];
-    expect(
-      taskCardModel(continuation, linkedSession)!.canContinueTeam,
-    ).toBe(false);
+    expect(taskCardModel(continuation, linkedSession)!.canContinueTeam).toBe(
+      false,
+    );
     continuation.document!.externalReceipts = [
       externalReceipt({
         manualReconciliation: {
@@ -369,9 +369,9 @@ describe("taskCardModel", () => {
         },
       }),
     ];
-    expect(
-      taskCardModel(continuation, linkedSession)!.canContinueTeam,
-    ).toBe(true);
+    expect(taskCardModel(continuation, linkedSession)!.canContinueTeam).toBe(
+      true,
+    );
   });
 
   it("blocks reservation cancel and recovery for events or unresolved receipts", () => {

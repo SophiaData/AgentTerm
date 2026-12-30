@@ -1201,13 +1201,11 @@ export function TaskCardView({
                   storedDraft.eligibilityKey === reconciliationEligibilityKey
                     ? storedDraft
                     : emptyDraft;
-                const eligibility =
-                  model.externalReceiptReconciliation.find(
-                    (entry) => entry.receiptId === item.receiptId,
-                  );
+                const eligibility = model.externalReceiptReconciliation.find(
+                  (entry) => entry.receiptId === item.receiptId,
+                );
                 const unresolved = isExternalReceiptUnresolved(item);
-                const eligible =
-                  unresolved && eligibility?.eligible === true;
+                const eligible = unresolved && eligibility?.eligible === true;
                 const basisProblem = reconciliationBasisProblem(draft.basis);
                 const blocker =
                   eligibility?.blocker ??
@@ -1223,9 +1221,7 @@ export function TaskCardView({
                 return (
                   <div className="task-attempt" key={item.receiptId}>
                     <strong>
-                      {item.verifiedExecution
-                        ? "系统已验证执行"
-                        : "原执行回执"}{" "}
+                      {item.verifiedExecution ? "系统已验证执行" : "原执行回执"}{" "}
                       · {item.receiptId} · {item.status}
                     </strong>
                     <p className="task-summary">
@@ -1235,7 +1231,8 @@ export function TaskCardView({
                     <p className="tool-detail">{item.detail}</p>
                     <p className="tool-detail">
                       原回执状态：{item.status}
-                      {item.awaitingResult ? " · 等待结果" : ""} · 系统验证执行：
+                      {item.awaitingResult ? " · 等待结果" : ""} ·
+                      系统验证执行：
                       {item.verifiedExecution ? "是" : "否"}
                     </p>
                     {item.manualReconciliation ? (
@@ -1326,8 +1323,8 @@ export function TaskCardView({
                               "当前不能人工核实该回执，请刷新后重新核对。")
                             : draft.result === ""
                               ? "请先明确选择人工核实已成功或已失败。"
-                            : (basisProblem ??
-                              "只登记人工结论，不重试原操作，也不修改原回执。")}
+                              : (basisProblem ??
+                                "只登记人工结论，不重试原操作，也不修改原回执。")}
                         </p>
                       </div>
                     ) : unresolved && blocker ? (

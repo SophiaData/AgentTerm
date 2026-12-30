@@ -3171,9 +3171,7 @@ describe("task workbench", () => {
       render(workbenchElement());
     });
     await waitFor(() =>
-      expect(
-        screen.getByRole("button", { name: "登记人工核实" }),
-      ).toBeTruthy(),
+      expect(screen.getByRole("button", { name: "登记人工核实" })).toBeTruthy(),
     );
     fireEvent.change(screen.getByLabelText("人工核实结论"), {
       target: { value: "MANUAL_VERIFIED_FAILED" },

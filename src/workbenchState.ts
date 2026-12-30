@@ -67,8 +67,7 @@ export type AuthorizationRecord = {
   expiresAtMs?: number | null;
 };
 export type ManualReconciliationResult =
-  | "MANUAL_VERIFIED_SUCCEEDED"
-  | "MANUAL_VERIFIED_FAILED";
+  "MANUAL_VERIFIED_SUCCEEDED" | "MANUAL_VERIFIED_FAILED";
 export type ManualReconciliation = {
   result: ManualReconciliationResult;
   basis: string;
