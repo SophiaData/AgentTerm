@@ -2235,6 +2235,7 @@ def prepare_desktop_team_env(root, project, fixture_dir, cli_name, claude_bin, c
     }
     home = root / "home"
     home.mkdir()
+    (home / "AppData" / "Local" / "Temp").mkdir(parents=True, exist_ok=True)
     path_key = next((key for key in env if key.upper() == "PATH"), "PATH")
     env[path_key] = os.pathsep.join([
         str(claude_bin.parent),
