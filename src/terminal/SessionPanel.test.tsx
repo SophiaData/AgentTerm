@@ -139,12 +139,17 @@ describe("SessionPanel compact session bar", () => {
             projectPath: "E:\\AgentTerm",
             scheduleTaskAvailable: false,
             daemonFailureReason: "后台 PTY 清理未确认，快照不可信",
+            reattached: true,
+            replayGap: true,
+            reattachNotice: "回放窗口已裁剪，前缀丢失",
           },
           viewMode: "terminal",
         })}
       />,
     );
     expect(screen.getByText("定时任务不可用")).toBeTruthy();
+    expect(screen.getByText("已重附着")).toBeTruthy();
+    expect(screen.getByText("尾部回放缺口")).toBeTruthy();
     expect(screen.getByText("后台状态待核实")).toBeTruthy();
   });
 

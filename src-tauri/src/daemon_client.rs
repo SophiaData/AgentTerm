@@ -362,7 +362,7 @@ impl DaemonPtyConnection {
     pub fn subscribe(
         session_id: &str,
         after_offset: u64,
-    ) -> Result<(Self, protocol::BackgroundPtySubscription), DaemonPtyStreamError> {
+    ) -> Result<(Self, protocol::BackgroundPtySubscription, String), DaemonPtyStreamError> {
         let endpoint = address().map_err(|error| {
             DaemonPtyStreamError::new(DaemonPtyStreamErrorKind::Transport, error)
         })?;
@@ -445,6 +445,18 @@ impl DaemonPtyConnection {
                 "agenttermd 未发布 pty/direct 能力",
             ));
         }
+        let daemon_id = hello_result
+            .get("value")
+            .and_then(|value| value.get("daemonId"))
+            .and_then(Value::as_str)
+            .filter(|id| is_valid_daemon_id(id))
+            .ok_or_else(|| {
+                DaemonPtyStreamError::new(
+                    DaemonPtyStreamErrorKind::Protocol,
+                    "agenttermd PTY WS hello 缺少有效 daemonId",
+                )
+            })?
+            .to_string();
 
         let subscribe_id = format!("desktop-pty-subscribe-{session_id}");
         send_ws_request(
@@ -492,7 +504,7 @@ impl DaemonPtyConnection {
                     format!("无法设置 agenttermd PTY WS 轮询超时：{error}"),
                 )
             })?;
-        Ok((Self { socket, pending }, subscription))
+        Ok((Self { socket, pending }, subscription, daemon_id))
     }
 
     pub fn receive(&mut self) -> Result<Option<RpcEvent>, DaemonPtyStreamError> {
@@ -1016,7 +1028,15 @@ fn health() -> Result<DaemonStatus, String> {
     Ok(daemon_status_from_health(address, &result))
 }
 
-pub fn require_background_pty() -> Result<(), String> {
+fn is_valid_daemon_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+}
+
+pub fn require_background_pty() -> Result<String, String> {
     let status = health()?;
     if !status.connected {
         return Err("agenttermd 状态异常，无法使用后台 PTY".to_string());
@@ -1031,7 +1051,11 @@ pub fn require_background_pty() -> Result<(), String> {
                 .to_string(),
         );
     }
-    Ok(())
+    let daemon_id = status
+        .daemon_id
+        .filter(|id| is_valid_daemon_id(id))
+        .ok_or_else(|| "agenttermd 未提供有效 daemonId，无法确认后台 PTY 身份".to_string())?;
+    Ok(daemon_id)
 }
 
 pub fn ensure_running() -> Result<DaemonStatus, String> {
@@ -1490,6 +1514,15 @@ mod golden_contract_tests {
             serde_json::to_value(&status).unwrap(),
             serde_json::from_str::<Value>(DAEMON_STATUS_LEGACY).unwrap()
         );
+    }
+
+    #[test]
+    fn daemon_id_validation_rejects_empty_oversized_and_path_like_values() {
+        assert!(super::is_valid_daemon_id("daemon-abc_1.2"));
+        assert!(!super::is_valid_daemon_id(""));
+        assert!(!super::is_valid_daemon_id("daemon/other"));
+        assert!(!super::is_valid_daemon_id("daemon id"));
+        assert!(!super::is_valid_daemon_id(&"a".repeat(129)));
     }
 
     #[test]

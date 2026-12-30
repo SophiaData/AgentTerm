@@ -2,6 +2,13 @@
 
 > 给老板看的白话流水账：每完成一个功能记一条，新条目在最上面。
 
+## 未发布：桌面重启后的 daemon 会话重附着（任务 74，待审核）
+
+- 桌面新增严格的 daemon 会话 checkpoint 存储，文件为 `agentterm-daemon-sessions.json`，按 schema 1、revision CAS、伴随锁文件、SHA-256、4 MiB 与 128 条上限保存最小会话元数据。`error_summary` 只保存固定分类白名单摘要，不落盘任意后端错误原文；输出期间由单一 writer 每 250 ms 合并输出偏移，退出、确认停止和 `forget` 前同步落盘；首次写入通过临时文件刷盘后原子无覆盖安装。空 store 上移除不创建任何文件，首次写入失败或崩溃留下的空伴随锁且无数据文件可恢复为未初始化状态；未知字段、损坏/篡改、缺少锁文件、非空孤立锁、非普通文件与符号链接均失败关闭，原文件不会被自动覆盖或重置。checkpoint 不保存终端输出、输入、argv、环境、模型覆盖、MCP/Scheduler 令牌或 Cookie。
+- 重附着继续受默认关闭的 `AGENTTERM_DESKTOP_DAEMON_PTY` 门禁控制。关闭或未设置时保留原 checkpoint，不配置 daemon 通道，也不联系 daemon。显式开启后只执行一次互斥重附着，先逐段校验 Worktree 受管数据目录自身及现有祖先不是符号链接或 Windows 重解析点，再统一使用 canonical base 读取元数据根、目录、普通文件，并校验已登记项目、未归档 Worktree、真实 Git Worktree 路径和分支一致；随后按 daemonId、daemon 会话 ID、PID、createdAtMs、回放起点与输出偏移核对 `pty/list`。新建会话、订阅和快速退出同样核对当前 daemon 实例，快速退出还会把最终快照的 `sessionId`、PID、createdAtMs 与刚启动响应逐字段比对，错配时清理且不写历史或 `Exited` checkpoint。运行中的会话使用 `afterOffset=replayStartOffset` 调 `pty/subscribe` 恢复新终端尾部画面，继续输入、输出、缩放、停止与移除，并把偏移和生命周期同步到 checkpoint。`pty/stop` 成功后继续封锁输入并等待订阅线程排空已入队的尾部输出和最终退出事件，在解码器收尾、线程结束后才同步写入 `Exited` checkpoint；线程失败或等待超时返回错误，不提前伪造退出。回放窗口裁剪、`resetRequired` 或旧 checkpoint 偏移落后时显示非连续 epoch/前缀丢失提示。
+- daemon 只允许 `claude`、`codex`、`agy` 工具白名单，`dsh` 或未知工具即使处于 `Exited` checkpoint 也直接落为 `Unknown` 且不订阅。daemon 报告已退出时先读取并校验最终 `pty/snapshot`，成功才以最终原始偏移收敛历史和 checkpoint。`StopFailed` 保留输入封锁、可见本地缓冲和待核实提示，缺失、能力不可用或身份/窗口不一致时落为 `Unknown`，不伪造仍有进程，也不伪造退出。内部原始 daemon 偏移与本地 UTF-8 显示偏移分开维护，回放窗口开头跳过 continuation byte，末尾未完整字符与下一输出连续拼接。`SessionHistory` 在启动前记录 daemon 会话起点，在自然退出、已确认停止或重附着发现退出时补结束事件，结束原因只保留固定文本或纯数字 `exit code: N`，`list_history` 将仍存活的 daemon 会话纳入 live 集合。旧本地 PTY 与 ACP 会话不迁移。
+- 前端会话栏增加“已重附着”“尾部回放缺口”“后台状态待核实”提示，终端顶部显示恢复新终端尾部画面的状态或在回放缺口/未知状态下显示告警。Rust 适配层新增 daemonId 校验、默认关闭门禁保留 checkpoint、快速退出身份错配清理、空 store 移除与首次写入恢复、Worktree base/祖先符号链接及 Windows junction 注入拒绝、停止等待已排队尾部输出与退出事件收敛、停止订阅失败不伪造退出、运行重附着、回放缺口、PID/createdAtMs/偏移错配、损坏 checkpoint、退出/停止未确认、能力缺失、输出 checkpoint 合并与 `forget` 线程收尾回归；真实 daemon Windows E2E 覆盖新桌面 WebSocket 从回放起点重新附着、继续输入、128 KiB 裁剪后的 `resetRequired`、退出/移除及最终快照偏移一致性。本机未运行测试、构建、lint、格式、检查、安装或打包（含 `git diff --check`），完整验证交由独立 PR 的 GitHub Actions，macOS 保持暂停。
+
 ## 未发布：桌面 daemon PTY 适配层（任务 73，待主审）
 
 - 新增默认关闭的隐藏开关 `AGENTTERM_DESKTOP_DAEMON_PTY=1`/`true`：只有显式启用时才把 Claude Code、Codex、Agy 非 ACP 直接手动会话路由到 daemon，DSH ACP、默认本地 PTY、Scheduler、托盘退出和 ACP 审批保持原样。启动前检查 `pty/direct` 能力，缺失时直接失败且不回退本地启动。

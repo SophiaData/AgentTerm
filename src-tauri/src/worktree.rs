@@ -333,6 +333,198 @@ impl WorktreeManager {
         managed_worktree_path(self, &project, &entry.info.path)
             .map_err(|_| "Worktree 路径校验失败，拒绝启动会话".to_string())
     }
+
+    /// Validate a daemon session's persisted worktree before re-attaching after
+    /// a desktop restart. This never launches or creates a worktree.
+    pub(crate) fn reattach_path(
+        &self,
+        worktree_id: &str,
+        project_path: &str,
+    ) -> Result<PathBuf, String> {
+        validate_token(worktree_id, "Worktree 标识")?;
+        let root = PathBuf::from(project_path)
+            .canonicalize()
+            .map_err(|_| "项目路径不存在，拒绝重附着 Worktree 会话".to_string())?;
+        let metadata_root = canonical_worktree_base(self)?;
+        let mut project_ids = vec![root.display().to_string()];
+        let stripped = crate::sessions::strip_windows_verbatim(&root)
+            .display()
+            .to_string();
+        if !project_ids.contains(&stripped) {
+            project_ids.push(stripped);
+        }
+        let mut metadata_dirs = Vec::new();
+        for project_id in &project_ids {
+            let mut digest = Sha256::new();
+            digest.update(project_id.as_bytes());
+            let directory = metadata_root.join(format!("{:x}", digest.finalize()));
+            if !metadata_dirs.contains(&directory) {
+                metadata_dirs.push(directory);
+            }
+        }
+
+        let mut matched = None;
+        let mut invalid = false;
+        for directory in metadata_dirs {
+            let directory_metadata = match fs::symlink_metadata(&directory) {
+                Ok(metadata) => metadata,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(_) => return Err("无法读取 Worktree 元数据目录".to_string()),
+            };
+            if is_link_or_reparse(&directory_metadata) || !directory_metadata.file_type().is_dir() {
+                return Err("Worktree 元数据目录不能是链接或非目录".to_string());
+            }
+            let entries =
+                fs::read_dir(&directory).map_err(|_| "无法读取 Worktree 元数据目录".to_string())?;
+            for entry in entries {
+                let path = entry
+                    .map_err(|_| "无法读取 Worktree 元数据目录".to_string())?
+                    .path();
+                if path.extension().and_then(|extension| extension.to_str()) != Some("json") {
+                    continue;
+                }
+                let file_metadata = fs::symlink_metadata(&path)
+                    .map_err(|_| "无法读取 Worktree 元数据文件".to_string())?;
+                if is_link_or_reparse(&file_metadata) || !file_metadata.file_type().is_file() {
+                    return Err("Worktree 元数据必须是普通文件，不能是链接".to_string());
+                }
+                if file_metadata.len() > 256 * 1024 {
+                    invalid = true;
+                    continue;
+                }
+                let Ok(bytes) = fs::read(&path) else {
+                    invalid = true;
+                    continue;
+                };
+                if bytes.len() > 256 * 1024 {
+                    invalid = true;
+                    continue;
+                }
+                let Ok(metadata) = serde_json::from_slice::<WorktreeMetadata>(&bytes) else {
+                    invalid = true;
+                    continue;
+                };
+                if metadata.info.id != worktree_id {
+                    continue;
+                }
+                if matched.is_some() {
+                    return Err("存在重复的 Worktree 元数据，拒绝自动重附着".to_string());
+                }
+                if !project_ids.contains(&metadata.info.project_id)
+                    || !project_ids.contains(&metadata.info.project_path)
+                    || metadata.info.status == "archived"
+                {
+                    return Err("Worktree 元数据不属于当前项目或已归档，拒绝重附着会话".to_string());
+                }
+                validate_managed_worktree_components(self, &root, &metadata.info.path)?;
+                let expected_path = PathBuf::from(&metadata.info.path)
+                    .canonicalize()
+                    .map_err(|_| "Worktree 路径不存在".to_string())?;
+                let actual = managed_worktree_path(self, &root, &metadata.info.path)
+                    .map_err(|_| "Worktree 路径校验失败，拒绝重附着会话".to_string())?;
+                if actual != expected_path {
+                    return Err("Worktree 路径身份不一致，拒绝重附着会话".to_string());
+                }
+                let listed = run_command("git", &root, &["worktree", "list", "--porcelain"])?;
+                let registered = listed
+                    .lines()
+                    .filter_map(|line| line.strip_prefix("worktree "))
+                    .filter_map(|path| PathBuf::from(path).canonicalize().ok())
+                    .any(|path| path == actual);
+                if !registered {
+                    return Err("目标目录不是当前项目已登记的 Git Worktree".to_string());
+                }
+                let branch = run_command("git", &actual, &["branch", "--show-current"])?
+                    .trim()
+                    .to_string();
+                if branch != metadata.info.branch {
+                    return Err("Worktree 分支与登记身份不一致".to_string());
+                }
+                matched = Some(actual);
+            }
+        }
+        if invalid {
+            return Err("Worktree 元数据损坏，拒绝自动重附着".to_string());
+        }
+        matched.ok_or_else(|| "未找到已登记的 Worktree，拒绝重附着会话".to_string())
+    }
+}
+
+fn is_link_or_reparse(metadata: &fs::Metadata) -> bool {
+    if metadata.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+fn validate_directory_chain_no_links(path: &Path, label: &str) -> Result<(), String> {
+    let normalized = crate::sessions::strip_windows_verbatim(path);
+    if !normalized.is_absolute()
+        || normalized.components().any(|component| {
+            matches!(
+                component,
+                std::path::Component::ParentDir | std::path::Component::CurDir
+            )
+        })
+    {
+        return Err(format!("{label}路径无效"));
+    }
+    for ancestor in normalized.ancestors() {
+        let metadata =
+            fs::symlink_metadata(ancestor).map_err(|_| format!("{label}不存在或无法访问"))?;
+        if is_link_or_reparse(&metadata) {
+            return Err(format!("{label}路径不能包含符号链接或重解析点"));
+        }
+        if !metadata.file_type().is_dir() {
+            return Err(format!("{label}必须是目录"));
+        }
+    }
+    Ok(())
+}
+
+fn canonical_worktree_base(manager: &WorktreeManager) -> Result<PathBuf, String> {
+    let raw = manager.base_dir()?;
+    validate_directory_chain_no_links(&raw, "Worktree 数据目录")?;
+    let canonical = raw
+        .canonicalize()
+        .map_err(|_| "Worktree 数据目录不可用".to_string())?;
+    validate_directory_chain_no_links(&canonical, "Worktree 数据目录")?;
+    Ok(canonical)
+}
+
+fn validate_managed_worktree_components(
+    manager: &WorktreeManager,
+    project_root: &Path,
+    raw_path: &str,
+) -> Result<(), String> {
+    let raw = PathBuf::from(raw_path);
+    if raw_path.trim().is_empty() || raw_path.contains('\0') || !raw.is_absolute() {
+        return Err("Worktree 路径必须是绝对路径".to_string());
+    }
+    validate_directory_chain_no_links(&raw, "Worktree 路径")?;
+    let canonical_base = canonical_worktree_base(manager)?;
+    let canonical_root = project_root
+        .canonicalize()
+        .map_err(|_| "项目路径不存在".to_string())?;
+    let canonical = raw
+        .canonicalize()
+        .map_err(|_| "Worktree 路径不存在或无法访问".to_string())?;
+    if canonical == canonical_base
+        || canonical == canonical_root
+        || (!canonical.starts_with(&canonical_base) && !canonical.starts_with(&canonical_root))
+    {
+        return Err("Worktree 路径不在受管目录内，拒绝重附着会话".to_string());
+    }
+    Ok(())
 }
 
 fn validate_token(value: &str, label: &str) -> Result<(), String> {
@@ -601,8 +793,8 @@ fn registered_worktree_path(root: &Path, raw: &str) -> Result<PathBuf, String> {
         current.push(component.as_os_str());
         let metadata = fs::symlink_metadata(&current)
             .map_err(|_| "Worktree 路径不存在或无法访问".to_string())?;
-        if metadata.file_type().is_symlink() {
-            return Err("Worktree 相对子路径不能包含符号链接".to_string());
+        if is_link_or_reparse(&metadata) {
+            return Err("Worktree 相对子路径不能包含符号链接或重解析点".to_string());
         }
     }
     let listed = run_command("git", &canonical_root, &["worktree", "list", "--porcelain"])?;
@@ -623,14 +815,18 @@ fn managed_worktree_path(
     raw: &str,
 ) -> Result<PathBuf, String> {
     let path = PathBuf::from(raw);
+    if raw.trim().is_empty() || raw.contains('\0') || !path.is_absolute() {
+        return Err("Worktree 路径必须是绝对路径".to_string());
+    }
+    validate_directory_chain_no_links(&path, "Worktree 路径")?;
     let canonical = path
         .canonicalize()
         .map_err(|_| "Worktree 路径不存在".to_string())?;
-    let canonical_base = manager
-        .base_dir()?
-        .canonicalize()
-        .map_err(|_| "Worktree 数据目录不可用".to_string())?;
-    if canonical.starts_with(&canonical_base) && canonical.join(".git").exists() {
+    let canonical_base = canonical_worktree_base(manager)?;
+    if canonical != canonical_base
+        && canonical.starts_with(&canonical_base)
+        && canonical.join(".git").exists()
+    {
         return Ok(canonical);
     }
     registered_worktree_path(project_root, raw)
@@ -1584,10 +1780,12 @@ pub async fn worktree_handoff(
 mod tests {
     use super::{
         DiffFile, WorktreeAnnotation, WorktreeInfo, WorktreeManager, WorktreeMetadata,
-        WorktreeReview, build_handoff, parse_diff, parse_untracked_files, persist_metadata,
-        registered_worktree_path, run_command, validate_relative_path, validate_token,
+        WorktreeReview, build_handoff, create_worktree, parse_diff, parse_untracked_files,
+        persist_metadata, registered_worktree_path, run_command, validate_relative_path,
+        validate_token,
     };
-    use std::path::PathBuf;
+    use crate::projects::ProjectStore;
+    use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     static TEST_TEMP_SEQ: AtomicUsize = AtomicUsize::new(0);
@@ -1614,6 +1812,28 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    fn create_directory_link(link: &std::path::Path, target: &std::path::Path) {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(target, link).unwrap();
+        #[cfg(windows)]
+        {
+            let link_arg = link.display().to_string();
+            let target_arg = target.display().to_string();
+            let status = std::process::Command::new("cmd")
+                .args(["/D", "/C", "mklink", "/J", &link_arg, &target_arg])
+                .status()
+                .unwrap();
+            assert!(status.success(), "failed to create Windows test junction");
+        }
+    }
+
+    fn remove_directory_link(link: &std::path::Path) {
+        #[cfg(unix)]
+        let _ = std::fs::remove_file(link);
+        #[cfg(windows)]
+        let _ = std::fs::remove_dir(link);
     }
 
     #[test]
@@ -1813,5 +2033,149 @@ mod tests {
             std::time::Duration::from_secs(5),
         );
         assert!(result.unwrap().contains("hello"));
+    }
+
+    #[test]
+    fn reattach_rejects_linked_worktree_base_and_ancestor() {
+        let directory = TempDir::new("reattach-linked-base");
+        let project = directory.0.join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        run_command("git", &project, &["init"]).unwrap();
+        std::fs::write(project.join("README.md"), "base\n").unwrap();
+        run_command("git", &project, &["add", "README.md"]).unwrap();
+        run_command(
+            "git",
+            &project,
+            &[
+                "-c",
+                "user.name=AgentTerm",
+                "-c",
+                "user.email=agentterm@example.test",
+                "commit",
+                "-m",
+                "base",
+            ],
+        )
+        .unwrap();
+
+        let projects = ProjectStore::default();
+        let registered = projects.add(&project.display().to_string()).unwrap();
+        let base = directory.0.join("worktrees");
+        let manager = WorktreeManager::default();
+        manager.configure(base.clone()).unwrap();
+        let info = create_worktree(&manager, &projects, &registered.id, "task-linked").unwrap();
+
+        let linked_base = directory.0.join("linked-worktrees");
+        create_directory_link(&linked_base, &base);
+        let linked_manager = WorktreeManager::default();
+        linked_manager.configure(linked_base.clone()).unwrap();
+        let error = linked_manager
+            .reattach_path(&info.id, &registered.path)
+            .unwrap_err();
+        assert!(
+            error.contains("链接") || error.contains("重解析点"),
+            "unexpected error: {error}"
+        );
+        remove_directory_link(&linked_base);
+
+        let linked_parent = directory.0.join("linked-parent");
+        create_directory_link(&linked_parent, &directory.0);
+        let parent_manager = WorktreeManager::default();
+        parent_manager
+            .configure(linked_parent.join("worktrees"))
+            .unwrap();
+        let error = parent_manager
+            .reattach_path(&info.id, &registered.path)
+            .unwrap_err();
+        assert!(
+            error.contains("链接") || error.contains("重解析点"),
+            "unexpected error: {error}"
+        );
+        remove_directory_link(&linked_parent);
+    }
+
+    #[test]
+    fn reattach_validates_registered_git_worktree_branch_and_metadata_integrity() {
+        let directory = TempDir::new("reattach-validation");
+        let project = directory.0.join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        run_command("git", &project, &["init"]).unwrap();
+        std::fs::write(project.join("README.md"), "base\n").unwrap();
+        run_command("git", &project, &["add", "README.md"]).unwrap();
+        run_command(
+            "git",
+            &project,
+            &[
+                "-c",
+                "user.name=AgentTerm",
+                "-c",
+                "user.email=agentterm@example.test",
+                "commit",
+                "-m",
+                "base",
+            ],
+        )
+        .unwrap();
+
+        let projects = ProjectStore::default();
+        let registered = projects.add(&project.display().to_string()).unwrap();
+        let base = directory.0.join("worktrees");
+        let manager = WorktreeManager::default();
+        manager.configure(base.clone()).unwrap();
+        let info = create_worktree(&manager, &projects, &registered.id, "task-reattach").unwrap();
+
+        let restarted = WorktreeManager::default();
+        restarted.configure(base.clone()).unwrap();
+        let resolved = restarted.reattach_path(&info.id, &registered.path).unwrap();
+        assert_eq!(resolved, PathBuf::from(&info.path).canonicalize().unwrap());
+
+        let metadata_dir = manager
+            .metadata_path(&registered.id, "task-reattach")
+            .unwrap()
+            .parent()
+            .unwrap()
+            .to_path_buf();
+        std::fs::write(metadata_dir.join("corrupt.json"), b"{").unwrap();
+        let corrupt_restart = WorktreeManager::default();
+        corrupt_restart.configure(base.clone()).unwrap();
+        assert!(
+            corrupt_restart
+                .reattach_path(&info.id, &registered.path)
+                .unwrap_err()
+                .contains("损坏")
+        );
+
+        run_command(
+            "git",
+            Path::new(&info.path),
+            &["branch", "-m", "agent/changed"],
+        )
+        .unwrap();
+        let branch_restart = WorktreeManager::default();
+        branch_restart.configure(base.clone()).unwrap();
+        assert!(
+            branch_restart
+                .reattach_path(&info.id, &registered.path)
+                .unwrap_err()
+                .contains("分支")
+        );
+
+        run_command(
+            "git",
+            Path::new(&info.path),
+            &["branch", "-m", &info.branch],
+        )
+        .unwrap();
+        let mut archived = info;
+        archived.status = "archived".to_string();
+        persist_metadata(&manager, &archived, Vec::new(), "task-reattach").unwrap();
+        let archived_restart = WorktreeManager::default();
+        archived_restart.configure(base).unwrap();
+        assert!(
+            archived_restart
+                .reattach_path(&archived.id, &registered.path)
+                .unwrap_err()
+                .contains("已归档")
+        );
     }
 }

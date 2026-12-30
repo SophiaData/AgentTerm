@@ -1,7 +1,12 @@
 import { advance } from "./offsetStitch";
 
 type Chunk = { data: string; endOffset: number };
-type Snapshot = {
+export type ReattachStatus = {
+  reattached?: boolean;
+  replayGap?: boolean;
+  reattachNotice?: string;
+};
+type Snapshot = ReattachStatus & {
   data: string;
   offset: number;
   running: boolean;
@@ -24,6 +29,7 @@ type Callbacks = {
   exit: (id: string, reason: string) => void;
   /** Non-fatal notice: the connection stays usable. */
   problem: (message: string) => void;
+  reattach?: (status: ReattachStatus) => void;
 };
 
 const MAX_PENDING_OUTPUT = 512 * 1024;
@@ -167,6 +173,17 @@ export function connectSession(
       for (const chunk of pending) output(chunk);
       pending.length = 0;
       pendingBytes = 0;
+      if (
+        snapshot.reattached !== undefined ||
+        snapshot.replayGap !== undefined ||
+        snapshot.reattachNotice !== undefined
+      ) {
+        callbacks.reattach?.({
+          reattached: snapshot.reattached,
+          replayGap: snapshot.replayGap,
+          reattachNotice: snapshot.reattachNotice,
+        });
+      }
       if (pendingExit || !snapshot.running) {
         reportExit(pendingExit ?? { id, reason: "进程已结束" });
       } else if (snapshot.inputBlocked) {

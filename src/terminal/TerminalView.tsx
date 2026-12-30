@@ -2,7 +2,11 @@ import { useEffect, useRef, useState } from "react";
 import type { DragEvent as ReactDragEvent } from "react";
 import { DEFAULT_THEME_ID, getThemePreset, type ThemeId } from "../theme";
 import { createPromptLineTracker } from "./sessionNaming";
-import { connectSession, type ConnectionPhase } from "./sessionTransport";
+import {
+  connectSession,
+  type ConnectionPhase,
+  type ReattachStatus,
+} from "./sessionTransport";
 import { invoke as tauriInvoke } from "@tauri-apps/api/core";
 import { createTerminalClipboard } from "./terminalClipboard";
 import { quoteTerminalPath, quoteTerminalPaths } from "./terminalPaths";
@@ -89,6 +93,8 @@ export default function TerminalView({
   } | null>(null);
   const [phase, setPhase] = useState<ConnectionPhase>("connecting");
   const [problem, setProblem] = useState<string | null>(null);
+  const [snapshotReattach, setSnapshotReattach] =
+    useState<ReattachStatus | null>(null);
   const [clipboardProblem, setClipboardProblem] = useState<string | null>(null);
   const [clipboardNotice, setClipboardNotice] = useState<string | null>(null);
   const [connection, setConnection] = useState(0);
@@ -108,6 +114,7 @@ export default function TerminalView({
     let resizeTimer: ReturnType<typeof setTimeout> | undefined;
     setPhase("connecting");
     setProblem(null);
+    setSnapshotReattach(null);
     setClipboardProblem(null);
     setClipboardNotice(null);
     setSearchOpen(false);
@@ -496,6 +503,9 @@ export default function TerminalView({
             // refused or dropped.
             if (!disposed) setProblem(message);
           },
+          reattach: (status) => {
+            if (!disposed) setSnapshotReattach(status);
+          },
         },
       );
       cleanups.push(transport.dispose);
@@ -702,6 +712,21 @@ export default function TerminalView({
     })();
   };
 
+  const reattached = snapshotReattach?.reattached ?? session.reattached;
+  const replayGap = snapshotReattach?.replayGap ?? session.replayGap;
+  const reattachMessage =
+    snapshotReattach?.reattachNotice ??
+    session.reattachNotice ??
+    (replayGap
+      ? "回放窗口已裁剪或发生非连续 epoch，终端前缀丢失；已恢复最新尾部画面，请核对输出。"
+      : reattached
+        ? "已重新附着到后台会话并恢复新终端尾部画面。"
+        : session.daemonFailureReason
+          ? "后台会话状态待核实，未伪造运行或退出；请核实后再操作。"
+          : null);
+  const reattachAlert =
+    replayGap === true || Boolean(session.daemonFailureReason);
+
   return (
     <div className="terminal-view">
       {phase !== "ready" || !running ? (
@@ -713,6 +738,16 @@ export default function TerminalView({
                 ? "终端连接需要处理"
                 : "进程已结束，输出保留在下方"}
           </span>
+        </div>
+      ) : null}
+      {reattachMessage ? (
+        <div
+          className={`terminal-problem ${
+            reattachAlert ? "" : "terminal-reattach-ok"
+          }`}
+          role={reattachAlert ? "alert" : "status"}
+        >
+          <span>{reattachMessage}</span>
         </div>
       ) : null}
       {clipboardProblem ? (

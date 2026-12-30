@@ -664,4 +664,60 @@ describe("terminal clipboard wiring", () => {
       }
     }
   });
+
+  it("shows a reattached tail status and escalates replay gaps to an alert", async () => {
+    vi.mocked(connectSession).mockImplementationOnce(
+      (_id, _bridge, callbacks) => {
+        callbacks.reattach?.({
+          reattached: true,
+          replayGap: false,
+          reattachNotice: "已重新附着并恢复新终端尾部画面",
+        });
+        callbacks.phase("ready", null);
+        return { send: vi.fn(), dispose: vi.fn(), ready: Promise.resolve() };
+      },
+    );
+    const view = render(
+      <TerminalView
+        {...props}
+        session={{ ...props.session, reattached: true }}
+      />,
+    );
+    const status = await screen.findByRole("status");
+    expect(status.textContent).toContain("新终端尾部画面");
+
+    vi.mocked(connectSession).mockImplementationOnce(
+      (_id, _bridge, callbacks) => {
+        callbacks.reattach?.({
+          reattached: true,
+          replayGap: true,
+          reattachNotice: "回放窗口已裁剪，非连续 epoch，前缀丢失",
+        });
+        callbacks.phase("ready", null);
+        return { send: vi.fn(), dispose: vi.fn(), ready: Promise.resolve() };
+      },
+    );
+    view.rerender(
+      <TerminalView {...props} session={{ ...props.session, id: "gap" }} />,
+    );
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("前缀丢失");
+  });
+
+  it("shows unknown daemon recovery as needing verification without faking a run", async () => {
+    render(
+      <TerminalView
+        {...props}
+        session={{
+          ...props.session,
+          reattached: false,
+          daemonFailureReason: "daemon 会话缺失，未伪造退出",
+          reattachNotice: "无法确认后台会话，终端状态需人工核实",
+        }}
+      />,
+    );
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("人工核实");
+    expect(screen.queryByText("进程已结束")).toBeNull();
+  });
 });
