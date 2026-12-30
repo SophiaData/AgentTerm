@@ -10,7 +10,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::journal;
 use crate::scheduled_tasks::Scheduler;
 use crate::session_history::{SessionRecord, now_ms};
-use crate::sessions::{SessionInfo, SessionManager};
+use crate::sessions::{SessionInfo, SessionManager, equivalent_project_path};
 use crate::task_commands::TaskLedgerState;
 
 const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -278,7 +278,7 @@ impl UpdateManager {
             let exact = records.iter().find(|record| {
                 record.id == item.id
                     && record.tool_id == item.tool_id
-                    && record.project_path == item.project_path
+                    && equivalent_project_path(&record.project_path, &item.project_path)
             });
             let Some(record) = exact else {
                 if item.cli_session_id.take().is_some() {
@@ -303,7 +303,7 @@ impl UpdateManager {
                 records.iter().any(|other| {
                     other.ended_at_ms.is_none()
                         && other.tool_id == record.tool_id
-                        && other.project_path == record.project_path
+                        && equivalent_project_path(&other.project_path, &record.project_path)
                         && other.cli_session_id.as_deref() == Some(cli_id.as_str())
                 })
             });
@@ -1180,11 +1180,65 @@ mod tests {
     }
 
     #[test]
+    fn enrich_recovery_matches_daemon_history_with_equivalent_project_paths() {
+        let path = temp_recovery_path("enrich-equivalent-path");
+        let manager = super::UpdateManager::default();
+        manager.configure_recovery(path).unwrap();
+        let record_project = "E:\\AgentTerm";
+        let snapshot_project = if cfg!(windows) {
+            r"\\?\E:\AgentTerm"
+        } else {
+            record_project
+        };
+        let snapshot = super::UpdateRecoverySnapshot {
+            created_at_ms: 1,
+            target_version: None,
+            sessions: vec![super::RecoverableSession {
+                id: "daemon-session".into(),
+                tool_id: "claude".into(),
+                tool_name: "Claude Code".into(),
+                project_path: snapshot_project.into(),
+                title: None,
+                cli_session_id: Some("stale".into()),
+            }],
+            had_active_dispatch: false,
+            interrupted_scheduled_task_id: None,
+        };
+        let cli_session_id = "01234567-89ab-4cde-8123-456789abcdef";
+        let records = vec![super::SessionRecord {
+            id: "daemon-session".into(),
+            tool_id: "claude".into(),
+            tool_name: "Claude Code".into(),
+            project_path: record_project.into(),
+            cli_session_id: Some(cli_session_id.into()),
+            started_at_ms: 1000,
+            ended_at_ms: Some(2000),
+            exit_reason: Some("应用退出".into()),
+            ..Default::default()
+        }];
+
+        let enriched = manager
+            .enrich_recovery_from_records(snapshot, &records)
+            .unwrap()
+            .unwrap();
+        assert_eq!(enriched.sessions.len(), 1);
+        assert_eq!(
+            enriched.sessions[0].cli_session_id.as_deref(),
+            Some(cli_session_id)
+        );
+    }
+
+    #[test]
     fn enrich_recovery_filters_unfinished_and_newer_abnormal_conversations() {
         let path = temp_recovery_path("filter-abnormal");
         let manager = super::UpdateManager::default();
         manager.configure_recovery(path).unwrap();
         let project = "E:\\AgentTerm";
+        let equivalent_project = if cfg!(windows) {
+            r"\\?\E:\AgentTerm"
+        } else {
+            project
+        };
         let snapshot = super::UpdateRecoverySnapshot {
             created_at_ms: 1,
             target_version: None,
@@ -1230,7 +1284,7 @@ mod tests {
                 id: "newer-abnormal".into(),
                 tool_id: "codex".into(),
                 tool_name: "Codex".into(),
-                project_path: project.into(),
+                project_path: equivalent_project.into(),
                 cli_session_id: Some("conv-covered".into()),
                 started_at_ms: 4000,
                 ..Default::default()

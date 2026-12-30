@@ -43,6 +43,12 @@ use pty_process::*;
 
 const READ_BUFFER_SIZE: usize = 8192;
 
+pub(crate) fn equivalent_project_path(left: &str, right: &str) -> bool {
+    let left = cli_history::normalize_comparable_path(left);
+    let right = cli_history::normalize_comparable_path(right);
+    left == right
+}
+
 /// Environment variables that point child tools at an unrelated parent
 /// terminal (multiplexers) or at a server port. Inheriting them makes tools
 /// like Claude Code attach to the wrong pane or try to bind a taken port.
@@ -1106,7 +1112,7 @@ impl SessionManager {
                 .iter()
                 .filter(|record| {
                     record.tool_id == tool_id
-                        && record.project_path == project_path
+                        && equivalent_project_path(&record.project_path, project_path)
                         && record.cli_session_id.as_deref() == Some(cli_id)
                 })
                 .collect::<Vec<_>>();
@@ -4653,6 +4659,44 @@ mod tests {
         assert!(start("second", &project).is_err());
         drop(first);
         assert!(start("third", &project).is_ok());
+    }
+
+    #[test]
+    fn resume_matches_equivalent_windows_project_paths() {
+        let manager = SessionManager::default();
+        manager
+            .configure_history(history_store("resume-equivalent-path"))
+            .unwrap();
+        let project = history_project();
+        let requested_path = if cfg!(windows) {
+            format!(r"\\?\{}", project)
+        } else {
+            format!("{project}/")
+        };
+        manager.record_start(super::SessionRecord {
+            id: "source".into(),
+            tool_id: "dsh".into(),
+            tool_name: "DSH".into(),
+            project_path: project,
+            title: None,
+            cli_session_id: Some("sess_original".into()),
+            started_at_ms: 1,
+            ended_at_ms: Some(2),
+            exit_reason: None,
+            output_bytes: None,
+            ..Default::default()
+        });
+
+        let reservation = manager
+            .reserve_start(
+                "resumed",
+                "dsh",
+                &requested_path,
+                Some("sess_original"),
+                None,
+            )
+            .unwrap();
+        assert_eq!(reservation.id, "resumed");
     }
 
     #[test]

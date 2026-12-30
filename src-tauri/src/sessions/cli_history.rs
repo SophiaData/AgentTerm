@@ -68,7 +68,7 @@ fn explicit_cli_roots_override_home_history() {
     assert_eq!(no_home.codex_sessions_dir, Some(codex.join("sessions")));
 }
 
-fn normalize_comparable_path(path: &str) -> String {
+pub(super) fn normalize_comparable_path(path: &str) -> String {
     let stripped = strip_windows_verbatim(std::path::Path::new(path));
     let mut text = stripped.to_string_lossy().replace('/', "\\");
     while text.len() > 3 && text.ends_with('\\') {
