@@ -549,10 +549,8 @@ fn normalize_policy_input(input: AcpApprovalPolicyInput) -> Result<NormalizedPol
     if input.target_scope.kind != AcpApprovalTargetScopeKind::SingleProjectFile {
         return Err("审批策略只接受项目内单文件范围".to_string());
     }
-    let relative_path = normalize_relative_file(
-        &canonical_project,
-        &input.target_scope.relative_path,
-    )?;
+    let relative_path =
+        normalize_relative_file(&canonical_project, &input.target_scope.relative_path)?;
     Ok(NormalizedPolicyInput {
         project_path,
         session_id: session_id.to_string(),
