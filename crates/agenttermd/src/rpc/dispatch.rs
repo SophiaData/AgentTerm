@@ -128,7 +128,7 @@ fn handle_with_board_inner(
     state: &SharedState,
     board: Option<&BoardService>,
     daemon_id: &str,
-    mut streams: Option<&mut super::WebsocketPtyStreams>,
+    streams: Option<&mut super::WebsocketPtyStreams>,
 ) -> RpcResponse {
     if request.jsonrpc != "2.0" || request.id.is_empty() || request.method.is_empty() {
         return protocol::error_response(
@@ -441,7 +441,7 @@ fn handle_with_board_inner(
                 .map(RpcResult::OrchestratorPlan)
         }),
         method if method.starts_with("pty/") => {
-            super::background_pty::handle(method, &request.params, state, streams.as_deref_mut())
+            super::background_pty::handle(method, &request.params, state, streams)
         }
         _ => Err(protocol::error(
             "METHOD_NOT_FOUND",

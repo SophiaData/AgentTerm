@@ -226,7 +226,7 @@ pub(super) fn handle(
     method: &str,
     params: &Value,
     state: &SharedState,
-    mut streams: Option<&mut WebsocketPtyStreams>,
+    streams: Option<&mut WebsocketPtyStreams>,
 ) -> Result<RpcResult, RpcError> {
     let service = {
         let guard = state
