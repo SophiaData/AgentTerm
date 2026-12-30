@@ -3970,21 +3970,14 @@ mod tests {
             .collect();
         assert_eq!(
             journal_temps,
-            vec![
-                leftover
-                    .file_name()
-                    .unwrap()
-                    .to_string_lossy()
-                    .into_owned()
-            ]
+            vec![leftover.file_name().unwrap().to_string_lossy().into_owned()]
         );
-        assert_eq!(
-            fs::read(&leftover).unwrap(),
-            b"partial first document"
-        );
+        assert_eq!(fs::read(&leftover).unwrap(), b"partial first document");
 
-        let other_directory =
-            root.join(format!("document-install-other-{}-{nonce}", std::process::id()));
+        let other_directory = root.join(format!(
+            "document-install-other-{}-{nonce}",
+            std::process::id()
+        ));
         fs::create_dir(&other_directory).unwrap();
         let (_shared_other, other_plan) = fixture();
         let other_store = DocumentStore::at(&other_directory, &other_plan.task_id, 1).unwrap();

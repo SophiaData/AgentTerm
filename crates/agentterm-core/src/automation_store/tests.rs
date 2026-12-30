@@ -264,7 +264,10 @@ fn board_snapshot_marks_parallel_groups_globally_without_double_counting() {
     assert!(!admission.queue_pending);
     assert_eq!(repo.workflow_dispatch_counts("other").unwrap().0, 1);
 
-    let leases = repo.list_bot_comms(&BotCommsQuery::default()).unwrap().leases;
+    let leases = repo
+        .list_bot_comms(&BotCommsQuery::default())
+        .unwrap()
+        .leases;
     for lease in leases {
         repo.pause_workflow(&lease.run_id, lease.lease_epoch, "manual", 1_010)
             .unwrap();

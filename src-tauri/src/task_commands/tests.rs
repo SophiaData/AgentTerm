@@ -556,11 +556,7 @@ fn teambition_reservation_rejects_other_task_parallel_group() {
             .attach_worktree(&WorktreeRecord {
                 id: worktree_id.into(),
                 task_id: "board-task-parallel".into(),
-                path: fixture
-                    .0
-                    .join(worktree_id)
-                    .to_string_lossy()
-                    .into_owned(),
+                path: fixture.0.join(worktree_id).to_string_lossy().into_owned(),
                 branch: format!("agentterm/{worktree_id}"),
                 writer_lease_id: None,
                 archived: false,
@@ -653,8 +649,7 @@ fn teambition_reservation_rejects_pending_workflow_queue() {
 
 #[test]
 fn leftover_partial_document_temp_does_not_block_cancel_or_recreate() {
-    let (fixture, state, projects, project, _database, board_revision) =
-        configured_with_source();
+    let (fixture, state, projects, project, _database, board_revision) = configured_with_source();
     let task_id = crate::task_document::teambition_plan_task_id("board-task-1");
     let store = state.document_store(&task_id, 1).unwrap();
     let partial = fixture.0.join(format!(
@@ -698,10 +693,7 @@ fn leftover_partial_document_temp_does_not_block_cancel_or_recreate() {
     assert_eq!(document.revision, 1);
     assert!(document.source.is_some());
     assert!(retry_store.exists());
-    assert_eq!(
-        std::fs::read(&partial).unwrap(),
-        b"partial first document"
-    );
+    assert_eq!(std::fs::read(&partial).unwrap(), b"partial first document");
     assert_eq!(
         std::fs::read(&retry_partial).unwrap(),
         b"partial retry document"

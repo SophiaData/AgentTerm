@@ -106,7 +106,11 @@ function BoardDetailDrawer({
     teambitionPlanBlocker = "来源身份须为 org/project/task 三段格式。";
   } else if (task.status !== "Todo") {
     teambitionPlanBlocker = "仅 Todo 来源任务可进入排障计划。";
-  } else if (task.activeAttemptId || task.writerLeaseId || worktreeWriterLease) {
+  } else if (
+    task.activeAttemptId ||
+    task.writerLeaseId ||
+    worktreeWriterLease
+  ) {
     teambitionPlanBlocker = "来源任务已有执行占用或写者租约。";
   } else if (!prerequisitesReady) {
     teambitionPlanBlocker = "前置任务尚未完成人工终审。";

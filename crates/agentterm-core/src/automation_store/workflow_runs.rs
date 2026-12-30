@@ -979,11 +979,10 @@ pub(crate) fn workflow_admission(
     if !has_queue {
         return Err(RepositoryError::Invalid("工作流队列无法核实".into()));
     }
-    let queue_pending: bool = connection.query_row(
-        "SELECT EXISTS(SELECT 1 FROM workflow_queue)",
-        [],
-        |row| row.get(0),
-    )?;
+    let queue_pending: bool =
+        connection.query_row("SELECT EXISTS(SELECT 1 FROM workflow_queue)", [], |row| {
+            row.get(0)
+        })?;
     Ok(crate::repository::WorkflowAdmissionView {
         managed_occupied: occupied.managed > 0,
         parallel_occupied: occupied.parallel > 0,

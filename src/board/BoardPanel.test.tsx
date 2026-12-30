@@ -1232,7 +1232,9 @@ describe("BoardPanel", () => {
     const start = () =>
       within(
         screen.getByRole("dialog", { name: "排查昨日订单下降 任务详情" }),
-      ).getByRole("button", { name: "进入工作台排障计划" }) as HTMLButtonElement;
+      ).getByRole("button", {
+        name: "进入工作台排障计划",
+      }) as HTMLButtonElement;
     expect(start().disabled).toBe(true);
     expect(
       within(drawer).getByText("尚未核实工作流占用状态，请刷新看板后再试。"),
