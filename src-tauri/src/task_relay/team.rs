@@ -273,8 +273,9 @@ pub(super) fn run_team_with_binary(
             plan.timeout,
             &event_id,
         );
-        let parsed =
-            output.and_then(|bytes| crate::task_team::parse(&bytes, ticket, &step, &dispatch));
+        let parsed = output.and_then(|bytes| {
+            crate::task_team::parse(plan.worker, &bytes, ticket, &step, &dispatch)
+        });
         let (status, summary, assignments, session_hash) = match parsed {
             Ok(parsed) if seen_hashes.insert(parsed.3.clone()) => parsed,
             Ok(_) => {

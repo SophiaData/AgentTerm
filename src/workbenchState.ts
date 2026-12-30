@@ -388,8 +388,24 @@ export function replyProblem(text: string): string | null {
   return null;
 }
 
-/** The dispatch and reply entrances share one live, bound Claude session check. */
-export function sameBoundClaudeSession(
+function supportedTeamCliName(toolId: string | null | undefined): string | null {
+  switch (toolId) {
+    case "claude":
+      return "Claude Code";
+    case "codex":
+    case "codex-cli":
+      return "Codex";
+    default:
+      return null;
+  }
+}
+
+export function teamCliLabel(toolId: string | null | undefined): string {
+  return supportedTeamCliName(toolId) ?? "所选 CLI";
+}
+
+/** The dispatch and reply entrances share one live, bound team CLI check. */
+export function sameBoundTeamSession(
   view: Pick<WorkbenchView, "ledger" | "document">,
   currentSession: BoundSessionLike,
 ): boolean {
@@ -399,12 +415,12 @@ export function sameBoundClaudeSession(
     !!active &&
     !active.recoveryRequired &&
     !!link &&
-    link.toolId === "claude" &&
+    supportedTeamCliName(link.toolId) !== null &&
     link.projectPath === active.projectId &&
     !!currentSession &&
     currentSession.id === link.id &&
     currentSession.projectPath === active.projectId &&
-    currentSession.toolId === "claude"
+    currentSession.toolId === link.toolId
   );
 }
 
@@ -432,8 +448,11 @@ export function teamDispatchBlocker(
   ) {
     return "任务计划与当前任务不匹配，请刷新后核对。";
   }
-  if (!sameBoundClaudeSession(view, currentSession)) {
-    return "请先绑定当前同项目且运行中的 Claude Code 会话。";
+  if (!sameBoundTeamSession(view, currentSession)) {
+    const linked = supportedTeamCliName(document.sessionLink?.toolId);
+    return linked
+      ? `请先绑定当前同项目且运行中的 ${linked} 会话。`
+      : "请先绑定当前同项目且运行中的 Claude Code 或 Codex 会话。";
   }
   return null;
 }
@@ -469,8 +488,11 @@ export function teamReplyBlocker(
   if (active.phase !== "waitingInput" && active.phase !== "recoveredReserved") {
     return "当前任务阶段不能回复。";
   }
-  if (!sameBoundClaudeSession(view, currentSession)) {
-    return "请保持已绑定的同项目 Claude Code 会话运行后，再提交回复。";
+  if (!sameBoundTeamSession(view, currentSession)) {
+    const linked = supportedTeamCliName(document.sessionLink?.toolId);
+    return linked
+      ? `请保持已绑定的同项目 ${linked} 会话运行后，再提交回复。`
+      : "请保持已绑定的同项目 Claude Code 或 Codex 会话运行后，再提交回复。";
   }
   if (teamReplyRounds(document.events) >= TEAM_MAX_REPLY_ROUNDS) {
     return "全任务已用完 4 次补充机会，不能继续回复；请人工核对记录后处理。";
@@ -530,8 +552,11 @@ export function teamContinueBlocker(
   if (view.dispatchActive) {
     return "当前已有派发正在进行，请等待它结束。";
   }
-  if (!sameBoundClaudeSession(view, currentSession)) {
-    return "请保持已绑定的同项目 Claude Code 会话运行后再继续。";
+  if (!sameBoundTeamSession(view, currentSession)) {
+    const linked = supportedTeamCliName(document.sessionLink?.toolId);
+    return linked
+      ? `请保持已绑定的同项目 ${linked} 会话运行后再继续。`
+      : "请保持已绑定的同项目 Claude Code 或 Codex 会话运行后再继续。";
   }
   return null;
 }

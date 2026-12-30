@@ -1179,6 +1179,41 @@ fn team_plan_assignments() -> serde_json::Value {
     ])
 }
 
+fn team_codex_wire(
+    task_id: &str,
+    generation: u64,
+    event_id: &str,
+    step: &str,
+    status: &str,
+    summary: &str,
+    assignments: Option<serde_json::Value>,
+    session: &str,
+) -> Vec<u8> {
+    let claude_wire = team_wire(
+        task_id,
+        generation,
+        event_id,
+        step,
+        status,
+        summary,
+        assignments,
+        session,
+    );
+    let envelope: serde_json::Value = serde_json::from_slice(&claude_wire).unwrap();
+    let result = envelope["result"].as_str().unwrap();
+    [
+        serde_json::json!({"type": "thread.started", "thread_id": session}),
+        serde_json::json!({"type": "turn.started"}),
+        serde_json::json!({"type": "item.completed", "item": {"id": "item_0", "type": "agent_message", "text": result}}),
+        serde_json::json!({"type": "turn.completed"}),
+    ]
+    .iter()
+    .map(serde_json::Value::to_string)
+    .collect::<Vec<_>>()
+    .join("\n")
+    .into_bytes()
+}
+
 #[test]
 fn team_flow_advances_in_order_and_leaves_review_waiting_for_people() {
     let (ledger, ticket, plan, _) = fixture();
@@ -1277,6 +1312,70 @@ fn team_flow_advances_in_order_and_leaves_review_waiting_for_people() {
     assert!(
         hash.bytes()
             .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+    );
+}
+
+#[test]
+fn codex_team_flow_uses_read_only_protocol_and_fresh_sessions() {
+    let (ledger, ticket, mut plan, _) = fixture();
+    plan.worker = Cli::Codex;
+    plan.reviewer = Cli::Codex;
+    let store = team_store(&ticket, &plan);
+    let task_id = ticket.task_id.clone();
+    let generation = ticket.generation;
+    let assignments = team_plan_assignments();
+    let mut seen = Vec::new();
+    run_team_with_binary(
+        &ledger,
+        &ticket,
+        &plan,
+        &store,
+        PathBuf::from("codex.exe"),
+        None,
+        |spec, _timeout, event_id| {
+            assert_eq!(spec.binary, PathBuf::from("codex.exe"));
+            assert!(spec.args.windows(2).any(|pair| pair == ["--sandbox", "read-only"]));
+            assert!(spec.args.windows(2).any(|pair| pair == ["--web-search", "disabled"]));
+            assert!(spec.args.iter().any(|arg| arg == "--no-subagents"));
+            assert!(spec.args.iter().any(|arg| arg == "--json"));
+            assert_eq!(spec.args.last().map(String::as_str), Some("-"));
+            let role = event_id.split(':').nth(2).unwrap();
+            let (step, status, summary, items) = match role {
+                "2" => (
+                    "planner",
+                    "ready",
+                    "形成两项有序规划",
+                    Some(assignments.clone()),
+                ),
+                "3" => ("agent-1", "ready", "第一项已完成", None),
+                "4" => ("agent-2", "ready", "第二项已完成", None),
+                "7" => ("team-reviewer", "pass", "审查意见：逐项满足验收", None),
+                other => panic!("unexpected role {other}"),
+            };
+            seen.push(step);
+            let session = format!("codex-session-{event_id}");
+            Ok(team_codex_wire(
+                &task_id, generation, event_id, step, status, summary, items, &session,
+            ))
+        },
+    )
+    .unwrap();
+    assert_eq!(seen, ["planner", "agent-1", "agent-2", "team-reviewer"]);
+    assert_eq!(
+        ledger.snapshot().unwrap().active.unwrap().phase,
+        Phase::WaitingInput
+    );
+    let document = store.snapshot().unwrap();
+    let hashes: std::collections::HashSet<_> = document
+        .events
+        .iter()
+        .filter_map(|event| event.team.as_ref().and_then(|team| team.session_hash.clone()))
+        .collect();
+    assert_eq!(hashes.len(), 4);
+    assert!(
+        !serde_json::to_string(&document)
+            .unwrap()
+            .contains("codex-session-")
     );
 }
 

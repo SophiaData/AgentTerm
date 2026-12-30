@@ -199,10 +199,58 @@ describe("taskCardModel", () => {
     expect(model.teamLive).toBe(false);
   });
 
-  it("blocks the reply when the bound Claude session is not the linked one", () => {
+  it("blocks the reply when the bound session is not the linked one", () => {
     const model = taskCardModel(blockedTeamView(), null)!;
     expect(model.latestIsBlockedTeam).toBe(true);
     expect(model.replyBlocker).toEqual(expect.any(String));
     expect(model.canReplyTeam).toBe(false);
+  });
+
+  it("offers Codex team dispatch, reply and continuation while rejecting unsupported tools", () => {
+    const codex = {
+      ...linkedSession,
+      toolId: "codex",
+      toolName: "Codex",
+    };
+    const reserved = reservationView();
+    const blocked = blockedTeamView();
+    reserved.document = {
+      ...blocked.document!,
+      events: [],
+      sessionLink: { ...codex },
+    };
+    expect(taskCardModel(reserved, codex)!.canTeamDispatch).toBe(true);
+    expect(
+      taskCardModel(
+        {
+          ...reserved,
+          document: {
+            ...reserved.document,
+            sessionLink: { ...codex, toolId: "agy", toolName: "Agy" },
+          },
+        },
+        { ...codex, toolId: "agy", toolName: "Agy" },
+      )!.canTeamDispatch,
+    ).toBe(false);
+
+    const reply = blockedTeamView();
+    reply.document!.sessionLink = { ...codex };
+    expect(taskCardModel(reply, codex)!.canReplyTeam).toBe(true);
+    expect(
+      taskCardModel(reply, { ...codex, id: "session-2" })!.canReplyTeam,
+    ).toBe(false);
+
+    const continuation = blockedTeamView();
+    continuation.ledger.active!.phase = "recoveredReserved";
+    continuation.document!.events = [plannerStart, plannerReported];
+    continuation.document!.sessionLink = { ...codex };
+    expect(taskCardModel(continuation, codex)!.canContinueTeam).toBe(true);
+    expect(
+      taskCardModel(continuation, {
+        ...codex,
+        toolId: "claude",
+        toolName: "Claude Code",
+      })!.canContinueTeam,
+    ).toBe(false);
   });
 });
