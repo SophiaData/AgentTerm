@@ -242,8 +242,10 @@ function Set-FormText($window, [string] $name, [string] $value) {
     }
     Start-Sleep -Milliseconds 250
     $focused = [System.Windows.Automation.AutomationElement]::FocusedElement
+    $focusedType = $focused.Current.ControlType
     if ([ProbeWindow]::GetForegroundWindow() -eq $desktop.MainWindowHandle -and
-        $focused.Current.ControlType -eq [System.Windows.Automation.ControlType]::Edit -and
+        ($focusedType -eq [System.Windows.Automation.ControlType]::Edit -or
+          $focusedType -eq [System.Windows.Automation.ControlType]::Spinner) -and
         $focused.Current.Name.Trim() -eq $name) { break }
     if ((Get-Date) -ge $deadline) {
       throw "Form field did not retain focus: $name. Focused: $($focused.Current.ControlType.ProgrammaticName) $($focused.Current.Name)"
@@ -265,16 +267,33 @@ function Set-FormText($window, [string] $name, [string] $value) {
 }
 
 function Find-FormField($window, [string] $name, [int] $seconds = 20) {
-  $type = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Edit)
+  $controlTypes = @(
+    [System.Windows.Automation.ControlType]::Edit,
+    [System.Windows.Automation.ControlType]::Spinner
+  )
   $deadline = (Get-Date).AddSeconds($seconds)
   do {
-    $edits = $window.FindAll([System.Windows.Automation.TreeScope]::Descendants, $type)
-    $field = $edits | Where-Object { $_.Current.IsEnabled -and $_.Current.Name.Trim() -eq $name } | Select-Object -First 1
-    if ($field) { return $field }
+    foreach ($controlType in $controlTypes) {
+      $type = New-Object System.Windows.Automation.PropertyCondition(
+        [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+        $controlType
+      )
+      $fields = $window.FindAll([System.Windows.Automation.TreeScope]::Descendants, $type)
+      $field = $fields | Where-Object { $_.Current.IsEnabled -and $_.Current.Name.Trim() -eq $name } | Select-Object -First 1
+      if ($field) { return $field }
+    }
     Start-Sleep -Milliseconds 250
   } while ((Get-Date) -lt $deadline)
-  $edits = $window.FindAll([System.Windows.Automation.TreeScope]::Descendants, $type)
-  Write-Output ('UIA edit names: ' + (($edits | ForEach-Object { $_.Current.Name }) -join ' | '))
+  $diagnostics = foreach ($controlType in $controlTypes) {
+    $type = New-Object System.Windows.Automation.PropertyCondition(
+      [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+      $controlType
+    )
+    $fields = $window.FindAll([System.Windows.Automation.TreeScope]::Descendants, $type)
+    $fieldNames = ($fields | ForEach-Object { $_.Current.Name }) -join ' | '
+    "$($controlType.ProgrammaticName) names: $fieldNames"
+  }
+  Write-Host ($diagnostics -join '; ')
   throw "Form field not found: $name"
 }
 
