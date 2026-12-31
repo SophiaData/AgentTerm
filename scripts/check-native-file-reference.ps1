@@ -185,16 +185,13 @@ function Scroll-WorkbenchToTop($window) {
 }
 
 function Wait-WorkbenchTextContaining($window, [string] $text, [int] $seconds = 30) {
-  $deadline = (Get-Date).AddSeconds($seconds)
-  do {
-    Scroll-WorkbenchToTop $window
-    try {
-      Wait-TextContaining $window $text 1
-      return
-    } catch {
-    }
-  } while ((Get-Date) -lt $deadline)
-  throw "UIA text containing '$text' not found"
+  try {
+    Wait-TextContaining $window $text 2
+    return
+  } catch {
+  }
+  Scroll-WorkbenchToTop $window
+  Wait-TextContaining $window $text ([Math]::Max(1, $seconds - 2))
 }
 
 function Wait-ButtonsContaining($window, [string] $text, [int] $count, [int] $seconds = 60) {
@@ -402,20 +399,20 @@ function Select-ComboBoxOption($window, [string] $nameContains, [string] $expect
     $scroll.ScrollIntoView()
   }
   $opened = $false
-  $expand = $null
-  if ($combo.TryGetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$expand)) {
-    try {
-      $expand.Expand()
-      $opened = $true
-    } catch {
+  $point = New-Object System.Windows.Point
+  if ($combo.TryGetClickablePoint([ref]$point) -and
+      [ProbeWindow]::ClickWithinWindow($desktop.MainWindowHandle, [int]$point.X, [int]$point.Y)) {
+    $opened = $true
+  } else {
+    $expand = $null
+    if ($combo.TryGetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$expand)) {
+      try {
+        $expand.Expand()
+        $opened = $true
+      } catch {
+      }
     }
-  }
-  if (-not $opened) {
-    $point = New-Object System.Windows.Point
-    if ($combo.TryGetClickablePoint([ref]$point) -and
-        [ProbeWindow]::ClickWithinWindow($desktop.MainWindowHandle, [int]$point.X, [int]$point.Y)) {
-      $opened = $true
-    } else {
+    if (-not $opened) {
       $combo.SetFocus()
     }
   }
