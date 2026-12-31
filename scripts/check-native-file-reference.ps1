@@ -443,9 +443,7 @@ function Select-ComboBoxOption($window, [string] $nameContains, [string] $expect
   $combo = Find-ComboBox $window $nameContains
   if (-not (Test-ComboBoxSelection (Get-ComboBoxSelection $combo) $expectedContains $exact)) {
     [void] [ProbeWindow]::SetForegroundWindow($desktop.MainWindowHandle)
-    if (-not $opened) {
-      $combo.SetFocus()
-    }
+    $combo.SetFocus()
     [System.Windows.Forms.SendKeys]::SendWait('{HOME}')
     for ($index = 0; $index -lt $optionIndex; $index++) {
       [System.Windows.Forms.SendKeys]::SendWait('{DOWN}')
