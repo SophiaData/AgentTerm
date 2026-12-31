@@ -1038,8 +1038,20 @@ fn recovery_clears_lease_pointers_and_waiting_runs() {
     let fixture = Fixture::new("recovery-pointers");
     let task_template = fixture.repository.snapshot().unwrap().tasks[0].clone();
     for (run_id, issue_id, task_id, worktree_id, status) in [
-        ("run-waiting", "issue-waiting", "task-waiting", "worktree-waiting", "WAITING_APPROVAL"),
-        ("run-queued", "issue-queued", "task-queued", "worktree-queued", "QUEUED"),
+        (
+            "run-waiting",
+            "issue-waiting",
+            "task-waiting",
+            "worktree-waiting",
+            "WAITING_APPROVAL",
+        ),
+        (
+            "run-queued",
+            "issue-queued",
+            "task-queued",
+            "worktree-queued",
+            "QUEUED",
+        ),
     ] {
         let mut task = task_template.clone();
         task.id = task_id.into();
