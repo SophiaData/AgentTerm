@@ -459,6 +459,37 @@ function Select-ComboBoxOption($window, [string] $nameContains, [string] $expect
   throw "Combo box '$nameContains' did not select '$expectedContains'. Current: '$(Get-ComboBoxSelection $combo)'"
 }
 
+function Select-ProjectByKeyboard($window, [string] $expected, [int] $optionIndex) {
+  $combo = Find-ComboBox $window '所属项目'
+  if (Test-ComboBoxSelection (Get-ComboBoxSelection $combo) $expected $true) { return }
+  [void] [ProbeWindow]::SetForegroundWindow($desktop.MainWindowHandle)
+  Start-Sleep -Milliseconds 250
+  Set-FormText $window '任务目标' ''
+  [System.Windows.Forms.SendKeys]::SendWait('+{TAB}')
+  Start-Sleep -Milliseconds 200
+  [System.Windows.Forms.SendKeys]::SendWait('+{TAB}')
+  Start-Sleep -Milliseconds 300
+  $focused = [System.Windows.Automation.AutomationElement]::FocusedElement
+  if ($focused.Current.ControlType -ne [System.Windows.Automation.ControlType]::ComboBox -or
+      -not $focused.Current.Name.Contains('所属项目')) {
+    throw "Project selector did not retain keyboard focus. Focused: $($focused.Current.ControlType.ProgrammaticName) $($focused.Current.Name)"
+  }
+  [System.Windows.Forms.SendKeys]::SendWait('{HOME}')
+  for ($index = 0; $index -lt $optionIndex; $index++) {
+    Start-Sleep -Milliseconds 150
+    [System.Windows.Forms.SendKeys]::SendWait('{DOWN}')
+  }
+  Start-Sleep -Milliseconds 150
+  [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
+  $deadline = (Get-Date).AddSeconds(10)
+  do {
+    $combo = Find-ComboBox $window '所属项目'
+    if (Test-ComboBoxSelection (Get-ComboBoxSelection $combo) $expected $true) { return }
+    Start-Sleep -Milliseconds 200
+  } while ((Get-Date) -lt $deadline)
+  throw "Project selector did not select '$expected'. Current: '$(Get-ComboBoxSelection $combo)'"
+}
+
 function Assert-ComboBoxSelection($window, [string] $nameContains, [string] $expectedContains, [bool] $enabled, [bool] $exact = $false) {
   $combo = Find-ComboBox $window $nameContains
   if ($combo.Current.IsEnabled -ne $enabled) {
@@ -758,7 +789,7 @@ function Test-DataWorkbench($window) {
   [void] (Wait-Button $window '保存任务计划' 30)
   Write-Output 'Windows data task plan form is ready'
   Test-CapacityControl $window $ledgerPath
-  Select-ComboBoxOption $window '所属项目' 'project' 1 $true
+  Select-ProjectByKeyboard $window 'project' 1
   Set-FormText $window '任务目标' 'Verify manual read-only task plan'
   Set-FormText $window '工作范围' 'Constant expression through isolated local gateway'
   Invoke-DataButton $window '保存任务计划'
@@ -834,7 +865,7 @@ function Test-DataWorkbench($window) {
 
   Invoke-DataButton $window '安排新任务'
   [void] (Wait-Button $window '保存任务计划' 30)
-  Select-ComboBoxOption $window '所属项目' 'project-two' 2 $true
+  Select-ProjectByKeyboard $window 'project-two' 2
   Set-FormText $window '任务目标' 'Verify second project active task'
   Set-FormText $window '工作范围' 'Second project independent reserved work'
   Invoke-DataButton $window '保存任务计划'
@@ -851,14 +882,14 @@ function Test-DataWorkbench($window) {
 
   Invoke-DataButton $window '加入排队'
   [void] (Wait-Button $window '保存任务计划' 30)
-  Select-ComboBoxOption $window '所属项目' 'project-two' 2 $true
+  Select-ProjectByKeyboard $window 'project-two' 2
   Set-FormText $window '任务目标' 'Verify FIFO queued task one'
   Set-FormText $window '工作范围' 'Queued behind two active slots'
   Invoke-DataButton $window '保存任务计划'
   Wait-WorkbenchTextContaining $window '当前 2/2 占用 · 1 项排队' 30
   Invoke-DataButton $window '加入排队'
   [void] (Wait-Button $window '保存任务计划' 30)
-  Select-ComboBoxOption $window '所属项目' 'project-two' 2 $true
+  Select-ProjectByKeyboard $window 'project-two' 2
   Set-FormText $window '任务目标' 'Verify FIFO queued task two'
   Set-FormText $window '工作范围' 'Second queued FIFO task'
   Invoke-DataButton $window '保存任务计划'
