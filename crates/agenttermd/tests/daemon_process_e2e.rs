@@ -214,9 +214,7 @@ fn wait_for_schedule_fixture_output(
             return output;
         }
         if Instant::now() >= deadline {
-            let state = snapshot["session"]["state"]
-                .as_str()
-                .unwrap_or("unknown");
+            let state = snapshot["session"]["state"].as_str().unwrap_or("unknown");
             let exit_code = snapshot["session"]["exitCode"].as_u64();
             panic!(
                 "timed out after {timeout:?} waiting for schedule fixture marker {marker:?}: state={state}, exit_code={exit_code:?}, output={output:?}"
