@@ -293,13 +293,15 @@ impl BoardService {
             }
             None => {
                 let request_id = Self::main_queue_request_id(&request)?;
-                let Some((sequence, _, _, _)) = projections.into_iter().find(
-                    |(_, cancelled, stored_request_id, queued)| {
-                        !*cancelled
-                            && queued.dispatch.task_id == request.task_id
-                            && stored_request_id.as_deref() == Some(request_id.as_str())
-                    },
-                ) else {
+                let Some((sequence, _, _, _)) =
+                    projections
+                        .into_iter()
+                        .find(|(_, cancelled, stored_request_id, queued)| {
+                            !*cancelled
+                                && queued.dispatch.task_id == request.task_id
+                                && stored_request_id.as_deref() == Some(request_id.as_str())
+                        })
+                else {
                     return Err(protocol::error(
                         "CONFLICT",
                         "主账本队首缺少匹配的 SQLite 载荷投影",
@@ -887,13 +889,10 @@ impl BoardService {
                 !cancelled
                     && intent.sequence == Some(sequence)
                     && queued.dispatch.task_id == intent.task_id
-                    && Self::projection_request_id(
-                        stored_request_id.as_deref(),
-                        &queued.dispatch,
-                    )
-                    .is_ok_and(|request_id| {
-                        intent.request_id.as_deref() == Some(request_id.as_str())
-                    })
+                    && Self::projection_request_id(stored_request_id.as_deref(), &queued.dispatch)
+                        .is_ok_and(|request_id| {
+                            intent.request_id.as_deref() == Some(request_id.as_str())
+                        })
             },
         );
         if projection_exists {

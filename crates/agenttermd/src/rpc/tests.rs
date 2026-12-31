@@ -4788,12 +4788,8 @@ fn workflow_promote_intent_recovers_with_preview_derived_worktree() {
     let ledger =
         agentterm_core::task_ledger::Ledger::at(&root.join("agentterm-main-task-ledger.log"))
             .unwrap();
-    let queued = workflow_crash_dispatch(
-        &task_id,
-        "",
-        "issue-promote-derived-intent-recovery",
-        1_000,
-    );
+    let queued =
+        workflow_crash_dispatch(&task_id, "", "issue-promote-derived-intent-recovery", 1_000);
     let (sequence, request_id) = seed_workflow_queue(&board, &ledger, &project_id, &queued);
     let before = ledger.queue_snapshot().unwrap();
     let min_generation = before.generation + 1;
