@@ -700,6 +700,7 @@ function Test-DataWorkbench($window) {
   [void] (Wait-Button $window '保存任务计划' 30)
   Write-Output 'Windows data task plan form is ready'
   Test-CapacityControl $window $ledgerPath
+  Select-ComboBoxOption $window '所属项目' 'project' 1 $true
   Set-FormText $window '任务目标' 'Verify manual read-only task plan'
   Set-FormText $window '工作范围' 'Constant expression through isolated local gateway'
   Invoke-DataButton $window '保存任务计划'
