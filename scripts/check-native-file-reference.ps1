@@ -106,7 +106,12 @@ function Invoke-Button($button) {
   if (-not $button) { throw 'UIA button not found' }
   $pattern = $null
   if ($button.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$pattern)) {
-    $pattern.Invoke()
+    try {
+      $pattern.Invoke()
+    } catch [System.Windows.Automation.ElementNotEnabledException] {
+      # React may disable the button while accepting the UI action. The
+      # following state assertions verify whether the action completed.
+    }
     return
   }
   # Chromium exposes aria-pressed buttons through TogglePattern instead of
