@@ -1,6 +1,6 @@
 # 主任务账本多槽与容量核心（任务 78）
 
-- 状态：[PR #261](https://github.com/SophiaData/AgentTerm/pull/261) 已创建、未合并、未发布；核心 API、持久化格式、兼容迁移、回归与文档已完成，正在完成探针字段适配后的精确 head 的 Project quality 与 Windows Build packages 验证；不开放桌面或 daemon 配置入口。
+- 状态：[PR #261](https://github.com/SophiaData/AgentTerm/pull/261) 已创建、未合并、未发布；核心 API、持久化格式、兼容迁移、回归与文档已完成，精确代码 head 的 Project quality 与 Windows Build packages 均已通过；不开放桌面或 daemon 配置入口。
 - 负责人：执行代理负责隔离 worktree 实现、测试源码、文档、提交、推送与验证证据回填；主会话负责规划、只读审查与合并决策。
 - 分支与基线：`feat/task78-ledger-multislot-20261231`，基于 `origin/main` `a7530c2498d6340511549f2b380f3b5c66d3a7f7`。
 - 工作树：`E:\AgentTerm-task78-ledger-multislot-20261231`，不修改其他 checkout 或已弃用 `E:\AgentTerm\source`。
@@ -52,7 +52,8 @@
 - 同 head 的仅 Windows [Build packages run `52951971252`](https://github.com/SophiaData/AgentTerm/actions/runs/52951971252) 中，`desktop (windows-latest)` 与 `windows-codex-reference` 成功，`tui`、`publish-prerelease`、`publish-npm` 跳过；`windows-data-workbench`（job `163951184148`）失败。
 - 失败原因是既有 Windows 安装态探针仍按 v2 的 8 列格式读取账本 `fields[2]` 作为 phase；v3 第 3 列已是 generation，实际值为 `2`，被误报为未停留在 `waitingInput`。`scripts/check-native-codex.py` 的 `check_task_documents` 与失败诊断同样依赖旧 8 列格式。
 - 本次仅适配探针账本解析：`scripts/check-native-file-reference.ps1` 按 v3 的 7 列记录读取 `active=fields[4]`，在默认容量 1 下强制恰好一个 active 槽并校验 `phase=waitingInput`；`scripts/check-native-codex.py` 兼容 v3 7 列（`revision=fields[1]`、`active=fields[4]`、唯一 active 槽的 phase 与 hex task_id）和旧 v2 8 列，未知版本、空槽、多 active、非法阶段或坏格式均失败关闭。业务断言与任务 77 只读发现逻辑未改。
-- 探针适配提交后的新 head Project quality 与完整 Windows Build packages 结果待回填。
+- 精确代码 head `f434bd7ef786d95f82e516dc26dad365051599a1` 的 [Project quality run `52954909234`](https://github.com/SophiaData/AgentTerm/actions/runs/52954909234) 通过：`changes`、`frontend`、`rust-windows` 成功，`quality (macos-latest)` 按暂停策略跳过。
+- 同 head 的仅 Windows [Build packages run `52956297515`](https://github.com/SophiaData/AgentTerm/actions/runs/52956297515) 完整通过：`desktop (windows-latest)`（job `163958026190`）、`windows-codex-reference`（job `163962558748`）与 `windows-data-workbench`（job `163965019755`）成功；`tui`（job `163958028477`）、`publish-prerelease`（job `163966505299`）与 `publish-npm`（job `163966504615`）按参数跳过。此前失败的安装态 native project-file reference 探针已通过，未放宽业务断言或状态门禁。
 
 ## 验收
 
@@ -67,7 +68,7 @@
 
 ## 待核实项
 
-- 探针适配后新 head 的 Project quality 与仅 Windows Build packages 结果待回填；此前 `a9812b7e378b674ab50a0ff9221b6fbe17c1cde4` 的 Project quality 已通过，Build packages 已完成到 `windows-data-workbench` 并暴露/修正上述 v2 探针字段解析。
+- 精确代码 head `f434bd7ef786d95f82e516dc26dad365051599a1` 的 Project quality 与完整 Windows Build packages 已通过；文档回填提交后的最终 PR head 与对应验证记录以 [PR #261](https://github.com/SophiaData/AgentTerm/pull/261) 描述为准。
 - 桌面/daemon 容量配置入口、`N>1` 用户文案、Worktree/写者租约联动与真实产品多任务验收留给后续任务。
 - 手动终端不受账本控制，本任务不宣称所有应用外 CLI 已进入多槽调度。
 - macOS arm64 验证保持暂停；本任务不新增 macOS 专属实现。
