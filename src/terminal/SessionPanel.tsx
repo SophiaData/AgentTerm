@@ -14,6 +14,16 @@ import { isReactImeComposing } from "../keyboard";
 import type { FileReferenceRequest } from "../files/ProjectFiles";
 import type { ManualHandoffDraftRequest } from "../handoff/manualHandoff";
 
+function scheduleUnavailableTitle(session: SessionInfo): string {
+  if (session.reattached) {
+    return "桌面重启后重附着的后台会话不会恢复定时任务凭据，请新建会话";
+  }
+  if (session.daemonFailureReason) {
+    return "该会话的定时任务能力已撤销，后台状态需人工核实";
+  }
+  return "该后台会话未获得 schedule_task 定时任务能力";
+}
+
 type Props = {
   session: SessionInfo;
   label: string;
@@ -200,7 +210,7 @@ export default function SessionPanel({
           {session.scheduleTaskAvailable === false ? (
             <span
               className="badge badge-attention"
-              title="该会话由后台 daemon 承载，未注入 schedule_task 定时任务工具"
+              title={scheduleUnavailableTitle(session)}
             >
               定时任务不可用
             </span>

@@ -148,6 +148,11 @@ describe("SessionPanel compact session bar", () => {
       />,
     );
     expect(screen.getByText("定时任务不可用")).toBeTruthy();
+    expect(
+      screen.getByTitle(
+        "桌面重启后重附着的后台会话不会恢复定时任务凭据，请新建会话",
+      ),
+    ).toBeTruthy();
     expect(screen.getByText("已重附着")).toBeTruthy();
     expect(screen.getByText("尾部回放缺口")).toBeTruthy();
     expect(screen.getByText("后台状态待核实")).toBeTruthy();

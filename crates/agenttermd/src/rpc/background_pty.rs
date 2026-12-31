@@ -40,6 +40,8 @@ struct StartParams {
     rows: u16,
     #[serde(default = "default_cols")]
     cols: u16,
+    #[serde(default)]
+    schedule_token: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -272,6 +274,7 @@ pub(super) fn handle(
                         cwd: params.cwd,
                         rows: params.rows,
                         cols: params.cols,
+                        schedule_token: params.schedule_token,
                     })
                     .map(RpcResult::BackgroundPtySession),
             )
@@ -370,5 +373,18 @@ fn map_error(error: BackgroundPtyError) -> RpcError {
         code: error.code.to_string(),
         message: error.message,
         retryable: error.retryable,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::StartParams;
+    use serde_json::json;
+
+    #[test]
+    fn start_params_accept_a_missing_schedule_token_for_backward_compatibility() {
+        let params: StartParams =
+            serde_json::from_value(json!({"program": "unused", "cwd": "unused"})).unwrap();
+        assert_eq!(params.schedule_token, None);
     }
 }

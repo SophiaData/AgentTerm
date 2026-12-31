@@ -80,6 +80,7 @@ pub fn capabilities_for(daemon_id: String, background_pty: bool) -> Capabilities
     if background_pty {
         features.extend([
             protocol::FEATURE_BACKGROUND_PTY.to_string(),
+            protocol::FEATURE_BACKGROUND_PTY_SCHEDULE_TOKEN.to_string(),
             protocol::BACKGROUND_PTY_START.to_string(),
             protocol::BACKGROUND_PTY_LIST.to_string(),
             protocol::BACKGROUND_PTY_SNAPSHOT.to_string(),

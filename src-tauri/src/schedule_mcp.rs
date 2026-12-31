@@ -9,6 +9,7 @@ use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
 use std::net::{IpAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
@@ -30,7 +31,7 @@ struct AgentContext {
     model: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct SessionBridge {
     endpoint: String,
     token: String,
@@ -81,6 +82,34 @@ impl SessionBridge {
     }
 }
 
+pub struct ScheduleSessionGuard {
+    schedule_mcp: ScheduleMcp,
+    session_id: String,
+    revoked: AtomicBool,
+}
+
+impl ScheduleSessionGuard {
+    pub fn new(schedule_mcp: ScheduleMcp, session_id: impl Into<String>) -> Self {
+        Self {
+            schedule_mcp,
+            session_id: session_id.into(),
+            revoked: AtomicBool::new(false),
+        }
+    }
+
+    pub fn revoke(&self) {
+        if !self.revoked.swap(true, Ordering::AcqRel) {
+            self.schedule_mcp.revoke_session(&self.session_id);
+        }
+    }
+}
+
+impl Drop for ScheduleSessionGuard {
+    fn drop(&mut self) {
+        self.revoke();
+    }
+}
+
 #[derive(Clone, Default)]
 pub struct ScheduleMcp {
     state: Arc<Mutex<McpState>>,
@@ -105,6 +134,27 @@ struct McpState {
 impl ScheduleMcp {
     pub fn handle(&self) -> Self {
         self.clone()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn configure_sessions_for_test(
+        &self,
+        port: u16,
+        agy_config_path: Option<PathBuf>,
+    ) -> Result<(), String> {
+        let mut state = self.lock()?;
+        state.scheduler = Some(Scheduler::default());
+        state.port = port;
+        state.agy_config_path = agy_config_path;
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_session_for_test(&self, session_id: &str) -> bool {
+        self.state
+            .lock()
+            .map(|state| state.sessions.contains_key(session_id))
+            .unwrap_or(false)
     }
 
     pub fn configure(&self, scheduler: Scheduler, app: AppHandle) -> Result<(), String> {
@@ -1113,8 +1163,8 @@ fn random_token() -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        AgentContext, McpState, ScheduleMcp, SessionBridge, create_schedule, list_schedules,
-        process_request,
+        AgentContext, McpState, ScheduleMcp, ScheduleSessionGuard, SessionBridge, create_schedule,
+        list_schedules, process_request,
     };
     use crate::scheduled_tasks::playbooks::{PlaybookParameter, PlaybookParameterKind};
     use crate::scheduled_tasks::{PlaybookDraft, ScheduleSpec, ScheduledTaskDraft, Scheduler};
@@ -1497,6 +1547,8 @@ mod tests {
         let project = std::env::current_dir().unwrap().display().to_string();
         let first = mcp.issue_session("agy-1", &project, "agy", None).unwrap();
         let second = mcp.issue_session("agy-2", &project, "agy", None).unwrap();
+        let first_guard = ScheduleSessionGuard::new(mcp.handle(), "agy-1");
+        let second_guard = ScheduleSessionGuard::new(mcp.handle(), "agy-2");
         assert_eq!(first.endpoint(), "http://127.0.0.1:43210/mcp");
         assert_eq!(second.endpoint(), "http://127.0.0.1:43210/mcp");
         assert_ne!(first.token(), second.token());
@@ -1513,7 +1565,8 @@ mod tests {
         );
 
         // Revoking the first session must keep the shared entry for the second.
-        mcp.revoke_session("agy-1");
+        first_guard.revoke();
+        first_guard.revoke();
         let after_first: Value =
             serde_json::from_str(&std::fs::read_to_string(&mcp_path).unwrap()).unwrap();
         assert!(
@@ -1531,7 +1584,8 @@ mod tests {
         );
 
         // Revoking the last Agy session removes the entry while preserving other servers.
-        mcp.revoke_session("agy-2");
+        second_guard.revoke();
+        second_guard.revoke();
         let after_second: Value =
             serde_json::from_str(&std::fs::read_to_string(&mcp_path).unwrap()).unwrap();
         assert!(

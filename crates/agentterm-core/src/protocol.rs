@@ -89,6 +89,9 @@ pub const FEATURE_WORKFLOW_RETAINED_LEASES: &str = "workflow.retainedLeases";
 /// Daemon-managed direct PTY sessions are opt-in and default off. The feature
 /// only appears in capabilities when the daemon has the in-memory service.
 pub const FEATURE_BACKGROUND_PTY: &str = "pty/direct";
+/// `pty/start` accepts the optional `scheduleToken` field and injects it into
+/// the child through the fixed scheduler environment variable.
+pub const FEATURE_BACKGROUND_PTY_SCHEDULE_TOKEN: &str = "pty/scheduleToken";
 
 /// Error code for `RepositoryError::StaleLease` (missing, mismatched or expired
 /// worktree lease). `workflow.pause` matches on this exact code before taking
