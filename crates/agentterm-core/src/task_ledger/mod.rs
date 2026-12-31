@@ -205,10 +205,8 @@ impl LedgerState {
     ) -> Result<usize, LedgerError> {
         let mut found = None;
         for (index, slot) in self.active.iter().enumerate() {
-            if slot.task.task_id == task_id {
-                if found.replace(index).is_some() {
-                    return Err(LedgerError::InvalidData);
-                }
+            if slot.task.task_id == task_id && found.replace(index).is_some() {
+                return Err(LedgerError::InvalidData);
             }
         }
         let index = found.ok_or(LedgerError::Stale)?;
@@ -1360,6 +1358,7 @@ impl Ledger {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn release_completed_or_recovered_inner<F, A>(
         &self,
         project_id: Option<&str>,
@@ -1477,6 +1476,7 @@ impl Ledger {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn recover_reservation_checked_exact<F>(
         &self,
         project_id: &str,
@@ -1521,6 +1521,7 @@ impl Ledger {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn recover_with_inner(
         &self,
         project_id: Option<&str>,
@@ -1548,6 +1549,7 @@ impl Ledger {
         )
     }
 
+    #[cfg(test)]
     fn recover_with_checked(
         &self,
         new_owner: &str,
@@ -1562,6 +1564,7 @@ impl Ledger {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn recover_with_checked_inner(
         &self,
         project_id: Option<&str>,
@@ -3686,7 +3689,7 @@ mod tests {
             let previous_phase = state.active[0].task.phase;
             let revision = previous_revision + 1;
             state.revision = revision;
-            state.active[0].task.phase = if revision % 2 == 0 {
+            state.active[0].task.phase = if revision.is_multiple_of(2) {
                 Phase::Running
             } else {
                 Phase::Verifying

@@ -489,10 +489,8 @@ fn validate_transition(before: &LedgerState, after: &LedgerState) -> Result<(), 
     }
     let mut changed = None;
     for index in 0..before_len {
-        if before.active[index] != after.active[index] {
-            if changed.replace(index).is_some() {
-                return Err(LedgerError::InvalidData);
-            }
+        if before.active[index] != after.active[index] && changed.replace(index).is_some() {
+            return Err(LedgerError::InvalidData);
         }
     }
     let index = changed.ok_or(LedgerError::InvalidData)?;
