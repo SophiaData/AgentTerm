@@ -2279,14 +2279,11 @@ describe("task workbench", () => {
         await Promise.resolve();
         await Promise.resolve();
       });
-      expect(invoke).toHaveBeenCalledWith(
-        "cancel_queued_workbench_task",
-        {
-          taskId: "queued-ipc",
-          requestId: "request-ipc",
-          expectedRevision: 7,
-        },
-      );
+      expect(invoke).toHaveBeenCalledWith("cancel_queued_workbench_task", {
+        taskId: "queued-ipc",
+        requestId: "request-ipc",
+        expectedRevision: 7,
+      });
       expect(snapshots).toBe(3);
       await act(async () => {
         resolveSilent(queued);

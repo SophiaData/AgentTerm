@@ -273,16 +273,16 @@ export default function TaskWorkbench({
       flushQueuedRefresh();
     }
   }, [flushQueuedRefresh, selectedTaskId]);
-  const pollingTask = view?.ledger.activeTasks.some(
-    (task) => task.dispatchActive,
-  )
-    ? view.ledger.activeTasks
-        .filter((task) => task.dispatchActive)
-        .map((task) => `${task.taskId}:${task.generation}`)
-        .join("|")
-    : view?.dispatchActive && view.ledger.active
-      ? `${view.ledger.active.taskId}:${view.ledger.generation}`
-      : undefined;
+  const pollingTasks =
+    view?.ledger.activeTasks.filter((task) => task.dispatchActive) ?? [];
+  const pollingTask =
+    pollingTasks.length > 0
+      ? pollingTasks
+          .map((task) => `${task.taskId}:${task.generation}`)
+          .join("|")
+      : view?.dispatchActive && view.ledger.active
+        ? `${view.ledger.active.taskId}:${view.ledger.generation}`
+        : undefined;
   useEffect(() => {
     setPollExpired(false);
   }, [pollingTask]);
@@ -517,31 +517,31 @@ export default function TaskWorkbench({
   const ledgerRevision = view?.ledger.revision;
   const needsAttachPlan = Boolean(
     view &&
-      active &&
-      selectedTaskId === active.taskId &&
-      !view.document &&
-      isReservation(active.phase) &&
-      !active.recoveryRequired,
+    active &&
+    selectedTaskId === active.taskId &&
+    !view.document &&
+    isReservation(active.phase) &&
+    !active.recoveryRequired,
   );
   const activePlanPending = Boolean(
     view &&
-      ((view.queue?.length ?? 0) > 0 ||
-        activeTasks.length >= view.ledger.capacity),
+    ((view.queue?.length ?? 0) > 0 ||
+      activeTasks.length >= view.ledger.capacity),
   );
   const showNewPlanButton = Boolean(
     view &&
-      !sourcePlan &&
-      !queuedPromotion &&
-      !needsAttachPlan &&
-      !newTaskOpen &&
-      (activeTasks.length > 0 || (view.queue?.length ?? 0) > 0),
+    !sourcePlan &&
+    !queuedPromotion &&
+    !needsAttachPlan &&
+    !newTaskOpen &&
+    (activeTasks.length > 0 || (view.queue?.length ?? 0) > 0),
   );
   const showPlanForm = Boolean(
     sourcePlan ||
-      queuedPromotion ||
-      needsAttachPlan ||
-      newTaskOpen ||
-      (view && activeTasks.length === 0),
+    queuedPromotion ||
+    needsAttachPlan ||
+    newTaskOpen ||
+    (view && activeTasks.length === 0),
   );
   const blocked = actionsBlocked(busy, loading, readError);
   const needsSetup = readError?.includes("尚未初始化");
@@ -1063,8 +1063,7 @@ export default function TaskWorkbench({
             <h2>主任务容量</h2>
             <span className="section-caption">
               当前 {activeCount}/{view.ledger.capacity} 占用 ·{" "}
-              {view.ledger.queueCount} 项排队 · revision{" "}
-              {view.ledger.revision}
+              {view.ledger.queueCount} 项排队 · revision {view.ledger.revision}
             </span>
           </div>
           <form
