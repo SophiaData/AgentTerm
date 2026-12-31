@@ -1517,7 +1517,9 @@ describe("task workbench", () => {
     await act(async () => {
       render(workbenchElement());
     });
-    const input = screen.getByLabelText("容量（1–64）") as HTMLInputElement;
+    const input = screen.getByRole("spinbutton", {
+      name: "容量（1–64）",
+    }) as HTMLInputElement;
     expect(input.value).toBe("1");
     await act(async () => {
       fireEvent.change(input, { target: { value: "2" } });

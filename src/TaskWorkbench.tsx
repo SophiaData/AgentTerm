@@ -1079,6 +1079,7 @@ export default function TaskWorkbench({
               <input
                 name="main-task-capacity"
                 type="number"
+                aria-label="容量（1–64）"
                 min={1}
                 max={64}
                 step={1}

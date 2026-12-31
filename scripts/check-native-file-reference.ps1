@@ -293,8 +293,9 @@ function Find-FormField($window, [string] $name, [int] $seconds = 20) {
     $fieldNames = ($fields | ForEach-Object { $_.Current.Name }) -join ' | '
     "$($controlType.ProgrammaticName) names: $fieldNames"
   }
-  Write-Host ($diagnostics -join '; ')
-  throw "Form field not found: $name"
+  $diagnostic = $diagnostics -join '; '
+  Write-Output $diagnostic
+  throw "Form field not found: $name. $diagnostic"
 }
 
 function Get-FormText($window, [string] $name) {
