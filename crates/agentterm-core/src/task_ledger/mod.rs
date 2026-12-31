@@ -3131,6 +3131,59 @@ mod tests {
     }
 
     #[test]
+    fn repeated_running_phase_updates_preserve_other_slots_and_queue() {
+        let single = fresh();
+        let claimed = single.claim("task-a", "project-a", "owner-a").unwrap();
+        let running = single
+            .set_phase("owner-a", "task-a", 1, claimed.revision, Phase::Running)
+            .unwrap();
+        let repeated = single
+            .set_phase("owner-a", "task-a", 1, running.revision, Phase::Running)
+            .unwrap();
+        assert_eq!(repeated.revision, running.revision + 1);
+        assert_eq!(repeated.active.unwrap().phase, Phase::Running);
+        assert_eq!(single.snapshot().unwrap(), repeated);
+
+        let multi = fresh();
+        multi.set_max_active_main_tasks(0, 2).unwrap();
+        multi.claim("task-a", "project-a", "owner-a").unwrap();
+        multi.claim("task-b", "project-b", "owner-b").unwrap();
+        let queued = multi
+            .enqueue("task-c", "project-c", "request-c", "queued")
+            .unwrap();
+        let running_a = multi
+            .set_phase_exact(
+                "project-a",
+                "owner-a",
+                "task-a",
+                1,
+                queued.revision,
+                Phase::Running,
+            )
+            .unwrap();
+        let before_repeat = multi.full_snapshot().unwrap();
+        let repeated_a = multi
+            .set_phase_exact(
+                "project-a",
+                "owner-a",
+                "task-a",
+                1,
+                running_a.revision,
+                Phase::Running,
+            )
+            .unwrap();
+        assert_eq!(repeated_a.revision, running_a.revision + 1);
+        assert_eq!(repeated_a.active.unwrap().phase, Phase::Running);
+        let after_repeat = multi.full_snapshot().unwrap();
+        assert_eq!(after_repeat.active_tasks.len(), 2);
+        assert_eq!(after_repeat.queue.len(), 1);
+        assert_eq!(after_repeat.active_tasks[0].task.phase, Phase::Running);
+        assert_eq!(after_repeat.active_tasks[1], before_repeat.active_tasks[1]);
+        assert_eq!(after_repeat.queue, before_repeat.queue);
+        assert_eq!(after_repeat.max_active_main_tasks, 2);
+    }
+
+    #[test]
     fn claim_cannot_bypass_existing_fifo_queue() {
         let ledger = fresh();
         let queued = ledger
