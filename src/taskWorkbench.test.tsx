@@ -628,9 +628,7 @@ describe("task workbench", () => {
     button.click();
     expect(onCancel).not.toHaveBeenCalled();
     expect(screen.queryByRole("button", { name: "补全计划并预留" })).toBeNull();
-    expect(
-      screen.getByText("工作流队列项需在工作流入口取消。"),
-    ).toBeTruthy();
+    expect(screen.getByText("工作流队列项需在工作流入口取消。")).toBeTruthy();
   });
 
   it("clears promotion progress after the queue item is consumed", async () => {

@@ -1174,7 +1174,7 @@ impl TaskLedgerState {
             .iter()
             .find(|slot| slot.task.task_id == task_id && slot.generation == generation)
             .cloned()
-            .ok_or_else(|| "任务代次或版本已变化，请刷新".to_string())?;
+            .ok_or_else(|| "没有当前主任务".to_string())?;
         Ok(Snapshot {
             revision: snapshot.revision,
             generation: slot.generation,

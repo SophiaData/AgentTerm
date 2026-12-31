@@ -5,7 +5,7 @@ use super::{
 };
 use crate::projects::ProjectStore;
 use crate::sessions::{SessionInfo, SessionManager};
-use crate::task_dispatch::{ActiveDispatch, DispatchRuntime, validate_controlled_dispatch};
+use crate::task_dispatch::{ActiveDispatch, validate_controlled_dispatch};
 use crate::task_document::{
     AttemptEvent, AttemptState, AuthorizationRecord, DiagnosticReportInput, Document,
     DocumentStore, EVIDENCE_CHECKER_VERSION, ExternalReceipt, MANUAL_VERIFIED_FAILED,
@@ -678,7 +678,7 @@ fn teambition_reservation_checks_workflow_queue_and_ledger_revision() {
 }
 
 #[test]
-fn teambition_reservation_rejects_occupied_workflow_slot() {
+fn teambition_reservation_ignores_unadmitted_workflow_run() {
     let (fixture, state, projects, project, database, _) = configured_with_source();
     let repository = SqliteBoardRepository::open(&database).unwrap();
     let mut workflow_task = source_task(&project, "board-task-workflow");
@@ -715,7 +715,7 @@ fn teambition_reservation_rejects_occupied_workflow_slot() {
             now: 1_000,
         })
         .unwrap();
-    let blocked = state
+    let view = state
         .reserve_teambition_plan(
             &projects,
             "board-task-1",
@@ -723,9 +723,15 @@ fn teambition_reservation_rejects_occupied_workflow_slot() {
             0,
             input(project),
         )
-        .unwrap_err();
-    assert!(blocked.contains("工作流占用"), "{blocked}");
-    assert!(state.workbench().unwrap().ledger.active.is_none());
+        .unwrap();
+    let active = view.ledger.active.as_ref().unwrap();
+    assert_eq!(view.ledger.active_count, 1);
+    assert_eq!(active.phase, "reserved");
+    assert!(crate::task_document::is_teambition_plan_task_id(
+        &active.task_id
+    ));
+    let source = view.document.as_ref().unwrap().source.as_ref().unwrap();
+    assert_eq!(source.board_task_id, "board-task-1");
 }
 
 #[test]
@@ -778,7 +784,7 @@ fn teambition_reservation_rejects_worktree_writer_lease_until_released() {
 }
 
 #[test]
-fn teambition_reservation_rejects_other_task_parallel_group() {
+fn teambition_reservation_ignores_unadmitted_parallel_group() {
     let (fixture, state, projects, project, database, _) = configured_with_source();
     let repository = SqliteBoardRepository::open(&database).unwrap();
     let mut other_task = source_task(&project, "board-task-parallel");
@@ -816,7 +822,7 @@ fn teambition_reservation_rejects_other_task_parallel_group() {
             2_000,
         )
         .unwrap();
-    let blocked = state
+    let view = state
         .reserve_teambition_plan(
             &projects,
             "board-task-1",
@@ -824,13 +830,19 @@ fn teambition_reservation_rejects_other_task_parallel_group() {
             0,
             input(project),
         )
-        .unwrap_err();
-    assert!(blocked.contains("并行工作流占用主任务槽"), "{blocked}");
-    assert!(state.workbench().unwrap().ledger.active.is_none());
+        .unwrap();
+    let active = view.ledger.active.as_ref().unwrap();
+    assert_eq!(view.ledger.active_count, 1);
+    assert_eq!(active.phase, "reserved");
+    assert!(crate::task_document::is_teambition_plan_task_id(
+        &active.task_id
+    ));
+    let source = view.document.as_ref().unwrap().source.as_ref().unwrap();
+    assert_eq!(source.board_task_id, "board-task-1");
 }
 
 #[test]
-fn teambition_reservation_rejects_pending_workflow_queue() {
+fn teambition_reservation_ignores_unadmitted_workflow_queue_projection() {
     let (fixture, state, projects, project, database, _) = configured_with_source();
     let repository = SqliteBoardRepository::open(&database).unwrap();
     let mut queued_task = source_task(&project, "board-task-queued");
@@ -867,7 +879,7 @@ fn teambition_reservation_rejects_pending_workflow_queue() {
             now: 3_000,
         })
         .unwrap();
-    let blocked = state
+    let view = state
         .reserve_teambition_plan(
             &projects,
             "board-task-1",
@@ -875,9 +887,15 @@ fn teambition_reservation_rejects_pending_workflow_queue() {
             0,
             input(project),
         )
-        .unwrap_err();
-    assert!(blocked.contains("排队工作流"), "{blocked}");
-    assert!(state.workbench().unwrap().ledger.active.is_none());
+        .unwrap();
+    let active = view.ledger.active.as_ref().unwrap();
+    assert_eq!(view.ledger.active_count, 1);
+    assert_eq!(active.phase, "reserved");
+    assert!(crate::task_document::is_teambition_plan_task_id(
+        &active.task_id
+    ));
+    let source = view.document.as_ref().unwrap().source.as_ref().unwrap();
+    assert_eq!(source.board_task_id, "board-task-1");
 }
 
 #[test]
@@ -4660,7 +4678,7 @@ fn dispatch_runtime_allows_different_projects_and_keeps_documents_independent() 
         .unwrap();
     let second_task = second.ledger.active.unwrap().task_id;
 
-    let runtime = DispatchRuntime::default();
+    let runtime = &state.runtime;
     runtime
         .activate(ActiveDispatch {
             token: 1,
