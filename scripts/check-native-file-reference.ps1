@@ -755,6 +755,7 @@ function Get-ActiveTaskIdForProject($LedgerPath, [string] $ProjectPath, [int] $S
 function Select-ActiveSlot($window, [string] $TaskId, [string] $Goal) {
   $deadline = (Get-Date).AddSeconds(60)
   do {
+    Scroll-WorkbenchToTop $window
     $goalCondition = New-Object System.Windows.Automation.PropertyCondition(
       [System.Windows.Automation.AutomationElement]::NameProperty,
       $Goal
