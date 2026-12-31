@@ -189,31 +189,67 @@ function Scroll-WorkbenchToTop($window) {
   }
 }
 
+function Get-UiaDocumentText($window) {
+  $candidates = @($window)
+  $documentType = New-Object System.Windows.Automation.PropertyCondition(
+    [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+    [System.Windows.Automation.ControlType]::Document
+  )
+  $candidates += @($window.FindAll(
+    [System.Windows.Automation.TreeScope]::Descendants,
+    $documentType
+  ))
+  foreach ($candidate in $candidates) {
+    $pattern = $null
+    if ($candidate.TryGetCurrentPattern(
+        [System.Windows.Automation.TextPattern]::Pattern,
+        [ref]$pattern
+      )) {
+      try {
+        $documentText = $pattern.DocumentRange.GetText(-1)
+        if ($documentText) { return $documentText }
+      } catch [System.Windows.Automation.ElementNotAvailableException] {
+      }
+    }
+  }
+  return $null
+}
+
 function Wait-WorkbenchTextContaining($window, [string] $text, [int] $seconds = 30) {
-  try {
-    Wait-TextContaining $window $text 2
-    return
-  } catch {
-  }
-  Scroll-WorkbenchToTop $window
-  try {
-    Wait-TextContaining $window $text ([Math]::Max(1, $seconds - 2))
-  } catch {
-    $type = New-Object System.Windows.Automation.PropertyCondition(
-      [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
-      [System.Windows.Automation.ControlType]::Text
-    )
-    $texts = $window.FindAll(
-      [System.Windows.Automation.TreeScope]::Descendants,
-      $type
-    )
-    $names = $texts |
-      Where-Object { $_.Current.Name -match '占用|排队|容量|revision|当前' } |
-      ForEach-Object { $_.Current.Name } |
-      Sort-Object -Unique
-    Write-Output ('UIA capacity text diagnostics: ' + ($names -join ' | '))
-    throw
-  }
+  $deadline = (Get-Date).AddSeconds($seconds)
+  $scrollAfter = (Get-Date).AddSeconds([Math]::Min(2, $seconds))
+  $scrolled = $false
+  do {
+    $documentText = Get-UiaDocumentText $window
+    if ($null -ne $documentText) {
+      if ($documentText.Contains($text)) { return }
+    } else {
+      try {
+        Wait-TextContaining $window $text 1
+        return
+      } catch {
+      }
+    }
+    if (-not $scrolled -and (Get-Date) -ge $scrollAfter) {
+      Scroll-WorkbenchToTop $window
+      $scrolled = $true
+    }
+    Start-Sleep -Milliseconds 250
+  } while ((Get-Date) -lt $deadline)
+  $type = New-Object System.Windows.Automation.PropertyCondition(
+    [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+    [System.Windows.Automation.ControlType]::Text
+  )
+  $texts = $window.FindAll(
+    [System.Windows.Automation.TreeScope]::Descendants,
+    $type
+  )
+  $names = $texts |
+    Where-Object { $_.Current.Name -match '占用|排队|容量|revision|当前' } |
+    ForEach-Object { $_.Current.Name } |
+    Sort-Object -Unique
+  Write-Output ('UIA capacity text diagnostics: ' + ($names -join ' | '))
+  throw "UIA text containing '$text' not found"
 }
 
 function Wait-ButtonsContaining($window, [string] $text, [int] $count, [int] $seconds = 60) {
