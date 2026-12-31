@@ -21,9 +21,7 @@ export type ExternalUnavailableReason =
   | "terminalNotReliablyDiscoverable";
 
 export type ExternalSessionSource =
-  | "agentTermManaged"
-  | "externalAlive"
-  | "historyRecord";
+  "agentTermManaged" | "externalAlive" | "historyRecord";
 
 export type ExternalManagedRuntime = "localPty" | "acp" | "daemon";
 
