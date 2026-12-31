@@ -96,8 +96,6 @@ pub const FEATURE_BACKGROUND_PTY: &str = "pty/direct";
 /// `pty/start` accepts the optional `scheduleToken` field and injects it into
 /// the child through the fixed scheduler environment variable.
 pub const FEATURE_BACKGROUND_PTY_SCHEDULE_TOKEN: &str = "pty/scheduleToken";
-/// The daemon exposes the local main-task capacity read / CAS update methods.
-pub const FEATURE_MAIN_TASK_CAPACITY: &str = "mainTask.capacity";
 
 /// Error code for `RepositoryError::StaleLease` (missing, mismatched or expired
 /// worktree lease). `workflow.pause` matches on this exact code before taking

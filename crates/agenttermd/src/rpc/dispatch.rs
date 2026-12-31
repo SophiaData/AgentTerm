@@ -72,7 +72,6 @@ pub fn capabilities_for(daemon_id: String, background_pty: bool) -> Capabilities
         protocol::RUNTIME_CLEAR_RATE_LIMIT.to_string(),
         protocol::MAIN_TASK_CAPACITY.to_string(),
         protocol::MAIN_TASK_SET_CAPACITY.to_string(),
-        protocol::FEATURE_MAIN_TASK_CAPACITY.to_string(),
         protocol::THREAD_HANDOFF.to_string(),
         protocol::THREAD_HANDOFF_LIST.to_string(),
         protocol::ORCHESTRATOR_PLAN.to_string(),
