@@ -166,22 +166,6 @@ impl SqliteBoardRepository {
             ));
         }
         ensure_dependencies_done(&tx, board_task_id)?;
-        let admission = crate::automation_store::workflow_admission(&tx)?;
-        if admission.queue_pending {
-            return Err(RepositoryError::Conflict(
-                "已有排队工作流，不能直接预留新任务".into(),
-            ));
-        }
-        if admission.parallel_occupied {
-            return Err(RepositoryError::Conflict(
-                "已有并行工作流占用主任务槽".into(),
-            ));
-        }
-        if admission.managed_occupied {
-            return Err(RepositoryError::Conflict(
-                "已有受管工作流占用主任务槽".into(),
-            ));
-        }
         map_source(row, board_task_id, expected_project_id)
     }
 }

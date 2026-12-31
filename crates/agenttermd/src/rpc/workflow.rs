@@ -1,6 +1,6 @@
+use super::workflow_ledger::WORKFLOW_LEDGER_LOCK;
 use super::*;
 use agentterm_core::automation::{QueuedWorkflow, workflow_default_run_id};
-use super::workflow_ledger::WORKFLOW_LEDGER_LOCK;
 
 /// Observed state of the `(run_id, lease_epoch)` lease after a
 /// `pause_workflow_keeping_lease` write failed.
@@ -169,24 +169,14 @@ impl BoardService {
         crate::workflow_runtime::verify_resume_worktree(&path, &worktree.branch)
             .map_err(|reason| protocol::error("RESUME_WORKTREE_INVALID", reason, false))?;
         let task_id = run.task_id.clone();
-        let project_id = self.execute(
-            None,
-            ChangeKind::None,
-            |_| Vec::new(),
-            {
-                let task_id = task_id.clone();
-                move |repository| repository.workflow_task_project_id(&task_id)
-            },
-        )?;
-        let occupied = self.execute(
-            None,
-            ChangeKind::None,
-            |_| Vec::new(),
-            {
-                let task_id = task_id.clone();
-                move |repository| repository.workflow_task_occupied(&task_id)
-            },
-        )?;
+        let project_id = self.execute(None, ChangeKind::None, |_| Vec::new(), {
+            let task_id = task_id.clone();
+            move |repository| repository.workflow_task_project_id(&task_id)
+        })?;
+        let occupied = self.execute(None, ChangeKind::None, |_| Vec::new(), {
+            let task_id = task_id.clone();
+            move |repository| repository.workflow_task_occupied(&task_id)
+        })?;
         let newly_claimed = if occupied {
             let _ = self.ensure_workflow_main_slot(&task_id, &project_id)?;
             None
@@ -286,27 +276,17 @@ impl BoardService {
         }
         let task_id = request.task_id.clone();
         let project_id = task.project_id.clone();
-        let group_exists = self.execute(
-            None,
-            ChangeKind::None,
-            |_| Vec::new(),
-            {
-                let group_id = request.group_id.clone();
-                move |repository| repository.workflow_parallel_group_exists(&group_id)
-            },
-        )?;
+        let group_exists = self.execute(None, ChangeKind::None, |_| Vec::new(), {
+            let group_id = request.group_id.clone();
+            move |repository| repository.workflow_parallel_group_exists(&group_id)
+        })?;
         let newly_claimed = if group_exists {
             None
         } else {
-            let occupied = self.execute(
-                None,
-                ChangeKind::None,
-                |_| Vec::new(),
-                {
-                    let task_id = task_id.clone();
-                    move |repository| repository.workflow_task_occupied(&task_id)
-                },
-            )?;
+            let occupied = self.execute(None, ChangeKind::None, |_| Vec::new(), {
+                let task_id = task_id.clone();
+                move |repository| repository.workflow_task_occupied(&task_id)
+            })?;
             if occupied {
                 let _ = self.ensure_workflow_main_slot(&task_id, &project_id)?;
                 None
@@ -398,22 +378,16 @@ impl BoardService {
             .map(|value| value.trim().to_owned())
             .filter(|value| !value.is_empty());
         let task_id = request.task_id.clone();
-        let project_id = self.execute(
-            None,
-            ChangeKind::None,
-            |_| Vec::new(),
-            {
-                let task_id = task_id.clone();
-                move |repository| repository.workflow_task_project_id(&task_id)
-            },
-        )?;
+        let project_id = self.execute(None, ChangeKind::None, |_| Vec::new(), {
+            let task_id = task_id.clone();
+            move |repository| repository.workflow_task_project_id(&task_id)
+        })?;
         let result = if let Some(sequence) = queue_sequence {
             if request.now == 0 {
                 request.now = now_millis();
             }
             if request.run_id.trim().is_empty() {
-                request.run_id =
-                    workflow_default_run_id(&request.issue_id, request.now);
+                request.run_id = workflow_default_run_id(&request.issue_id, request.now);
             }
             if request.daemon_instance_id.trim().is_empty() {
                 request.daemon_instance_id = self.daemon_instance_id.clone();
@@ -421,8 +395,7 @@ impl BoardService {
             if request.worktree_id.trim().is_empty() {
                 request = super::worktrees::ensure_dispatch_worktree(request, self)?;
             }
-            let claimed =
-                self.promote_workflow_main_slot(&request, &project_id, Some(sequence))?;
+            let claimed = self.promote_workflow_main_slot(&request, &project_id, Some(sequence))?;
             let sequence = claimed
                 .intent
                 .sequence
@@ -433,10 +406,8 @@ impl BoardService {
                 ChangeKind::Workflow,
                 |result: &WorkflowDispatchResult| result.comms.clone(),
                 move |repository| {
-                    repository.promote_workflow_with_main_ledger_admission(
-                        &dispatch_request,
-                        sequence,
-                    )
+                    repository
+                        .promote_workflow_with_main_ledger_admission(&dispatch_request, sequence)
                 },
             );
             match result {
@@ -453,15 +424,10 @@ impl BoardService {
                 }
             }
         } else {
-            let occupied = self.execute(
-                None,
-                ChangeKind::None,
-                |_| Vec::new(),
-                {
-                    let task_id = task_id.clone();
-                    move |repository| repository.workflow_task_occupied(&task_id)
-                },
-            )?;
+            let occupied = self.execute(None, ChangeKind::None, |_| Vec::new(), {
+                let task_id = task_id.clone();
+                move |repository| repository.workflow_task_occupied(&task_id)
+            })?;
             let newly_claimed = if occupied {
                 let _ = self.ensure_workflow_main_slot(&task_id, &project_id)?;
                 None
@@ -515,19 +481,22 @@ impl BoardService {
     }
 
     fn workflow_queue_locked(&self) -> Result<Vec<QueuedWorkflow>, RpcError> {
-        let snapshot = self.main_task_ledger()?.queue_snapshot().map_err(|_| {
-            protocol::error("INTERNAL", "主任务账本读取失败", true)
-        })?;
+        let snapshot = self
+            .main_task_ledger()?
+            .queue_snapshot()
+            .map_err(|_| protocol::error("INTERNAL", "主任务账本读取失败", true))?;
         let projections = self.workflow_queue_projections()?;
         let mut queue = Vec::with_capacity(snapshot.queue.len());
         for (index, item) in snapshot.queue.iter().enumerate() {
-            let Some((sequence, _, _, queued)) = projections.iter().find(
-                |(_, cancelled, stored_request_id, queued)| {
-                    !*cancelled
-                        && queued.dispatch.task_id == item.task_id
-                        && stored_request_id.as_deref() == Some(item.request_id.as_str())
-                },
-            ) else {
+            let Some((sequence, _, _, queued)) =
+                projections
+                    .iter()
+                    .find(|(_, cancelled, stored_request_id, queued)| {
+                        !*cancelled
+                            && queued.dispatch.task_id == item.task_id
+                            && stored_request_id.as_deref() == Some(item.request_id.as_str())
+                    })
+            else {
                 return Err(protocol::error(
                     "CONFLICT",
                     "主账本排队项缺少匹配的 SQLite 载荷投影",
@@ -553,27 +522,22 @@ impl BoardService {
             .map_err(|_| protocol::error("INTERNAL", "工作流主任务锁不可用", true))?;
         self.reconcile_workflow_state_locked()?;
         let task_id = request.task_id.clone();
-        let project_id = self.execute(
-            None,
-            ChangeKind::None,
-            |_| Vec::new(),
-            {
-                let task_id = task_id.clone();
-                move |repository| repository.workflow_task_project_id(&task_id)
-            },
-        )?;
+        let project_id = self.execute(None, ChangeKind::None, |_| Vec::new(), {
+            let task_id = task_id.clone();
+            move |repository| repository.workflow_task_project_id(&task_id)
+        })?;
         let request_id = Self::main_queue_request_id(&request)?;
-        let preexisting = self
-            .workflow_queue_projections()?
-            .iter()
-            .any(|(_, cancelled, _, queued)| {
-                !*cancelled
-                    && queued.dispatch.task_id == request.task_id
-                    && Self::main_queue_request_id(&queued.dispatch)
-                        .ok()
-                        .as_deref()
-                        == Some(request_id.as_str())
-            });
+        let preexisting =
+            self.workflow_queue_projections()?
+                .iter()
+                .any(|(_, cancelled, _, queued)| {
+                    !*cancelled
+                        && queued.dispatch.task_id == request.task_id
+                        && Self::main_queue_request_id(&queued.dispatch)
+                            .ok()
+                            .as_deref()
+                            == Some(request_id.as_str())
+                });
         let stored_request = request.clone();
         self.execute(
             None,
@@ -581,16 +545,18 @@ impl BoardService {
             |_| Vec::new(),
             move |repository| repository.enqueue_workflow(&stored_request),
         )?;
-        let Some((sequence, _, _, _)) = self.workflow_queue_projections()?.into_iter().find(
-            |(_, cancelled, _, queued)| {
-                !*cancelled
-                    && queued.dispatch.task_id == request.task_id
-                    && Self::main_queue_request_id(&queued.dispatch)
-                        .ok()
-                        .as_deref()
-                        == Some(request_id.as_str())
-            },
-        ) else {
+        let Some((sequence, _, _, _)) =
+            self.workflow_queue_projections()?
+                .into_iter()
+                .find(|(_, cancelled, _, queued)| {
+                    !*cancelled
+                        && queued.dispatch.task_id == request.task_id
+                        && Self::main_queue_request_id(&queued.dispatch)
+                            .ok()
+                            .as_deref()
+                            == Some(request_id.as_str())
+                })
+        else {
             return Err(protocol::error(
                 "INTERNAL",
                 "工作流已写入 SQLite 但缺少排队载荷投影",
@@ -599,16 +565,12 @@ impl BoardService {
         };
         let summary = format!("workflow:{}", request.issue_id);
         let ledger = self.main_task_ledger()?;
-        if let Err(error) = ledger.enqueue_with_source(
-            &request.task_id,
-            &project_id,
-            &request_id,
-            &summary,
-            None,
-        ) {
+        if let Err(error) =
+            ledger.enqueue_with_source(&request.task_id, &project_id, &request_id, &summary, None)
+        {
             if !preexisting {
-                let _ = self
-                    .remove_workflow_queue_projection_if_present(&request.task_id, sequence);
+                let _ =
+                    self.remove_workflow_queue_projection_if_present(&request.task_id, sequence);
             }
             return Err(ledger_rpc_error(error));
         }
@@ -625,21 +587,15 @@ impl BoardService {
             .lock()
             .map_err(|_| protocol::error("INTERNAL", "工作流主任务锁不可用", true))?;
         self.reconcile_workflow_state_locked()?;
-        let Some(request_id) = self
-            .workflow_queue_projections()?
-            .into_iter()
-            .find_map(|(row_sequence, cancelled, stored_request_id, queued)| {
-                if row_sequence == sequence
-                    && queued.dispatch.task_id == task_id
-                    && !cancelled
-                {
-                    stored_request_id
-                        .or_else(|| Self::main_queue_request_id(&queued.dispatch).ok())
+        let Some(request_id) = self.workflow_queue_projections()?.into_iter().find_map(
+            |(row_sequence, cancelled, stored_request_id, queued)| {
+                if row_sequence == sequence && queued.dispatch.task_id == task_id && !cancelled {
+                    stored_request_id.or_else(|| Self::main_queue_request_id(&queued.dispatch).ok())
                 } else {
                     None
                 }
-            })
-        else {
+            },
+        ) else {
             return Err(protocol::error(
                 "CONFLICT",
                 "工作流排队项已变化或已不在队列中",
@@ -648,9 +604,11 @@ impl BoardService {
         };
         let ledger = self.main_task_ledger()?;
         let snapshot = ledger.queue_snapshot().map_err(ledger_rpc_error)?;
-        if !snapshot.queue.iter().any(|item| {
-            item.task_id == task_id && item.request_id == request_id
-        }) {
+        if !snapshot
+            .queue
+            .iter()
+            .any(|item| item.task_id == task_id && item.request_id == request_id)
+        {
             return Err(protocol::error(
                 "CONFLICT",
                 "排队项已被晋升或取消，不能按旧票据删除",
@@ -662,9 +620,7 @@ impl BoardService {
             None,
             ChangeKind::Workflow,
             |_| Vec::new(),
-            move |repository| {
-                repository.mark_queued_workflow_cancelled(&stored_task, sequence)
-            },
+            move |repository| repository.mark_queued_workflow_cancelled(&stored_task, sequence),
         )?;
         self.cancel_main_queue_item(&ledger, &task_id, &request_id)?;
         let _ = self.remove_workflow_queue_projection_if_present(&task_id, sequence)?;

@@ -30,7 +30,6 @@ import {
   replyProblem,
   teamReplyRounds,
   selectedProject,
-  workflowAdmissionBlocker,
   type AttemptEvent,
   type WorkbenchView,
 } from "./workbenchState";
@@ -673,9 +672,7 @@ describe("task workbench", () => {
     await act(async () => {
       screen.getByRole("button", { name: "补全计划并预留" }).click();
     });
-    expect(
-      screen.getByRole("button", { name: "补全并预留队首" }),
-    ).toBeTruthy();
+    expect(screen.getByRole("button", { name: "补全并预留队首" })).toBeTruthy();
     await act(async () => {
       screen.getByRole("button", { name: "补全并预留队首" }).click();
     });
@@ -1395,20 +1392,12 @@ describe("task workbench", () => {
     expect(html).not.toContain("初始化本机任务账本");
     expect(html).not.toContain("预留一个主任务");
   });
-  it("validates capacity bounds and ignores unrelated workflow occupancy blockers", () => {
+  it("validates capacity bounds", () => {
     expect(mainTaskCapacityProblem(1)).toBeNull();
     expect(mainTaskCapacityProblem(64)).toBeNull();
     expect(mainTaskCapacityProblem(0)).toContain("1 至 64");
     expect(mainTaskCapacityProblem(65)).toContain("1 至 64");
     expect(mainTaskCapacityProblem(2.5)).toContain("整数");
-    expect(
-      workflowAdmissionBlocker({
-        managedOccupied: true,
-        parallelOccupied: true,
-        queuePending: true,
-      }),
-    ).toBeNull();
-    expect(workflowAdmissionBlocker(null)).toContain("尚未核实");
   });
   it("switches the selected active task and lists every active slot", async () => {
     const first = view();
@@ -1461,7 +1450,9 @@ describe("task workbench", () => {
       render(workbenchElement());
     });
     expect(await screen.findByText("2 项当前任务")).toBeTruthy();
-    expect(screen.getByText("当前 2/2 占用 · 0 项排队 · revision 6")).toBeTruthy();
+    expect(
+      screen.getByText("当前 2/2 占用 · 0 项排队 · revision 6"),
+    ).toBeTruthy();
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: /task-2/ }));
     });
@@ -1567,9 +1558,7 @@ describe("task workbench", () => {
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "加入排队" }));
     });
-    expect(
-      screen.getByRole("button", { name: "保存任务计划" }),
-    ).toBeTruthy();
+    expect(screen.getByRole("button", { name: "保存任务计划" })).toBeTruthy();
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "保存任务计划" }));
     });
@@ -3835,11 +3824,6 @@ describe("task workbench", () => {
       taskEvents: [],
       reviewComments: [],
       taskDependencies: {},
-      workflowAdmission: {
-        managedOccupied: false,
-        parallelOccupied: false,
-        queuePending: false,
-      },
     };
     const idle: WorkbenchView = {
       ledger: {
@@ -4026,11 +4010,6 @@ describe("task workbench", () => {
       taskEvents: [],
       reviewComments: [],
       taskDependencies: {},
-      workflowAdmission: {
-        managedOccupied: false,
-        parallelOccupied: false,
-        queuePending: false,
-      },
     };
     const idle: WorkbenchView = {
       ledger: {

@@ -161,9 +161,7 @@ describe("TaskWorkbench mounted render boundaries", () => {
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "补全计划并预留" }));
     });
-    expect(
-      screen.getByRole("button", { name: "补全并预留队首" }),
-    ).toBeTruthy();
+    expect(screen.getByRole("button", { name: "补全并预留队首" })).toBeTruthy();
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "补全并预留队首" }));
     });

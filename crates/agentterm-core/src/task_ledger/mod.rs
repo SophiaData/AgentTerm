@@ -949,7 +949,8 @@ impl Ledger {
                 if state.active[index].task.phase != Phase::RecoveryRequired {
                     return Err(LedgerError::Stale);
                 }
-            } else if !owner_has_exited(&old_owner) || state.active[index].task.phase == Phase::Reserved
+            } else if !owner_has_exited(&old_owner)
+                || state.active[index].task.phase == Phase::Reserved
             {
                 // An exited worker does not prove its coordinator cannot hand
                 // off to the next step. Check the old owner under the CAS lock.

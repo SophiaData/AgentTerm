@@ -145,7 +145,9 @@ export function taskCardModel(
     view.dispatchActive === dispatchActive
       ? view
       : { ...view, dispatchActive };
-  const replyBlocker = teamMode ? teamReplyBlocker(teamView, currentSession) : null;
+  const replyBlocker = teamMode
+    ? teamReplyBlocker(teamView, currentSession)
+    : null;
   const canReplyTeam = latestIsBlockedTeam && replyBlocker === null;
   const teamNotice = teamMode
     ? teamOutcomeMessage(teamLatest, dispatchActive)
@@ -167,7 +169,8 @@ export function taskCardModel(
     allProcessesExited &&
     !pendingExternalReceipt &&
     !dispatchActive;
-  const canTeamDispatch = teamDispatchBlocker(teamView, currentSession) === null;
+  const canTeamDispatch =
+    teamDispatchBlocker(teamView, currentSession) === null;
   const canContinueTeam = teamMode
     ? teamContinueBlocker(teamView, currentSession) === null
     : false;

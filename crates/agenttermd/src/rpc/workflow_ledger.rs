@@ -37,9 +37,9 @@ impl BoardService {
 
     pub(super) fn main_task_capacity_snapshot(&self) -> Result<MainTaskCapacity, RpcError> {
         let lock = self.dispatch_lock(WORKFLOW_LEDGER_LOCK);
-        let _guard = lock.lock().map_err(|_| {
-            protocol::error("INTERNAL", "工作流主任务锁不可用", true)
-        })?;
+        let _guard = lock
+            .lock()
+            .map_err(|_| protocol::error("INTERNAL", "工作流主任务锁不可用", true))?;
         self.reconcile_workflow_state_locked()?;
         let snapshot = self
             .main_task_ledger()?
@@ -54,9 +54,9 @@ impl BoardService {
         capacity: u8,
     ) -> Result<MainTaskCapacity, RpcError> {
         let lock = self.dispatch_lock(WORKFLOW_LEDGER_LOCK);
-        let _guard = lock.lock().map_err(|_| {
-            protocol::error("INTERNAL", "工作流主任务锁不可用", true)
-        })?;
+        let _guard = lock
+            .lock()
+            .map_err(|_| protocol::error("INTERNAL", "工作流主任务锁不可用", true))?;
         self.reconcile_workflow_state_locked()?;
         let snapshot = self
             .main_task_ledger()?
@@ -74,9 +74,9 @@ impl BoardService {
 
     pub(super) fn reconcile_workflow_state_after_open(&self) -> Result<(), RpcError> {
         let lock = self.dispatch_lock(WORKFLOW_LEDGER_LOCK);
-        let _guard = lock.lock().map_err(|_| {
-            protocol::error("INTERNAL", "工作流主任务锁不可用", true)
-        })?;
+        let _guard = lock
+            .lock()
+            .map_err(|_| protocol::error("INTERNAL", "工作流主任务锁不可用", true))?;
         self.reconcile_workflow_state_locked()
     }
 
@@ -190,11 +190,7 @@ impl BoardService {
             ChangeKind::None,
             |_| Vec::new(),
             move |repository| {
-                repository.replace_workflow_main_intent(
-                    &expected,
-                    &next,
-                    now_millis(),
-                )
+                repository.replace_workflow_main_intent(&expected, &next, now_millis())
             },
         )
     }
@@ -213,21 +209,13 @@ impl BoardService {
         &self,
         task_id: &str,
     ) -> Result<Option<WorkflowMainSlot>, RpcError> {
-        self.execute(
-            None,
-            ChangeKind::None,
-            |_| Vec::new(),
-            {
-                let task_id = task_id.to_owned();
-                move |repository| repository.workflow_main_slot(&task_id)
-            },
-        )
+        self.execute(None, ChangeKind::None, |_| Vec::new(), {
+            let task_id = task_id.to_owned();
+            move |repository| repository.workflow_main_slot(&task_id)
+        })
     }
 
-    pub(super) fn save_workflow_main_slot(
-        &self,
-        slot: &WorkflowMainSlot,
-    ) -> Result<(), RpcError> {
+    pub(super) fn save_workflow_main_slot(&self, slot: &WorkflowMainSlot) -> Result<(), RpcError> {
         let slot = slot.clone();
         self.execute(
             None,
@@ -277,9 +265,8 @@ impl BoardService {
             .generation
             .checked_add(1)
             .ok_or_else(|| protocol::error("INTERNAL", "主账本代次已耗尽", false))?;
-        let dispatch_json = serde_json::to_string(&request).map_err(|_| {
-            protocol::error("INVALID_PARAMS", "工作流派发参数无法序列化", false)
-        })?;
+        let dispatch_json = serde_json::to_string(&request)
+            .map_err(|_| protocol::error("INVALID_PARAMS", "工作流派发参数无法序列化", false))?;
         let mut intent = WorkflowMainIntent {
             task_id: request.task_id.clone(),
             kind: WORKFLOW_MAIN_INTENT_PROMOTE.to_owned(),
@@ -363,11 +350,7 @@ impl BoardService {
                         })
                         .cloned()
                         .ok_or_else(|| {
-                            protocol::error(
-                                "INTERNAL",
-                                "主账本晋升后缺少精确 active 槽位",
-                                false,
-                            )
+                            protocol::error("INTERNAL", "主账本晋升后缺少精确 active 槽位", false)
                         })?;
                     let slot = WorkflowMainSlot {
                         task_id: request.task_id.clone(),
@@ -400,10 +383,8 @@ impl BoardService {
         claimed: &ClaimedWorkflowSlot,
     ) -> Result<(), RpcError> {
         if let Some(sequence) = claimed.intent.sequence {
-            let _ = self.remove_workflow_queue_projection_if_present(
-                &claimed.slot.task_id,
-                sequence,
-            )?;
+            let _ =
+                self.remove_workflow_queue_projection_if_present(&claimed.slot.task_id, sequence)?;
         }
         let _ = self.delete_workflow_main_intent(&claimed.intent)?;
         Ok(())
@@ -429,9 +410,7 @@ impl BoardService {
             None,
             ChangeKind::None,
             |_| Vec::new(),
-            move |repository| {
-                repository.replace_workflow_main_slot(&expected, &next, now_millis())
-            },
+            move |repository| repository.replace_workflow_main_slot(&expected, &next, now_millis()),
         )
     }
 
@@ -594,15 +573,12 @@ impl BoardService {
                 |_| Ok(()),
             ) {
                 Ok(_) => {
-                    self.delete_workflow_main_slot(
-                        &current_slot.task_id,
-                        current_slot.generation,
-                    )?;
+                    self.delete_workflow_main_slot(&current_slot.task_id, current_slot.generation)?;
                     return Ok(());
                 }
-                Err(LedgerError::Stale | LedgerError::CannotRelease | LedgerError::LockUnavailable)
-                    if attempt + 1 < LEDGER_RETRY_LIMIT =>
-                {
+                Err(
+                    LedgerError::Stale | LedgerError::CannotRelease | LedgerError::LockUnavailable,
+                ) if attempt + 1 < LEDGER_RETRY_LIMIT => {
                     continue;
                 }
                 Err(error) => return Err(ledger_rpc_error(error)),
@@ -773,9 +749,9 @@ impl BoardService {
     /// task no longer owns an occupied run, lease, or open parallel group.
     pub(super) fn reconcile_workflow_task_slot(&self, task_id: &str) -> Result<(), RpcError> {
         let lock = self.dispatch_lock(WORKFLOW_LEDGER_LOCK);
-        let _guard = lock.lock().map_err(|_| {
-            protocol::error("INTERNAL", "工作流主任务锁不可用", true)
-        })?;
+        let _guard = lock
+            .lock()
+            .map_err(|_| protocol::error("INTERNAL", "工作流主任务锁不可用", true))?;
         self.recover_workflow_main_intents_for_task(task_id)?;
         self.reconcile_workflow_task_slot_locked(task_id)
     }
@@ -784,20 +760,15 @@ impl BoardService {
         &self,
         task_id: &str,
     ) -> Result<(), RpcError> {
-        let (occupied, project_id) = self.execute(
-            None,
-            ChangeKind::None,
-            |_| Vec::new(),
-            {
-                let task_id = task_id.to_owned();
-                move |repository| {
-                    Ok((
-                        repository.workflow_task_occupied(&task_id)?,
-                        repository.workflow_task_project_id(&task_id)?,
-                    ))
-                }
-            },
-        )?;
+        let (occupied, project_id) = self.execute(None, ChangeKind::None, |_| Vec::new(), {
+            let task_id = task_id.to_owned();
+            move |repository| {
+                Ok((
+                    repository.workflow_task_occupied(&task_id)?,
+                    repository.workflow_task_project_id(&task_id)?,
+                ))
+            }
+        })?;
         if occupied {
             self.ensure_workflow_main_slot(task_id, &project_id)?;
             return Ok(());
@@ -893,15 +864,14 @@ impl BoardService {
             let _ = self.delete_workflow_main_intent(intent)?;
             return Ok(());
         }
-        let projection_exists = self
-            .workflow_queue_projections()?
-            .iter()
-            .any(|(sequence, cancelled, stored_request_id, queued)| {
+        let projection_exists = self.workflow_queue_projections()?.iter().any(
+            |(sequence, cancelled, stored_request_id, queued)| {
                 !*cancelled
                     && intent.sequence == Some(*sequence)
                     && queued.dispatch.task_id == intent.task_id
                     && stored_request_id.as_deref() == intent.request_id.as_deref()
-            });
+            },
+        );
         if projection_exists {
             if let Some(dispatch_json) = intent.dispatch_json.as_deref()
                 && let Ok(dispatch) = serde_json::from_str::<WorkflowDispatch>(dispatch_json)
@@ -909,10 +879,8 @@ impl BoardService {
                 && self.workflow_run_exists(&dispatch.run_id)?
             {
                 if let Some(sequence) = intent.sequence {
-                    let _ = self.remove_workflow_queue_projection_if_present(
-                        &intent.task_id,
-                        sequence,
-                    )?;
+                    let _ = self
+                        .remove_workflow_queue_projection_if_present(&intent.task_id, sequence)?;
                 }
                 let _ = self.delete_workflow_main_intent(intent)?;
                 return Ok(());
@@ -948,22 +916,16 @@ impl BoardService {
                     false,
                 ));
             }
-            let recovered = self
-                .recover_workflow_owner_slot(&WorkflowMainSlot {
-                    task_id: slot.task_id.clone(),
-                    project_id: slot.project_id.clone(),
-                    owner_id: slot.owner_id.clone(),
-                    generation: slot.generation,
-                })?;
-            let occupied = self.execute(
-                None,
-                ChangeKind::None,
-                |_| Vec::new(),
-                {
-                    let task_id = intent.task_id.clone();
-                    move |repository| repository.workflow_task_occupied(&task_id)
-                },
-            )?;
+            let recovered = self.recover_workflow_owner_slot(&WorkflowMainSlot {
+                task_id: slot.task_id.clone(),
+                project_id: slot.project_id.clone(),
+                owner_id: slot.owner_id.clone(),
+                generation: slot.generation,
+            })?;
+            let occupied = self.execute(None, ChangeKind::None, |_| Vec::new(), {
+                let task_id = intent.task_id.clone();
+                move |repository| repository.workflow_task_occupied(&task_id)
+            })?;
             if occupied {
                 self.bind_workflow_main_slot(&recovered)?;
                 let _ = self.delete_workflow_main_intent(intent)?;
@@ -973,15 +935,10 @@ impl BoardService {
             let _ = self.delete_workflow_main_intent(intent)?;
             return Ok(());
         }
-        let occupied = self.execute(
-            None,
-            ChangeKind::None,
-            |_| Vec::new(),
-            {
-                let task_id = intent.task_id.clone();
-                move |repository| repository.workflow_task_occupied(&task_id)
-            },
-        )?;
+        let occupied = self.execute(None, ChangeKind::None, |_| Vec::new(), {
+            let task_id = intent.task_id.clone();
+            move |repository| repository.workflow_task_occupied(&task_id)
+        })?;
         if occupied {
             self.bind_workflow_main_slot(slot)?;
             let _ = self.delete_workflow_main_intent(intent)?;
@@ -1063,12 +1020,11 @@ impl BoardService {
         self.bind_workflow_main_slot(slot)?;
 
         let projection = match persisted.sequence {
-            Some(sequence) => self
-                .workflow_queue_projections()?
-                .into_iter()
-                .find(|(row_sequence, _, _, queued)| {
+            Some(sequence) => self.workflow_queue_projections()?.into_iter().find(
+                |(row_sequence, _, _, queued)| {
                     *row_sequence == sequence && queued.dispatch.task_id == persisted.task_id
-                }),
+                },
+            ),
             None => None,
         };
         let projection_sequence = if let Some((sequence, cancelled, _, queued)) = &projection {
@@ -1101,10 +1057,8 @@ impl BoardService {
                     ChangeKind::Workflow,
                     |result: &WorkflowDispatchResult| result.comms.clone(),
                     move |repository| {
-                        repository.promote_workflow_with_main_ledger_admission(
-                            &dispatch_for_db,
-                            sequence,
-                        )
+                        repository
+                            .promote_workflow_with_main_ledger_admission(&dispatch_for_db, sequence)
                     },
                 )?;
             }
@@ -1204,8 +1158,7 @@ impl BoardService {
                 self.ensure_workflow_main_slot(&slot.task_id, &slot.project_id)?;
             } else {
                 if active_intents.iter().any(|intent| {
-                    intent.task_id == slot.task_id
-                        && intent.owner_id == self.workflow_owner_id
+                    intent.task_id == slot.task_id && intent.owner_id == self.workflow_owner_id
                 }) {
                     continue;
                 }
@@ -1239,7 +1192,8 @@ impl BoardService {
                 for (sequence, cancelled, request_id, queued) in
                     repository.workflow_queue_projections()?
                 {
-                    let project_id = repository.workflow_task_project_id(&queued.dispatch.task_id)?;
+                    let project_id =
+                        repository.workflow_task_project_id(&queued.dispatch.task_id)?;
                     let stable_request_id =
                         agentterm_core::automation::workflow_queue_request_id(&queued.dispatch)?;
                     rows.push((
@@ -1255,8 +1209,7 @@ impl BoardService {
             },
         )?;
         let ledger = self.main_task_ledger()?;
-        for (sequence, cancelled, stored_request_id, project_id, request_id, queued) in
-            projections
+        for (sequence, cancelled, stored_request_id, project_id, request_id, queued) in projections
         {
             if stored_request_id.as_deref() != Some(request_id.as_str()) {
                 let request_id_for_db = request_id.clone();
@@ -1372,9 +1325,8 @@ impl BoardService {
     }
 
     pub(super) fn main_queue_request_id(dispatch: &WorkflowDispatch) -> Result<String, RpcError> {
-        workflow_queue_request_id(dispatch).map_err(|_| {
-            protocol::error("INVALID_PARAMS", "工作流排队参数无法序列化", false)
-        })
+        workflow_queue_request_id(dispatch)
+            .map_err(|_| protocol::error("INVALID_PARAMS", "工作流排队参数无法序列化", false))
     }
 }
 
@@ -1399,8 +1351,12 @@ fn active_slot_for_task<'a>(
 
 fn ledger_rpc_error(error: LedgerError) -> RpcError {
     match error {
-        LedgerError::Stale => protocol::error("STALE_REVISION", "主任务账本版本已变化，请重新读取", false),
-        LedgerError::InvalidInput => protocol::error("INVALID_PARAMS", "主任务容量或槽位参数无效", false),
+        LedgerError::Stale => {
+            protocol::error("STALE_REVISION", "主任务账本版本已变化，请重新读取", false)
+        }
+        LedgerError::InvalidInput => {
+            protocol::error("INVALID_PARAMS", "主任务容量或槽位参数无效", false)
+        }
         LedgerError::CapacityBelowActive => protocol::error(
             "CAPACITY_BELOW_ACTIVE",
             "新容量低于当前活动主任务数，拒绝调整",
@@ -1419,16 +1375,24 @@ fn ledger_rpc_error(error: LedgerError) -> RpcError {
         LedgerError::QueueConflict => {
             protocol::error("CONFLICT", "主任务队列中的同名请求参数不一致", false)
         }
-        LedgerError::QueueNotFound => protocol::error("NOT_FOUND", "排队任务不存在或已被取消", false),
-        LedgerError::DocumentGate => protocol::error("CONFLICT", "任务文档或工作流状态校验失败", false),
+        LedgerError::QueueNotFound => {
+            protocol::error("NOT_FOUND", "排队任务不存在或已被取消", false)
+        }
+        LedgerError::DocumentGate => {
+            protocol::error("CONFLICT", "任务文档或工作流状态校验失败", false)
+        }
         LedgerError::RecoveryRequired => protocol::error(
             "RECOVERY_REQUIRED",
             "原执行后端仍存活或无法证明已经退出，禁止自动释放",
             false,
         ),
-        LedgerError::CannotRelease => protocol::error("CONFLICT", "当前状态不能释放主任务槽位", false),
+        LedgerError::CannotRelease => {
+            protocol::error("CONFLICT", "当前状态不能释放主任务槽位", false)
+        }
         LedgerError::NotInitialized => protocol::error("INTERNAL", "主任务账本尚未初始化", true),
-        LedgerError::LockUnavailable => protocol::error("LEDGER_BUSY", "主任务账本正忙，请稍后重试", true),
+        LedgerError::LockUnavailable => {
+            protocol::error("LEDGER_BUSY", "主任务账本正忙，请稍后重试", true)
+        }
         LedgerError::InvalidData
         | LedgerError::InvalidDirectory
         | LedgerError::InvalidPath

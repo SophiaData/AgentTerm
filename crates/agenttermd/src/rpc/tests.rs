@@ -4106,8 +4106,7 @@ fn save_workflow_intent(
 
 #[test]
 fn workflow_claim_intent_before_ledger_claim_is_cleaned_idempotently() {
-    let (root, board, project_id, task_id) =
-        workflow_crash_fixture("claim-intent-only-recovery");
+    let (root, board, project_id, task_id) = workflow_crash_fixture("claim-intent-only-recovery");
     let ledger =
         agentterm_core::task_ledger::Ledger::at(root.join("agentterm-main-task-ledger.log"))
             .unwrap();
@@ -4144,8 +4143,7 @@ fn workflow_claim_intent_before_ledger_claim_is_cleaned_idempotently() {
 
 #[test]
 fn workflow_task_reconcile_recovers_its_own_stale_claim_intent() {
-    let (root, board, project_id, task_id) =
-        workflow_crash_fixture("claim-current-owner-recovery");
+    let (root, board, project_id, task_id) = workflow_crash_fixture("claim-current-owner-recovery");
     let ledger =
         agentterm_core::task_ledger::Ledger::at(root.join("agentterm-main-task-ledger.log"))
             .unwrap();
@@ -4183,8 +4181,7 @@ fn workflow_task_reconcile_recovers_its_own_stale_claim_intent() {
 
 #[test]
 fn workflow_claim_intent_after_ledger_claim_cancels_an_exited_reservation() {
-    let (root, board, project_id, task_id) =
-        workflow_crash_fixture("claim-ledger-only-recovery");
+    let (root, board, project_id, task_id) = workflow_crash_fixture("claim-ledger-only-recovery");
     let ledger =
         agentterm_core::task_ledger::Ledger::at(root.join("agentterm-main-task-ledger.log"))
             .unwrap();
@@ -4245,8 +4242,7 @@ fn workflow_claim_intent_after_ledger_claim_cancels_an_exited_reservation() {
 
 #[test]
 fn workflow_claim_intent_after_sqlite_run_rebinds_the_exited_slot() {
-    let (root, board, project_id, task_id) =
-        workflow_crash_fixture("claim-sqlite-only-recovery");
+    let (root, board, project_id, task_id) = workflow_crash_fixture("claim-sqlite-only-recovery");
     let ledger =
         agentterm_core::task_ledger::Ledger::at(root.join("agentterm-main-task-ledger.log"))
             .unwrap();
@@ -4319,8 +4315,7 @@ fn workflow_claim_intent_after_sqlite_run_rebinds_the_exited_slot() {
 
 #[test]
 fn workflow_promote_intent_before_ledger_promotion_keeps_the_queue_entry() {
-    let (root, board, project_id, task_id) =
-        workflow_crash_fixture("promote-intent-only-recovery");
+    let (root, board, project_id, task_id) = workflow_crash_fixture("promote-intent-only-recovery");
     let ledger =
         agentterm_core::task_ledger::Ledger::at(root.join("agentterm-main-task-ledger.log"))
             .unwrap();
@@ -4367,8 +4362,7 @@ fn workflow_promote_intent_before_ledger_promotion_keeps_the_queue_entry() {
 
 #[test]
 fn workflow_promote_intent_recovers_after_ledger_promotion_before_sqlite_run() {
-    let (root, board, project_id, task_id) =
-        workflow_crash_fixture("promote-ledger-only-recovery");
+    let (root, board, project_id, task_id) = workflow_crash_fixture("promote-ledger-only-recovery");
     let ledger =
         agentterm_core::task_ledger::Ledger::at(root.join("agentterm-main-task-ledger.log"))
             .unwrap();
@@ -4438,8 +4432,7 @@ fn workflow_promote_intent_recovers_after_ledger_promotion_before_sqlite_run() {
 
 #[test]
 fn workflow_promote_intent_after_sqlite_run_removes_the_remaining_projection() {
-    let (root, board, project_id, task_id) =
-        workflow_crash_fixture("promote-sqlite-run-recovery");
+    let (root, board, project_id, task_id) = workflow_crash_fixture("promote-sqlite-run-recovery");
     let ledger =
         agentterm_core::task_ledger::Ledger::at(root.join("agentterm-main-task-ledger.log"))
             .unwrap();
@@ -4602,8 +4595,7 @@ fn workflow_promote_intent_is_removed_after_projection_and_run_are_already_consu
 
 #[test]
 fn workflow_intent_recovery_fails_closed_for_a_live_other_owner() {
-    let (root, board, project_id, task_id) =
-        workflow_crash_fixture("intent-recovery-live-owner");
+    let (root, board, project_id, task_id) = workflow_crash_fixture("intent-recovery-live-owner");
     let ledger =
         agentterm_core::task_ledger::Ledger::at(root.join("agentterm-main-task-ledger.log"))
             .unwrap();
@@ -4628,7 +4620,9 @@ fn workflow_intent_recovery_fails_closed_for_a_live_other_owner() {
     let live_error = board.reconcile_workflow_state_locked().unwrap_err();
     assert_eq!(live_error.code, "RECOVERY_REQUIRED");
     assert_eq!(
-        ledger.queue_snapshot().unwrap().active_tasks[0].task.owner_id,
+        ledger.queue_snapshot().unwrap().active_tasks[0]
+            .task
+            .owner_id,
         live_owner
     );
     assert!(
@@ -4690,8 +4684,7 @@ fn workflow_intent_recovery_fails_closed_for_a_generation_mismatch() {
 
 #[test]
 fn main_task_capacity_rpc_cas_persists_and_rejects_invalid_changes() {
-    let (root, board, project_id, task_id) =
-        workflow_crash_fixture("main-task-capacity-rpc");
+    let (root, board, project_id, task_id) = workflow_crash_fixture("main-task-capacity-rpc");
     let initial = board_request(&board, protocol::MAIN_TASK_CAPACITY, json!({}));
     assert!(initial.error.is_none(), "{:?}", initial.error);
     let initial = initial.result.unwrap()["value"].clone();
@@ -4710,7 +4703,10 @@ fn main_task_capacity_rpc_cas_persists_and_rejects_invalid_changes() {
     assert_eq!(updated["capacity"].as_u64(), Some(2));
     assert_eq!(updated["revision"].as_u64(), Some(initial_revision + 1));
     let readback = board_request(&board, protocol::MAIN_TASK_CAPACITY, json!({}));
-    assert_eq!(readback.result.unwrap()["value"]["capacity"].as_u64(), Some(2));
+    assert_eq!(
+        readback.result.unwrap()["value"]["capacity"].as_u64(),
+        Some(2)
+    );
 
     let stale = board_request(
         &board,
@@ -4740,7 +4736,9 @@ fn main_task_capacity_rpc_cas_persists_and_rejects_invalid_changes() {
     let ledger =
         agentterm_core::task_ledger::Ledger::at(root.join("agentterm-main-task-ledger.log"))
             .unwrap();
-    ledger.claim(&task_id, &project_id, &board.workflow_owner_id).unwrap();
+    ledger
+        .claim(&task_id, &project_id, &board.workflow_owner_id)
+        .unwrap();
     let current = board_request(&board, protocol::MAIN_TASK_CAPACITY, json!({}));
     let current = current.result.unwrap()["value"].clone();
     assert_eq!(current["activeCount"].as_u64(), Some(1));
@@ -4780,7 +4778,9 @@ fn main_task_capacity_rpc_rejects_capacity_below_active() {
     let ledger =
         agentterm_core::task_ledger::Ledger::at(root.join("agentterm-main-task-ledger.log"))
             .unwrap();
-    ledger.claim(&task_id, &project_id, &board.workflow_owner_id).unwrap();
+    ledger
+        .claim(&task_id, &project_id, &board.workflow_owner_id)
+        .unwrap();
     let second_task = format!("{task_id}-second");
     ledger
         .claim(&second_task, &project_id, &board.workflow_owner_id)

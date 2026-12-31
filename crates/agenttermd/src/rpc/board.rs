@@ -64,8 +64,8 @@ impl BoardService {
     #[cfg(test)]
     pub(super) fn set_max_concurrent_workers(&mut self, limit: usize) {
         let path = self.main_ledger_path.clone();
-        let ledger = agentterm_core::task_ledger::Ledger::at(&path)
-            .expect("test ledger path must be valid");
+        let ledger =
+            agentterm_core::task_ledger::Ledger::at(&path).expect("test ledger path must be valid");
         let snapshot = match ledger.queue_snapshot() {
             Ok(snapshot) => snapshot,
             Err(agentterm_core::task_ledger::LedgerError::NotInitialized) => {

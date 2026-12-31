@@ -165,15 +165,11 @@ impl TaskLedgerState {
     }
 
     pub(super) fn view(&self, snapshot: Snapshot) -> TaskLedgerView {
-        if let Ok(queue_snapshot) = self.ledger().and_then(|ledger| {
-            ledger
-                .queue_snapshot()
-                .map_err(|error| error.to_string())
-        }) {
-            let selected = snapshot
-                .active
-                .as_ref()
-                .map(|task| task.task_id.as_str());
+        if let Ok(queue_snapshot) = self
+            .ledger()
+            .and_then(|ledger| ledger.queue_snapshot().map_err(|error| error.to_string()))
+        {
+            let selected = snapshot.active.as_ref().map(|task| task.task_id.as_str());
             return self.ledger_view(&queue_snapshot, selected);
         }
         let active = snapshot.active.as_ref().map(|task| {
@@ -216,17 +212,16 @@ impl TaskLedgerState {
             })
             .collect::<Vec<_>>();
         let selected = selected_task_id
-            .and_then(|task_id| {
-                active_tasks
-                    .iter()
-                    .find(|task| task.task_id == task_id)
-            })
+            .and_then(|task_id| active_tasks.iter().find(|task| task.task_id == task_id))
             .or_else(|| {
-                snapshot.active_tasks.iter().position(|slot| {
-                    slot.task.owner_id == self.owner_id
-                        && slot.task.phase != Phase::RecoveryRequired
-                })
-                .map(|index| &active_tasks[index])
+                snapshot
+                    .active_tasks
+                    .iter()
+                    .position(|slot| {
+                        slot.task.owner_id == self.owner_id
+                            && slot.task.phase != Phase::RecoveryRequired
+                    })
+                    .map(|index| &active_tasks[index])
             })
             .or_else(|| active_tasks.first())
             .cloned();
@@ -691,9 +686,7 @@ impl TaskLedgerState {
         }
         Ok(WorkbenchView {
             ledger: ledger_view,
-            selected_task_id: selected_slot
-                .as_ref()
-                .map(|slot| slot.task.task_id.clone()),
+            selected_task_id: selected_slot.as_ref().map(|slot| slot.task.task_id.clone()),
             document,
             recovery,
             dispatch_active,
@@ -776,8 +769,7 @@ impl TaskLedgerState {
             task_id,
             generation,
             revision,
-        )
-        {
+        ) {
             drop(runtime);
             self.notify_workbench_change_if(changed);
             return Err(error.to_string());
@@ -794,8 +786,7 @@ impl TaskLedgerState {
         expected_revision: u64,
         write: impl FnOnce(&DocumentStore) -> Result<bool, String>,
     ) -> Result<WorkbenchView, String> {
-        let (snapshot, store) =
-            self.current_store(task_id, generation, expected_revision, true)?;
+        let (snapshot, store) = self.current_store(task_id, generation, expected_revision, true)?;
         let project_id = snapshot
             .active
             .as_ref()
@@ -1218,7 +1209,8 @@ impl TaskLedgerState {
         }
         let store = self.document_store(task_id, generation)?;
         let ledger = self.ledger_without_notification()?;
-        let snapshot = self.exact_active_snapshot(&ledger, task_id, generation, expected_revision)?;
+        let snapshot =
+            self.exact_active_snapshot(&ledger, task_id, generation, expected_revision)?;
         let project_id = snapshot
             .active
             .as_ref()
@@ -1281,20 +1273,28 @@ impl TaskLedgerState {
             return Err("受控执行正在运行，不能执行外部操作".into());
         }
         let mut failure = None;
-        let result = self.ledger_without_notification()?.with_owned_active_task_exact(
-            &project_id,
-            &self.owner_id,
-            context.task_id,
-            context.generation,
-            context.expected_revision,
-            |active| match reserve_external_intent(&store, active, &context, &input, now_millis()) {
-                Ok(value) => Ok(value),
-                Err(message) => {
-                    failure = Some(message);
-                    Err(LedgerError::DocumentGate)
-                }
-            },
-        );
+        let result = self
+            .ledger_without_notification()?
+            .with_owned_active_task_exact(
+                &project_id,
+                &self.owner_id,
+                context.task_id,
+                context.generation,
+                context.expected_revision,
+                |active| match reserve_external_intent(
+                    &store,
+                    active,
+                    &context,
+                    &input,
+                    now_millis(),
+                ) {
+                    Ok(value) => Ok(value),
+                    Err(message) => {
+                        failure = Some(message);
+                        Err(LedgerError::DocumentGate)
+                    }
+                },
+            );
         let (outcome, changed) = match result {
             Ok(value) => value,
             Err(error) => return Err(failure.unwrap_or_else(|| error.to_string())),
@@ -1302,7 +1302,9 @@ impl TaskLedgerState {
         drop(runtime);
         self.notify_workbench_change_if(changed);
         let pending = match outcome {
-            ExternalIntentOutcome::Duplicate => return self.workbench_selected(Some(context.task_id)),
+            ExternalIntentOutcome::Duplicate => {
+                return self.workbench_selected(Some(context.task_id));
+            }
             ExternalIntentOutcome::Reserved(pending) => *pending,
         };
         let execution = execute();
@@ -1339,19 +1341,25 @@ impl TaskLedgerState {
         let changed = match self
             .ledger_without_notification()?
             .with_owned_active_task_exact(
-            &project_id,
-            &self.owner_id,
-            context.task_id,
-            context.generation,
-            context.expected_revision,
-            |active| match store_external_receipt(&store, active, &context, &input, now_millis()) {
-                Ok(changed) => Ok(changed),
-                Err(message) => {
-                    failure = Some(message);
-                    Err(LedgerError::DocumentGate)
-                }
-            },
-        ) {
+                &project_id,
+                &self.owner_id,
+                context.task_id,
+                context.generation,
+                context.expected_revision,
+                |active| match store_external_receipt(
+                    &store,
+                    active,
+                    &context,
+                    &input,
+                    now_millis(),
+                ) {
+                    Ok(changed) => Ok(changed),
+                    Err(message) => {
+                        failure = Some(message);
+                        Err(LedgerError::DocumentGate)
+                    }
+                },
+            ) {
             Ok(changed) => changed,
             Err(error) => return Err(failure.unwrap_or_else(|| error.to_string())),
         };
@@ -1368,8 +1376,7 @@ impl TaskLedgerState {
         expected_document_revision: u64,
         input: &DiagnosticReportInput,
     ) -> Result<WorkbenchView, String> {
-        let (snapshot, store) =
-            self.current_store(task_id, generation, expected_revision, true)?;
+        let (snapshot, store) = self.current_store(task_id, generation, expected_revision, true)?;
         let project_id = snapshot
             .active
             .as_ref()
@@ -1388,25 +1395,25 @@ impl TaskLedgerState {
         let changed = match self
             .ledger_without_notification()?
             .with_owned_active_task_exact(
-            &project_id,
-            &self.owner_id,
-            task_id,
-            generation,
-            expected_revision,
-            |active| match store.write_diagnostic_report_without_notification(
-                expected_document_revision,
+                &project_id,
+                &self.owner_id,
                 task_id,
                 generation,
-                &active.project_id,
-                input,
+                expected_revision,
+                |active| match store.write_diagnostic_report_without_notification(
+                    expected_document_revision,
+                    task_id,
+                    generation,
+                    &active.project_id,
+                    input,
+                ) {
+                    Ok((_, changed)) => Ok(changed),
+                    Err(message) => {
+                        failure = Some(message);
+                        Err(LedgerError::DocumentGate)
+                    }
+                },
             ) {
-                Ok((_, changed)) => Ok(changed),
-                Err(message) => {
-                    failure = Some(message);
-                    Err(LedgerError::DocumentGate)
-                }
-            },
-        ) {
             Ok(changed) => changed,
             Err(error) => return Err(failure.unwrap_or_else(|| error.to_string())),
         };
@@ -1431,9 +1438,7 @@ impl TaskLedgerState {
             let active = snapshot
                 .active_tasks
                 .iter()
-                .find(|slot| {
-                    slot.task.task_id == task_id && slot.generation == generation
-                })
+                .find(|slot| slot.task.task_id == task_id && slot.generation == generation)
                 .ok_or_else(|| "任务代次或版本已变化，未能登记查询证据".to_string())?;
             let project_id = active.task.project_id.clone();
             let expected_revision = snapshot.revision;

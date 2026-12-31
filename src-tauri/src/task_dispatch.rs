@@ -41,9 +41,7 @@ impl DispatchRuntime {
         }
     }
 
-    pub(crate) fn lock_active(
-        &self,
-    ) -> std::sync::MutexGuard<'_, HashMap<String, ActiveDispatch>> {
+    pub(crate) fn lock_active(&self) -> std::sync::MutexGuard<'_, HashMap<String, ActiveDispatch>> {
         self.active
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -80,9 +78,10 @@ impl DispatchRuntime {
     fn clear_active(&self, token: u128, task_id: &str, generation: u64) -> bool {
         let cleared = {
             let mut active = self.lock_active();
-            if active.get(task_id).is_some_and(|item| {
-                item.token == token && item.generation == generation
-            }) {
+            if active
+                .get(task_id)
+                .is_some_and(|item| item.token == token && item.generation == generation)
+            {
                 active.remove(task_id);
                 true
             } else {

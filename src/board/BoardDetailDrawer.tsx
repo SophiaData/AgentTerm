@@ -23,11 +23,7 @@ import {
 } from "./types";
 import type { WorktreeReviewLocation } from "../worktree/types";
 import { isReactImeComposing } from "../keyboard";
-import {
-  parseTeambitionSourceId,
-  workflowAdmissionBlocker,
-  type WorkflowAdmission,
-} from "../workbenchState";
+import { parseTeambitionSourceId } from "../workbenchState";
 import {
   deliveryEvidence,
   deriveBoardDetailView,
@@ -51,7 +47,6 @@ function BoardDetailDrawer({
   mutate,
   onStartTeambitionPlan,
   boundTeambitionTaskId,
-  workflowAdmission,
   onOpenWorktree,
   onClose,
 }: {
@@ -72,7 +67,6 @@ function BoardDetailDrawer({
   ) => Promise<boolean>;
   onStartTeambitionPlan?: (task: BoardTask, revision: number) => void;
   boundTeambitionTaskId?: string | null;
-  workflowAdmission?: WorkflowAdmission | null;
   onOpenWorktree: (
     worktree: WorktreeRecord,
     location?: WorktreeReviewLocation,
@@ -100,7 +94,6 @@ function BoardDetailDrawer({
   const worktreeWriterLease = worktrees.some(
     (worktree) => worktree.taskId === task.id && worktree.writerLeaseId,
   );
-  const workflowBlocker = workflowAdmissionBlocker(workflowAdmission);
   let teambitionPlanBlocker: string | null = null;
   if (!teambitionSource) {
     teambitionPlanBlocker = "来源身份须为 org/project/task 三段格式。";
@@ -116,8 +109,6 @@ function BoardDetailDrawer({
     teambitionPlanBlocker = "前置任务尚未完成人工终审。";
   } else if (parallelActive) {
     teambitionPlanBlocker = "已有并行工作流占用当前主任务槽。";
-  } else if (workflowBlocker) {
-    teambitionPlanBlocker = workflowBlocker;
   }
   const canStartTeambitionPlan = teambitionPlanBlocker === null;
   const teambitionPlanBound = boundTeambitionTaskId === task.id;

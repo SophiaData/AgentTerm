@@ -281,7 +281,7 @@ export default function TaskWorkbench({
           .join("|")
       : view?.dispatchActive && view.ledger.active
         ? `${view.ledger.active.taskId}:${view.ledger.generation}`
-      : undefined;
+        : undefined;
   useEffect(() => {
     setPollExpired(false);
   }, [pollingTask]);
@@ -1027,7 +1027,9 @@ export default function TaskWorkbench({
         </div>
         <div className="workbench-toolbar">
           <span className="occupancy">
-            <span className={`status-dot ${activeCount > 0 ? "occupied" : ""}`} />
+            <span
+              className={`status-dot ${activeCount > 0 ? "occupied" : ""}`}
+            />
             {readError || !view
               ? "状态待确认"
               : activeCount > 0
@@ -1052,7 +1054,10 @@ export default function TaskWorkbench({
         {syncMessage}
       </p>
       {view && (
-        <section className="task-section capacity-panel" aria-label="主任务容量">
+        <section
+          className="task-section capacity-panel"
+          aria-label="主任务容量"
+        >
           <div className="section-heading">
             <h2>主任务容量</h2>
             <span className="section-caption">

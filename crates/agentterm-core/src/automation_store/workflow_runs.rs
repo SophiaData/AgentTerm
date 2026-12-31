@@ -10,9 +10,9 @@ use super::{
 use crate::automation::{
     BotComm, BotCommDeliveryStatus, BotCommEdgeType, LeaseOwnerRole, MAX_INITIAL_INSTRUCTION_CHARS,
     MAX_TURNS_HARD_LIMIT, MAX_WALL_SECS_HARD_LIMIT, ParallelWorkflowAssignment,
-    ParallelWorkflowDispatch, ParallelWorkflowResult, WorkflowDispatch, WorkflowDispatchResult,
-    WorkflowMainIntent, WorkflowMainSlot, WorkflowRunStatus, WorkflowTransitionResult,
-    WorktreeLeaseRequest, WORKFLOW_MAIN_INTENT_CLAIM, WORKFLOW_MAIN_INTENT_PROMOTE,
+    ParallelWorkflowDispatch, ParallelWorkflowResult, WORKFLOW_MAIN_INTENT_CLAIM,
+    WORKFLOW_MAIN_INTENT_PROMOTE, WorkflowDispatch, WorkflowDispatchResult, WorkflowMainIntent,
+    WorkflowMainSlot, WorkflowRunStatus, WorkflowTransitionResult, WorktreeLeaseRequest,
 };
 use crate::repository::{
     RepositoryError, SqliteBoardRepository, ensure_dependencies_done,
@@ -92,13 +92,7 @@ impl SqliteBoardRepository {
         daemon_instance_id: &str,
         now: u64,
     ) -> Result<ParallelWorkflowResult, RepositoryError> {
-        self.dispatch_parallel_workflow_inner(
-            request,
-            max_workers,
-            daemon_instance_id,
-            now,
-            false,
-        )
+        self.dispatch_parallel_workflow_inner(request, max_workers, daemon_instance_id, now, false)
     }
 
     pub fn dispatch_parallel_workflow_with_main_ledger_admission(
@@ -107,13 +101,7 @@ impl SqliteBoardRepository {
         daemon_instance_id: &str,
         now: u64,
     ) -> Result<ParallelWorkflowResult, RepositoryError> {
-        self.dispatch_parallel_workflow_inner(
-            request,
-            usize::MAX,
-            daemon_instance_id,
-            now,
-            true,
-        )
+        self.dispatch_parallel_workflow_inner(request, usize::MAX, daemon_instance_id, now, true)
     }
 
     fn dispatch_parallel_workflow_inner(
@@ -575,12 +563,11 @@ impl SqliteBoardRepository {
         {
             ensure_dependencies_done(&tx, &request.task_id)?;
             ensure_not_required_by_active_tasks(&tx, &request.task_id)?;
-            let count: i64 =
-                tx.query_row(
-                    "SELECT COUNT(*) FROM workflow_queue WHERE cancelled = 0",
-                    [],
-                    |row| row.get(0),
-                )?;
+            let count: i64 = tx.query_row(
+                "SELECT COUNT(*) FROM workflow_queue WHERE cancelled = 0",
+                [],
+                |row| row.get(0),
+            )?;
             if count >= 64 {
                 return Err(RepositoryError::Limit("工作流队列已满".into()));
             }
@@ -609,15 +596,8 @@ impl SqliteBoardRepository {
     /// authoritative main-ledger FIFO.
     pub fn workflow_queue_projections(
         &self,
-    ) -> Result<
-        Vec<(
-            i64,
-            bool,
-            Option<String>,
-            crate::automation::QueuedWorkflow,
-        )>,
-        RepositoryError,
-    > {
+    ) -> Result<Vec<(i64, bool, Option<String>, crate::automation::QueuedWorkflow)>, RepositoryError>
+    {
         let connection = self.connection_guard()?;
         let mut statement = connection.prepare(
             "SELECT sequence, dispatch_json, cancelled, request_id
@@ -811,13 +791,7 @@ impl SqliteBoardRepository {
         now: u64,
         max_workers: usize,
     ) -> Result<WorkflowDispatchResult, RepositoryError> {
-        self.resume_workflow_inner(
-            run_id,
-            daemon_instance_id,
-            now,
-            max_workers,
-            false,
-        )
+        self.resume_workflow_inner(run_id, daemon_instance_id, now, max_workers, false)
     }
 
     pub fn resume_workflow_with_main_ledger_admission(
@@ -1438,18 +1412,14 @@ impl SqliteBoardRepository {
             )
             .optional()?;
         let Some(existing) = existing else {
-            return Err(RepositoryError::Conflict(
-                "主账本槽票据已不存在".into(),
-            ));
+            return Err(RepositoryError::Conflict("主账本槽票据已不存在".into()));
         };
         if &existing == next {
             tx.commit()?;
             return Ok(());
         }
         if &existing != expected {
-            return Err(RepositoryError::Conflict(
-                "主账本槽票据已经变化".into(),
-            ));
+            return Err(RepositoryError::Conflict("主账本槽票据已经变化".into()));
         }
         tx.execute(
             "UPDATE workflow_main_slots
@@ -1530,12 +1500,9 @@ impl SqliteBoardRepository {
         validate_nonempty(&intent.task_id, "task_id")?;
         validate_nonempty(&intent.project_id, "project_id")?;
         validate_nonempty(&intent.owner_id, "owner_id")?;
-        if intent.kind != WORKFLOW_MAIN_INTENT_CLAIM
-            && intent.kind != WORKFLOW_MAIN_INTENT_PROMOTE
+        if intent.kind != WORKFLOW_MAIN_INTENT_CLAIM && intent.kind != WORKFLOW_MAIN_INTENT_PROMOTE
         {
-            return Err(RepositoryError::Invalid(
-                "主任务意图类型无效".into(),
-            ));
+            return Err(RepositoryError::Invalid("主任务意图类型无效".into()));
         }
         let mut connection = self.connection_guard()?;
         let tx = write_transaction(&mut connection)?;
@@ -1570,8 +1537,7 @@ impl SqliteBoardRepository {
                 && existing.sequence == intent.sequence
                 && existing.dispatch_json == intent.dispatch_json;
             let generation_advance = same_operation
-                && (existing.generation == intent.generation
-                    || existing.generation.is_none());
+                && (existing.generation == intent.generation || existing.generation.is_none());
             if !generation_advance {
                 return Err(RepositoryError::Conflict(
                     "任务已有另一个未完成的主账本意图".into(),
@@ -1641,9 +1607,7 @@ impl SqliteBoardRepository {
         now: u64,
     ) -> Result<(), RepositoryError> {
         if expected.task_id != next.task_id {
-            return Err(RepositoryError::Invalid(
-                "主任务意图不能跨任务替换".into(),
-            ));
+            return Err(RepositoryError::Invalid("主任务意图不能跨任务替换".into()));
         }
         let mut connection = self.connection_guard()?;
         let tx = write_transaction(&mut connection)?;
@@ -1669,38 +1633,26 @@ impl SqliteBoardRepository {
             )
             .optional()?;
         let Some(existing) = existing else {
-            return Err(RepositoryError::Conflict(
-                "主任务意图已不存在".into(),
-            ));
+            return Err(RepositoryError::Conflict("主任务意图已不存在".into()));
         };
         if &existing == next {
             tx.commit()?;
             return Ok(());
         }
         if &existing != expected {
-            return Err(RepositoryError::Conflict(
-                "主任务意图已经变化".into(),
-            ));
+            return Err(RepositoryError::Conflict("主任务意图已经变化".into()));
         }
         tx.execute(
             "UPDATE workflow_main_intents
              SET generation = ?2, dispatch_json = ?3, updated_at = ?4
              WHERE task_id = ?1",
-            params![
-                next.task_id,
-                next.generation,
-                next.dispatch_json,
-                now
-            ],
+            params![next.task_id, next.generation, next.dispatch_json, now],
         )?;
         tx.commit()?;
         Ok(())
     }
 
-    pub fn workflow_run_exists_for_issue(
-        &self,
-        issue_id: &str,
-    ) -> Result<bool, RepositoryError> {
+    pub fn workflow_run_exists_for_issue(&self, issue_id: &str) -> Result<bool, RepositoryError> {
         validate_nonempty(issue_id, "issue_id")?;
         let connection = self.connection_guard()?;
         connection
@@ -1748,10 +1700,7 @@ fn has_occupied_workflow(connection: &Connection) -> Result<bool, RepositoryErro
     Ok(occupied_runs(connection)? > 0)
 }
 
-fn workflow_task_occupied(
-    connection: &Connection,
-    task_id: &str,
-) -> Result<bool, RepositoryError> {
+fn workflow_task_occupied(connection: &Connection, task_id: &str) -> Result<bool, RepositoryError> {
     let has_groups: bool = connection.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'workflow_parallel_groups')",
         [],
@@ -1796,32 +1745,6 @@ fn workflow_task_occupied(
             )
             .map_err(Into::into)
     }
-}
-
-/// Derive the global managed-workflow admission state from one read-only
-/// connection so board entry points and final reservation checks agree.
-pub(crate) fn workflow_admission(
-    connection: &Connection,
-) -> Result<crate::repository::WorkflowAdmissionView, RepositoryError> {
-    let occupied = occupied_workflows(connection)?;
-    let has_queue: bool = connection.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'workflow_queue')",
-        [],
-        |row| row.get(0),
-    )?;
-    if !has_queue {
-        return Err(RepositoryError::Invalid("工作流队列无法核实".into()));
-    }
-    let queue_pending: bool = connection.query_row(
-        "SELECT EXISTS(SELECT 1 FROM workflow_queue WHERE cancelled = 0)",
-        [],
-        |row| row.get(0),
-    )?;
-    Ok(crate::repository::WorkflowAdmissionView {
-        managed_occupied: occupied.managed > 0,
-        parallel_occupied: occupied.parallel > 0,
-        queue_pending,
-    })
 }
 
 fn update_dispatched_task(
@@ -1921,11 +1844,10 @@ fn occupied_runs(connection: &Connection) -> Result<usize, RepositoryError> {
 fn read_workflow_queue(
     connection: &Connection,
 ) -> Result<Vec<crate::automation::QueuedWorkflow>, RepositoryError> {
-    let mut statement = connection
-        .prepare(
-            "SELECT sequence, dispatch_json FROM workflow_queue
+    let mut statement = connection.prepare(
+        "SELECT sequence, dispatch_json FROM workflow_queue
              WHERE cancelled = 0 ORDER BY sequence",
-        )?;
+    )?;
     let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get::<_, String>(1)?)))?;
     let mut queue = Vec::new();
     for row in rows {

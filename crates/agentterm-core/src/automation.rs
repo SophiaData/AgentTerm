@@ -229,9 +229,7 @@ pub struct QueuedWorkflow {
 
 /// Stable idempotency key shared by the authoritative main-ledger FIFO entry
 /// and the SQLite workflow payload projection.
-pub fn workflow_queue_request_id(
-    request: &WorkflowDispatch,
-) -> Result<String, serde_json::Error> {
+pub fn workflow_queue_request_id(request: &WorkflowDispatch) -> Result<String, serde_json::Error> {
     let mut stable = request.clone();
     stable.run_id.clear();
     stable.daemon_instance_id.clear();

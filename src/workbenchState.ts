@@ -23,25 +23,6 @@ export type TeambitionPlanSource = TaskSourceIdentity & {
   boardRevision: number;
   ledgerRevision: number;
 };
-export type WorkflowAdmission = {
-  managedOccupied: boolean;
-  parallelOccupied: boolean;
-  queuePending: boolean;
-};
-
-export function workflowAdmissionBlocker(
-  admission: WorkflowAdmission | null | undefined,
-): string | null {
-  if (
-    !admission ||
-    typeof admission.managedOccupied !== "boolean" ||
-    typeof admission.parallelOccupied !== "boolean" ||
-    typeof admission.queuePending !== "boolean"
-  ) {
-    return "尚未核实工作流占用状态，请刷新看板后再试。";
-  }
-  return null;
-}
 export type Assignment = {
   title: string;
   assignee: string;

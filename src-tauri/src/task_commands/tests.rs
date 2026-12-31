@@ -4550,7 +4550,9 @@ fn workbench_selected_returns_exact_task_details_for_multiple_active_slots() {
         .add(&second_project_dir.to_string_lossy())
         .unwrap()
         .id;
-    let first = state.create_task(&projects, input(project.clone())).unwrap();
+    let first = state
+        .create_task(&projects, input(project.clone()))
+        .unwrap();
     let first_task = first.ledger.active.unwrap().task_id;
     state
         .ledger()
@@ -4565,8 +4567,14 @@ fn workbench_selected_returns_exact_task_details_for_multiple_active_slots() {
     let first_view = state.workbench_selected(Some(&first_task)).unwrap();
     assert_eq!(first_view.ledger.capacity, 2);
     assert_eq!(first_view.ledger.active_count, 2);
-    assert_eq!(first_view.selected_task_id.as_deref(), Some(first_task.as_str()));
-    assert_eq!(first_view.ledger.active.as_ref().unwrap().task_id, first_task);
+    assert_eq!(
+        first_view.selected_task_id.as_deref(),
+        Some(first_task.as_str())
+    );
+    assert_eq!(
+        first_view.ledger.active.as_ref().unwrap().task_id,
+        first_task
+    );
     assert_eq!(
         first_view.document.as_ref().unwrap().plan.task_id,
         first_task
@@ -4578,7 +4586,10 @@ fn workbench_selected_returns_exact_task_details_for_multiple_active_slots() {
     assert_eq!(first_view.ledger.active_tasks.len(), 2);
 
     let second_view = state.workbench_selected(Some(&second_task)).unwrap();
-    assert_eq!(second_view.selected_task_id.as_deref(), Some(second_task.as_str()));
+    assert_eq!(
+        second_view.selected_task_id.as_deref(),
+        Some(second_task.as_str())
+    );
     assert_eq!(
         second_view.document.as_ref().unwrap().plan.task_id,
         second_task
@@ -4602,7 +4613,9 @@ fn dispatch_runtime_allows_different_projects_and_keeps_documents_independent() 
         .add(&second_project_dir.to_string_lossy())
         .unwrap()
         .id;
-    let first = state.create_task(&projects, input(project.clone())).unwrap();
+    let first = state
+        .create_task(&projects, input(project.clone()))
+        .unwrap();
     let first_task = first.ledger.active.unwrap().task_id;
     state
         .ledger()
@@ -4638,16 +4651,20 @@ fn dispatch_runtime_allows_different_projects_and_keeps_documents_independent() 
     let second_view = state.workbench_selected(Some(&second_task)).unwrap();
     assert!(first_view.dispatch_active);
     assert!(second_view.dispatch_active);
-    assert!(first_view
-        .ledger
-        .active_tasks
-        .iter()
-        .all(|task| task.dispatch_active));
-    assert!(second_view
-        .ledger
-        .active_tasks
-        .iter()
-        .all(|task| task.dispatch_active));
+    assert!(
+        first_view
+            .ledger
+            .active_tasks
+            .iter()
+            .all(|task| task.dispatch_active)
+    );
+    assert!(
+        second_view
+            .ledger
+            .active_tasks
+            .iter()
+            .all(|task| task.dispatch_active)
+    );
     let first_store = state.document_store(&first_task, 1).unwrap();
     let second_store = state.document_store(&second_task, 1).unwrap();
     let second_before = second_store.snapshot().unwrap();
@@ -4665,23 +4682,22 @@ fn dispatch_runtime_allows_different_projects_and_keeps_documents_independent() 
         })
         .unwrap();
     assert_eq!(second_store.snapshot().unwrap(), second_before);
-    assert_eq!(
-        first_store.snapshot().unwrap().plan.project_id,
-        project
-    );
+    assert_eq!(first_store.snapshot().unwrap().plan.project_id, project);
     assert_eq!(
         second_store.snapshot().unwrap().plan.project_id,
         second_project
     );
-    assert!(runtime
-        .activate(ActiveDispatch {
-            token: 3,
-            task_id: first_task.clone(),
-            project_id: String::new(),
-            generation: 1,
-            control: crate::task_process::ProcessControl::new(),
-        })
-        .is_err());
+    assert!(
+        runtime
+            .activate(ActiveDispatch {
+                token: 3,
+                task_id: first_task.clone(),
+                project_id: String::new(),
+                generation: 1,
+                control: crate::task_process::ProcessControl::new(),
+            })
+            .is_err()
+    );
 
     let first_control = runtime
         .lock_active()
