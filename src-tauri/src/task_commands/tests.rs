@@ -4667,7 +4667,9 @@ fn dispatch_runtime_allows_different_projects_and_keeps_documents_independent() 
     let first = state
         .create_task(&projects, input(project.clone()))
         .unwrap();
-    let first_task = first.ledger.active.unwrap().task_id;
+    let first_active = first.ledger.active.unwrap();
+    let first_task = first_active.task_id;
+    let first_generation = first_active.generation;
     state
         .ledger()
         .unwrap()
@@ -4676,7 +4678,9 @@ fn dispatch_runtime_allows_different_projects_and_keeps_documents_independent() 
     let second = state
         .create_task(&projects, input(second_project.clone()))
         .unwrap();
-    let second_task = second.ledger.active.unwrap().task_id;
+    let second_active = second.ledger.active.unwrap();
+    let second_task = second_active.task_id;
+    let second_generation = second_active.generation;
 
     let runtime = &state.runtime;
     runtime
@@ -4684,7 +4688,7 @@ fn dispatch_runtime_allows_different_projects_and_keeps_documents_independent() 
             token: 1,
             task_id: first_task.clone(),
             project_id: project.clone(),
-            generation: 1,
+            generation: first_generation,
             control: crate::task_process::ProcessControl::new(),
         })
         .unwrap();
@@ -4693,7 +4697,7 @@ fn dispatch_runtime_allows_different_projects_and_keeps_documents_independent() 
             token: 2,
             task_id: second_task.clone(),
             project_id: second_project.clone(),
-            generation: 1,
+            generation: second_generation,
             control: crate::task_process::ProcessControl::new(),
         })
         .unwrap();
@@ -4716,8 +4720,12 @@ fn dispatch_runtime_allows_different_projects_and_keeps_documents_independent() 
             .iter()
             .all(|task| task.dispatch_active)
     );
-    let first_store = state.document_store(&first_task, 1).unwrap();
-    let second_store = state.document_store(&second_task, 1).unwrap();
+    let first_store = state
+        .document_store(&first_task, first_generation)
+        .unwrap();
+    let second_store = state
+        .document_store(&second_task, second_generation)
+        .unwrap();
     let second_before = second_store.snapshot().unwrap();
     first_store
         .record(AttemptEvent {
@@ -4744,7 +4752,7 @@ fn dispatch_runtime_allows_different_projects_and_keeps_documents_independent() 
                 token: 3,
                 task_id: first_task.clone(),
                 project_id: String::new(),
-                generation: 1,
+                generation: first_generation,
                 control: crate::task_process::ProcessControl::new(),
             })
             .is_err()
