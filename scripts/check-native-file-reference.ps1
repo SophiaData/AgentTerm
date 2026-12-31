@@ -706,8 +706,55 @@ function Test-DataWorkbench($window) {
   Wait-TextContaining $window '最终审查已回报，等待人工核对' 30
   $ledgerTail = [string] (Get-Content -LiteralPath $ledgerPath -Tail 1)
   $ledgerTailFields = $ledgerTail -split "`t"
-  if ($ledgerTailFields.Count -lt 3 -or $ledgerTailFields[2] -ne 'waitingInput') {
-    throw "Final review did not keep the task occupied in waitingInput: $($ledgerTailFields[2])"
+  $ledgerPhase = $null
+  if ($ledgerTailFields[0] -eq 'v3') {
+    if ($ledgerTailFields.Count -ne 7) {
+      throw "Final review ledger v3 record shape was unexpected: field count $($ledgerTailFields.Count)"
+    }
+    try {
+      $ledgerRevision = [long] $ledgerTailFields[1]
+      [void] ([long] $ledgerTailFields[2])
+      $ledgerCapacity = [int] $ledgerTailFields[3]
+    } catch {
+      throw 'Final review ledger v3 counters were invalid'
+    }
+    if ($ledgerRevision -le 0 -or $ledgerCapacity -ne 1) {
+      throw "Final review ledger v3 counters were unexpected: revision=$ledgerRevision capacity=$ledgerCapacity"
+    }
+    $activeSlots = [string] $ledgerTailFields[4]
+    if ([string]::IsNullOrEmpty($activeSlots)) {
+      throw 'Final review ledger v3 had no active slot while waiting for manual confirmation'
+    }
+    $slots = $activeSlots -split ','
+    if ($slots.Count -ne 1) {
+      throw "Final review ledger v3 expected exactly one active slot, found $($slots.Count)"
+    }
+    $slotFields = $slots[0] -split '\.'
+    $emptySlotField = @($slotFields | Where-Object { [string]::IsNullOrEmpty($_) }).Count -gt 0
+    if ($slotFields.Count -ne 5 -or $emptySlotField) {
+      throw "Final review ledger v3 active slot shape was unexpected: $($slots[0])"
+    }
+    if ($slotFields[1] -notmatch '^[0-9a-f]+$' -or
+        $slotFields[2] -notmatch '^[0-9a-f]+$' -or
+        $slotFields[3] -notmatch '^[0-9a-f]+$') {
+      throw 'Final review ledger v3 active slot encoding was unexpected'
+    }
+    try {
+      $slotGeneration = [long] $slotFields[4]
+    } catch {
+      throw "Final review ledger v3 active slot generation was invalid: $($slotFields[4])"
+    }
+    if ($slotGeneration -le 0) {
+      throw "Final review ledger v3 active slot generation was invalid: $slotGeneration"
+    }
+    $ledgerPhase = $slotFields[0]
+  } elseif ($ledgerTailFields.Count -ge 3 -and $ledgerTailFields[0] -match '^\d+$') {
+    $ledgerPhase = $ledgerTailFields[2]
+  } else {
+    throw "Final review ledger record version or shape was unexpected: $($ledgerTailFields[0])"
+  }
+  if ($ledgerPhase -ne 'waitingInput') {
+    throw "Final review did not keep the task occupied in waitingInput: actual phase '$ledgerPhase'"
   }
   Write-Output "Windows $CliTool retried only the independent final reviewer and kept the task occupied"
 

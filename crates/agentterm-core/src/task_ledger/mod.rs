@@ -12,20 +12,22 @@ use std::sync::mpsc::SyncSender;
 
 use crate::journal;
 
-const HEADER: &[u8] = b"AGENTTERM_TASK_LEDGER\t2\n";
+const HEADER: &[u8] = b"AGENTTERM_TASK_LEDGER\t3\n";
+const V2_HEADER: &[u8] = b"AGENTTERM_TASK_LEDGER\t2\n";
 const LEGACY_HEADER: &[u8] = b"AGENTTERM_TASK_LEDGER\t1\n";
 const MAX_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_FIELD_BYTES: usize = 1024;
 const MAX_QUEUE_ITEMS: usize = 64;
+pub const DEFAULT_MAX_ACTIVE_MAIN_TASKS: u8 = 1;
+pub const MAX_ACTIVE_MAIN_TASKS: u8 = 64;
 const COMPACT_MARGIN: u64 = 16 * 1024;
 
 mod codec;
 
+use codec::{append, lock, next, read_state, record, validate_field, validate_file_path};
+
 #[cfg(test)]
-use codec::record_v1;
-use codec::{
-    append, lock, next, read_state, record, require_owner, validate_field, validate_file_path,
-};
+use codec::{record_v1, record_v2};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Phase {
@@ -80,7 +82,23 @@ pub struct ActiveTask {
     pub phase: Phase,
 }
 
-/// A durable FIFO entry waiting for the single main-task slot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActiveTaskSlot {
+    pub task: ActiveTask,
+    pub generation: u64,
+}
+
+/// Exact identity and expected revision of one active main-task slot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ActiveTaskTarget<'a> {
+    pub project_id: &'a str,
+    pub owner_id: &'a str,
+    pub task_id: &'a str,
+    pub generation: u64,
+    pub revision: u64,
+}
+
+/// A durable FIFO entry waiting for a bounded main-task slot.
 ///
 /// `request_id` is the caller's idempotency key. `summary` is retained as an
 /// immutable human-readable digest; changing it for an existing task/request
@@ -102,38 +120,158 @@ pub struct Snapshot {
     pub active: Option<ActiveTask>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QueueSnapshot {
     pub revision: u64,
     pub generation: u64,
+    pub max_active_main_tasks: u8,
     pub active: Option<ActiveTask>,
+    pub active_tasks: Vec<ActiveTaskSlot>,
     pub queue: Vec<QueuedTask>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+impl Default for QueueSnapshot {
+    fn default() -> Self {
+        Self {
+            revision: 0,
+            generation: 0,
+            max_active_main_tasks: DEFAULT_MAX_ACTIVE_MAIN_TASKS,
+            active: None,
+            active_tasks: Vec::new(),
+            queue: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct LedgerState {
     revision: u64,
     generation: u64,
-    active: Option<ActiveTask>,
+    max_active_main_tasks: u8,
+    active: Vec<ActiveTaskSlot>,
     queue: Vec<QueuedTask>,
 }
 
-impl LedgerState {
-    fn snapshot(&self) -> Snapshot {
-        Snapshot {
-            revision: self.revision,
-            generation: self.generation,
-            active: self.active.clone(),
+impl Default for LedgerState {
+    fn default() -> Self {
+        Self {
+            revision: 0,
+            generation: 0,
+            max_active_main_tasks: DEFAULT_MAX_ACTIVE_MAIN_TASKS,
+            active: Vec::new(),
+            queue: Vec::new(),
         }
     }
+}
 
-    fn queue_snapshot(&self) -> QueueSnapshot {
+#[derive(Debug, Clone, Copy)]
+struct SlotTarget<'a> {
+    project_id: Option<&'a str>,
+    owner_id: &'a str,
+    task_id: &'a str,
+    generation: u64,
+    revision: u64,
+}
+
+impl<'a> SlotTarget<'a> {
+    fn new(
+        project_id: Option<&'a str>,
+        owner_id: &'a str,
+        task_id: &'a str,
+        generation: u64,
+        revision: u64,
+    ) -> Self {
+        Self {
+            project_id,
+            owner_id,
+            task_id,
+            generation,
+            revision,
+        }
+    }
+}
+
+impl LedgerState {
+    fn legacy_snapshot(&self) -> Result<Snapshot, LedgerError> {
+        if self.active.len() > 1 {
+            return Err(LedgerError::MultipleActiveTasks);
+        }
+        Ok(Snapshot {
+            revision: self.revision,
+            generation: self
+                .active
+                .first()
+                .map_or(self.generation, |slot| slot.generation),
+            active: self.active.first().map(|slot| slot.task.clone()),
+        })
+    }
+
+    fn full_snapshot(&self) -> QueueSnapshot {
         QueueSnapshot {
             revision: self.revision,
             generation: self.generation,
-            active: self.active.clone(),
+            max_active_main_tasks: self.max_active_main_tasks,
+            active: (self.active.len() == 1).then(|| self.active[0].task.clone()),
+            active_tasks: self.active.clone(),
             queue: self.queue.clone(),
         }
+    }
+
+    fn snapshot_at(&self, index: usize) -> Snapshot {
+        let slot = &self.active[index];
+        Snapshot {
+            revision: self.revision,
+            generation: slot.generation,
+            active: Some(slot.task.clone()),
+        }
+    }
+
+    fn released_snapshot(&self, generation: u64) -> Snapshot {
+        Snapshot {
+            revision: self.revision,
+            generation,
+            active: None,
+        }
+    }
+
+    fn active_slot_index(
+        &self,
+        project_id: Option<&str>,
+        task_id: &str,
+        generation: u64,
+    ) -> Result<usize, LedgerError> {
+        let mut found = None;
+        for (index, slot) in self.active.iter().enumerate() {
+            if slot.task.task_id == task_id && found.replace(index).is_some() {
+                return Err(LedgerError::InvalidData);
+            }
+        }
+        let index = found.ok_or(LedgerError::Stale)?;
+        let slot = &self.active[index];
+        if slot.generation != generation
+            || project_id.is_some_and(|expected| slot.task.project_id != expected)
+        {
+            return Err(LedgerError::Stale);
+        }
+        Ok(index)
+    }
+
+    fn require_owner_slot(
+        &self,
+        project_id: Option<&str>,
+        owner_id: &str,
+        task_id: &str,
+        generation: u64,
+        revision: u64,
+    ) -> Result<usize, LedgerError> {
+        if self.revision != revision {
+            return Err(LedgerError::Stale);
+        }
+        let index = self.active_slot_index(project_id, task_id, generation)?;
+        if self.active[index].task.owner_id != owner_id {
+            return Err(LedgerError::RecoveryRequired);
+        }
+        Ok(index)
     }
 }
 
@@ -156,6 +294,8 @@ pub enum LedgerError {
     ActiveTaskConflict,
     DocumentGate,
     Capacity,
+    CapacityBelowActive,
+    MultipleActiveTasks,
     Io(std::io::Error),
 }
 
@@ -179,6 +319,8 @@ impl fmt::Display for LedgerError {
             Self::ActiveTaskConflict => "当前任务已占用执行位置，不能重复排队",
             Self::DocumentGate => "队首任务文档缺失、损坏或身份不匹配；保持队列不变",
             Self::Capacity => "账本已达到容量上限，需人工归档后继续",
+            Self::CapacityBelowActive => "新容量低于当前活动主任务数，拒绝调整",
+            Self::MultipleActiveTasks => "账本存在多个活动主任务，必须使用多槽或精确任务票据接口",
             Self::Io(_) => "账本读写失败；不能假定操作未执行，请先重新核实",
         };
         f.write_str(message)
@@ -278,7 +420,7 @@ impl Ledger {
                     (Snapshot::default(), true)
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => (
-                    self.with_data_locked(|file| Ok(read_state(file)?.snapshot()))?,
+                    self.with_data_locked(|file| read_state(file)?.legacy_snapshot())?,
                     false,
                 ),
                 Err(error) => return Err(error.into()),
@@ -300,7 +442,7 @@ impl Ledger {
             Err(error) => Err(error.into()),
             Ok(_) => self.with_data_locked(|file| {
                 let state = read_state(file)?;
-                if state.active.is_some() {
+                if !state.active.is_empty() {
                     return Err(LedgerError::Occupied);
                 }
                 if !state.queue.is_empty() {
@@ -312,12 +454,63 @@ impl Ledger {
     }
 
     pub fn snapshot(&self) -> Result<Snapshot, LedgerError> {
-        self.with_locked(|file| Ok(read_state(file)?.snapshot()))
+        self.with_locked(|file| read_state(file)?.legacy_snapshot())
     }
 
-    /// Read the complete durable state, including queued work.
+    /// Read the complete durable state, including all bounded active slots,
+    /// capacity and queued work.
+    pub fn full_snapshot(&self) -> Result<QueueSnapshot, LedgerError> {
+        self.with_locked(|file| Ok(read_state(file)?.full_snapshot()))
+    }
+
+    /// Compatibility name for the complete durable state.
     pub fn queue_snapshot(&self) -> Result<QueueSnapshot, LedgerError> {
-        self.with_locked(|file| Ok(read_state(file)?.queue_snapshot()))
+        self.full_snapshot()
+    }
+
+    pub fn active_snapshot_exact(
+        &self,
+        project_id: &str,
+        task_id: &str,
+        generation: u64,
+    ) -> Result<Snapshot, LedgerError> {
+        validate_field(project_id)?;
+        validate_field(task_id)?;
+        self.with_locked(|file| {
+            let state = read_state(file)?;
+            let index = state.active_slot_index(Some(project_id), task_id, generation)?;
+            Ok(state.snapshot_at(index))
+        })
+    }
+
+    pub fn max_active_main_tasks(&self) -> Result<u8, LedgerError> {
+        self.with_locked(|file| Ok(read_state(file)?.max_active_main_tasks))
+    }
+
+    pub fn set_max_active_main_tasks(
+        &self,
+        expected_revision: u64,
+        max_active_main_tasks: u8,
+    ) -> Result<QueueSnapshot, LedgerError> {
+        if !(1..=MAX_ACTIVE_MAIN_TASKS).contains(&max_active_main_tasks) {
+            return Err(LedgerError::InvalidInput);
+        }
+        self.with_locked_change(|file| {
+            let mut state = read_state(file)?;
+            if state.revision != expected_revision {
+                return Err(LedgerError::Stale);
+            }
+            if usize::from(max_active_main_tasks) < state.active.len() {
+                return Err(LedgerError::CapacityBelowActive);
+            }
+            if state.max_active_main_tasks == max_active_main_tasks {
+                return Ok((state.full_snapshot(), false));
+            }
+            state.max_active_main_tasks = max_active_main_tasks;
+            state.revision = next(state.revision)?;
+            append(file, &state)?;
+            Ok((state.full_snapshot(), true))
+        })
     }
 
     pub fn claim(
@@ -372,26 +565,38 @@ impl Ledger {
             if expected_revision.is_some_and(|expected| before.revision != expected) {
                 return Err(LedgerError::Stale);
             }
-            if before.active.is_some() {
+            if before.active.len() >= usize::from(before.max_active_main_tasks) {
                 return Err(LedgerError::Occupied);
             }
             if !before.queue.is_empty() {
                 return Err(LedgerError::QueuePending);
             }
+            if before
+                .active
+                .iter()
+                .any(|slot| slot.task.task_id == task_id)
+            {
+                return Err(LedgerError::ActiveTaskConflict);
+            }
             check_other_occupancy()?;
+            let generation = next(before.generation)?;
+            let task = ActiveTask {
+                task_id: task_id.to_string(),
+                project_id: project_id.to_string(),
+                owner_id: owner_id.to_string(),
+                phase: Phase::Reserved,
+            };
+            let mut active = before.active.clone();
+            active.push(ActiveTaskSlot { task, generation });
             let after = LedgerState {
                 revision: next(before.revision)?,
-                generation: next(before.generation)?,
-                active: Some(ActiveTask {
-                    task_id: task_id.to_string(),
-                    project_id: project_id.to_string(),
-                    owner_id: owner_id.to_string(),
-                    phase: Phase::Reserved,
-                }),
+                generation,
+                max_active_main_tasks: before.max_active_main_tasks,
+                active,
                 queue: before.queue.clone(),
             };
             append(file, &after)?;
-            Ok((after.snapshot(), true))
+            Ok((after.snapshot_at(after.active.len() - 1), true))
         })
     }
 
@@ -429,8 +634,8 @@ impl Ledger {
             let before = read_state(file)?;
             if before
                 .active
-                .as_ref()
-                .is_some_and(|active| active.task_id == task_id)
+                .iter()
+                .any(|slot| slot.task.task_id == task_id)
             {
                 return Err(LedgerError::ActiveTaskConflict);
             }
@@ -445,7 +650,7 @@ impl Ledger {
                     && existing.summary == summary
                     && existing.request_source_session_id.as_deref() == request_source_session_id
                 {
-                    return Ok((before.queue_snapshot(), false));
+                    return Ok((before.full_snapshot(), false));
                 }
                 return Err(LedgerError::QueueConflict);
             }
@@ -463,11 +668,12 @@ impl Ledger {
             let after = LedgerState {
                 revision: next(before.revision)?,
                 generation: before.generation,
+                max_active_main_tasks: before.max_active_main_tasks,
                 active: before.active.clone(),
                 queue,
             };
             append(file, &after)?;
-            Ok((after.queue_snapshot(), true))
+            Ok((after.full_snapshot(), true))
         })
     }
 
@@ -495,11 +701,12 @@ impl Ledger {
             let after = LedgerState {
                 revision: next(before.revision)?,
                 generation: before.generation,
+                max_active_main_tasks: before.max_active_main_tasks,
                 active: before.active.clone(),
                 queue,
             };
             append(file, &after)?;
-            Ok((after.queue_snapshot(), true))
+            Ok((after.full_snapshot(), true))
         })
     }
 
@@ -524,7 +731,7 @@ impl Ledger {
             if before.revision != expected_revision {
                 return Err(LedgerError::Stale);
             }
-            if before.active.is_some() {
+            if before.active.len() >= usize::from(before.max_active_main_tasks) {
                 return Err(LedgerError::Occupied);
             }
             let next_item = before.queue.first().ok_or(LedgerError::QueueNotFound)?;
@@ -535,10 +742,10 @@ impl Ledger {
         })
     }
 
-    /// Promote the oldest queued task into the single active slot.
+    /// Promote the oldest queued task into one free active slot.
     ///
     /// Promotion is deliberately only a ledger transition to `Reserved`; it
-    /// never starts a CLI or external job. An active task blocks promotion.
+    /// never starts a CLI or external job. A full active bound blocks promotion.
     pub fn promote_next<F>(
         &self,
         owner_id: &str,
@@ -554,36 +761,67 @@ impl Ledger {
         validate_field(&expected_item.project_id)?;
         validate_field(&expected_item.request_id)?;
         validate_field(&expected_item.summary)?;
-        let result = self.with_locked_without_compaction(|file| {
-            let before = read_state(file)?;
+        let result = {
+            let _guard = self.operation_guard(false)?;
+            journal::recover_interrupted(&self.path)?;
+            validate_file_path(&self.path)?;
+            let mut file = OpenOptions::new().read(true).write(true).open(&self.path)?;
+            lock(&file)?;
+            let mut before = read_state(&mut file)?;
             if before.revision != expected_revision {
                 return Err(LedgerError::Stale);
             }
-            if before.active.is_some() {
+            if before.active.len() >= usize::from(before.max_active_main_tasks) {
                 return Err(LedgerError::Occupied);
             }
-            let next_item = before.queue.first().ok_or(LedgerError::QueueNotFound)?;
-            if next_item != expected_item {
+            let next_item = before
+                .queue
+                .first()
+                .cloned()
+                .ok_or(LedgerError::QueueNotFound)?;
+            if &next_item != expected_item {
                 return Err(LedgerError::QueueIdentityMismatch);
             }
+            file.seek(SeekFrom::Start(0))?;
+            let mut header = vec![0_u8; HEADER.len()];
+            file.read_exact(&mut header)?;
+            // Legacy v1/v2 must be upgraded before the document callback. A
+            // current v3 journal is intentionally not compacted here: promotion
+            // keeps validate_document before append and the original failure
+            // boundary when the journal is already near its size limit.
+            if header != HEADER {
+                let mut compacted = HEADER.to_vec();
+                if before.revision != 0 {
+                    compacted.extend_from_slice(record(&before).as_bytes());
+                }
+                drop(file);
+                journal::replace_and_archive(&self.path, &compacted)?;
+                file = OpenOptions::new().read(true).write(true).open(&self.path)?;
+                lock(&file)?;
+                if read_state(&mut file)? != before {
+                    return Err(LedgerError::Stale);
+                }
+            }
+            let data = DataGuard(&mut file);
             let next_generation = next(before.generation)?;
-            validate_document(next_item, next_generation)?;
+            validate_document(&next_item, next_generation)?;
             let mut queue = before.queue.clone();
             let item = queue.remove(0);
-            let after = LedgerState {
-                revision: next(before.revision)?,
-                generation: next_generation,
-                active: Some(ActiveTask {
+            before.active.push(ActiveTaskSlot {
+                task: ActiveTask {
                     task_id: item.task_id,
                     project_id: item.project_id,
                     owner_id: owner_id.to_owned(),
                     phase: Phase::Reserved,
-                }),
-                queue,
-            };
-            append(file, &after)?;
-            Ok(after.queue_snapshot())
-        })?;
+                },
+                generation: next_generation,
+            });
+            before.revision = next(before.revision)?;
+            before.generation = next_generation;
+            before.queue = queue;
+            append(data.0, &before)?;
+            before.full_snapshot()
+        };
         self.notify_change();
         Ok(result)
     }
@@ -598,17 +836,64 @@ impl Ledger {
         expected_revision: u64,
         phase: Phase,
     ) -> Result<Snapshot, LedgerError> {
+        self.set_phase_inner(
+            None,
+            owner_id,
+            task_id,
+            generation,
+            expected_revision,
+            phase,
+        )
+    }
+
+    pub fn set_phase_exact(
+        &self,
+        project_id: &str,
+        owner_id: &str,
+        task_id: &str,
+        generation: u64,
+        expected_revision: u64,
+        phase: Phase,
+    ) -> Result<Snapshot, LedgerError> {
+        validate_field(project_id)?;
+        self.set_phase_inner(
+            Some(project_id),
+            owner_id,
+            task_id,
+            generation,
+            expected_revision,
+            phase,
+        )
+    }
+
+    fn set_phase_inner(
+        &self,
+        project_id: Option<&str>,
+        owner_id: &str,
+        task_id: &str,
+        generation: u64,
+        expected_revision: u64,
+        phase: Phase,
+    ) -> Result<Snapshot, LedgerError> {
+        validate_field(owner_id)?;
+        validate_field(task_id)?;
         self.with_locked_change(|file| {
             let mut state = read_state(file)?;
-            require_owner(&state, owner_id, task_id, generation, expected_revision)?;
-            let task = state.active.as_mut().ok_or(LedgerError::Stale)?;
+            let index = state.require_owner_slot(
+                project_id,
+                owner_id,
+                task_id,
+                generation,
+                expected_revision,
+            )?;
+            let task = &mut state.active[index].task;
             if phase.is_reserved() || task.phase == Phase::RecoveryRequired {
                 return Err(LedgerError::CannotRelease);
             }
             task.phase = phase;
             state.revision = next(state.revision)?;
             append(file, &state)?;
-            Ok((state.snapshot(), true))
+            Ok((state.snapshot_at(index), true))
         })
     }
 
@@ -622,16 +907,44 @@ impl Ledger {
         generation: u64,
         expected_revision: u64,
     ) -> Result<Snapshot, LedgerError> {
+        self.resume_after_recovery_inner(None, new_owner, task_id, generation, expected_revision)
+    }
+
+    pub fn resume_after_recovery_exact(
+        &self,
+        project_id: &str,
+        new_owner: &str,
+        task_id: &str,
+        generation: u64,
+        expected_revision: u64,
+    ) -> Result<Snapshot, LedgerError> {
+        validate_field(project_id)?;
+        self.resume_after_recovery_inner(
+            Some(project_id),
+            new_owner,
+            task_id,
+            generation,
+            expected_revision,
+        )
+    }
+
+    fn resume_after_recovery_inner(
+        &self,
+        project_id: Option<&str>,
+        new_owner: &str,
+        task_id: &str,
+        generation: u64,
+        expected_revision: u64,
+    ) -> Result<Snapshot, LedgerError> {
         validate_field(new_owner)?;
+        validate_field(task_id)?;
         self.with_locked_change(|file| {
             let mut state = read_state(file)?;
-            let task = state.active.as_mut().ok_or(LedgerError::Stale)?;
-            if state.generation != generation
-                || state.revision != expected_revision
-                || task.task_id != task_id
-            {
+            if state.revision != expected_revision {
                 return Err(LedgerError::Stale);
             }
+            let index = state.active_slot_index(project_id, task_id, generation)?;
+            let task = &mut state.active[index].task;
             if task.owner_id == new_owner {
                 if task.phase != Phase::RecoveryRequired {
                     return Err(LedgerError::Stale);
@@ -645,7 +958,7 @@ impl Ledger {
             task.phase = Phase::RecoveredReserved;
             state.revision = next(state.revision)?;
             append(file, &state)?;
-            Ok((state.snapshot(), true))
+            Ok((state.snapshot_at(index), true))
         })
     }
 
@@ -659,14 +972,45 @@ impl Ledger {
         revision: u64,
         apply: impl FnOnce() -> T,
     ) -> Result<T, LedgerError> {
+        self.while_recovered_inner(None, owner_id, task_id, generation, revision, apply)
+    }
+
+    pub fn while_recovered_exact<T>(
+        &self,
+        project_id: &str,
+        owner_id: &str,
+        task_id: &str,
+        generation: u64,
+        revision: u64,
+        apply: impl FnOnce() -> T,
+    ) -> Result<T, LedgerError> {
+        validate_field(project_id)?;
+        self.while_recovered_inner(
+            Some(project_id),
+            owner_id,
+            task_id,
+            generation,
+            revision,
+            apply,
+        )
+    }
+
+    fn while_recovered_inner<T>(
+        &self,
+        project_id: Option<&str>,
+        owner_id: &str,
+        task_id: &str,
+        generation: u64,
+        revision: u64,
+        apply: impl FnOnce() -> T,
+    ) -> Result<T, LedgerError> {
+        validate_field(owner_id)?;
+        validate_field(task_id)?;
         self.with_locked(|file| {
             let state = read_state(file)?;
-            require_owner(&state, owner_id, task_id, generation, revision)?;
-            if state
-                .active
-                .as_ref()
-                .is_none_or(|task| task.phase != Phase::RecoveredReserved)
-            {
+            let index =
+                state.require_owner_slot(project_id, owner_id, task_id, generation, revision)?;
+            if state.active[index].task.phase != Phase::RecoveredReserved {
                 return Err(LedgerError::RecoveryRequired);
             }
             Ok(apply())
@@ -683,12 +1027,57 @@ impl Ledger {
         expected_revision: u64,
         operation: impl FnOnce(&ActiveTask) -> Result<T, LedgerError>,
     ) -> Result<T, LedgerError> {
+        self.with_owned_active_task_inner(
+            None,
+            owner_id,
+            task_id,
+            generation,
+            expected_revision,
+            operation,
+        )
+    }
+
+    pub fn with_owned_active_task_exact<T>(
+        &self,
+        project_id: &str,
+        owner_id: &str,
+        task_id: &str,
+        generation: u64,
+        expected_revision: u64,
+        operation: impl FnOnce(&ActiveTask) -> Result<T, LedgerError>,
+    ) -> Result<T, LedgerError> {
+        validate_field(project_id)?;
+        self.with_owned_active_task_inner(
+            Some(project_id),
+            owner_id,
+            task_id,
+            generation,
+            expected_revision,
+            operation,
+        )
+    }
+
+    fn with_owned_active_task_inner<T>(
+        &self,
+        project_id: Option<&str>,
+        owner_id: &str,
+        task_id: &str,
+        generation: u64,
+        expected_revision: u64,
+        operation: impl FnOnce(&ActiveTask) -> Result<T, LedgerError>,
+    ) -> Result<T, LedgerError> {
         validate_field(owner_id)?;
         validate_field(task_id)?;
         self.with_locked(|file| {
             let state = read_state(file)?;
-            require_owner(&state, owner_id, task_id, generation, expected_revision)?;
-            let task = state.active.as_ref().ok_or(LedgerError::Stale)?;
+            let index = state.require_owner_slot(
+                project_id,
+                owner_id,
+                task_id,
+                generation,
+                expected_revision,
+            )?;
+            let task = &state.active[index].task;
             if task.phase == Phase::RecoveryRequired {
                 return Err(LedgerError::RecoveryRequired);
             }
@@ -708,17 +1097,54 @@ impl Ledger {
         expected_revision: u64,
         operation: impl FnOnce(&ActiveTask, bool) -> Result<T, LedgerError>,
     ) -> Result<T, LedgerError> {
+        self.with_reconcilable_active_task_inner(
+            None,
+            current_owner,
+            task_id,
+            generation,
+            expected_revision,
+            operation,
+        )
+    }
+
+    pub fn with_reconcilable_active_task_exact<T>(
+        &self,
+        project_id: &str,
+        current_owner: &str,
+        task_id: &str,
+        generation: u64,
+        expected_revision: u64,
+        operation: impl FnOnce(&ActiveTask, bool) -> Result<T, LedgerError>,
+    ) -> Result<T, LedgerError> {
+        validate_field(project_id)?;
+        self.with_reconcilable_active_task_inner(
+            Some(project_id),
+            current_owner,
+            task_id,
+            generation,
+            expected_revision,
+            operation,
+        )
+    }
+
+    fn with_reconcilable_active_task_inner<T>(
+        &self,
+        project_id: Option<&str>,
+        current_owner: &str,
+        task_id: &str,
+        generation: u64,
+        expected_revision: u64,
+        operation: impl FnOnce(&ActiveTask, bool) -> Result<T, LedgerError>,
+    ) -> Result<T, LedgerError> {
         validate_field(current_owner)?;
         validate_field(task_id)?;
         self.with_locked(|file| {
             let state = read_state(file)?;
-            let task = state.active.as_ref().ok_or(LedgerError::Stale)?;
-            if state.generation != generation
-                || state.revision != expected_revision
-                || task.task_id != task_id
-            {
+            if state.revision != expected_revision {
                 return Err(LedgerError::Stale);
             }
+            let index = state.active_slot_index(project_id, task_id, generation)?;
+            let task = &state.active[index].task;
             let same_owner = task.owner_id == current_owner;
             if !same_owner && !owner_has_exited(&task.owner_id) {
                 return Err(LedgerError::RecoveryRequired);
@@ -746,6 +1172,25 @@ impl Ledger {
         )
     }
 
+    pub fn cancel_reservation_exact(
+        &self,
+        project_id: &str,
+        owner_id: &str,
+        task_id: &str,
+        generation: u64,
+        expected_revision: u64,
+    ) -> Result<Snapshot, LedgerError> {
+        validate_field(project_id)?;
+        self.cancel_reservation_checked_exact(
+            project_id,
+            owner_id,
+            task_id,
+            generation,
+            expected_revision,
+            |_| Ok(()),
+        )
+    }
+
     /// Cancels a reservation only after the caller verifies the current
     /// document state under the same ledger lock.
     pub fn cancel_reservation_checked<F>(
@@ -759,23 +1204,76 @@ impl Ledger {
     where
         F: FnOnce(&ActiveTask) -> Result<(), LedgerError>,
     {
+        self.cancel_reservation_checked_inner(
+            None,
+            owner_id,
+            task_id,
+            generation,
+            expected_revision,
+            verify,
+        )
+    }
+
+    pub fn cancel_reservation_checked_exact<F>(
+        &self,
+        project_id: &str,
+        owner_id: &str,
+        task_id: &str,
+        generation: u64,
+        expected_revision: u64,
+        verify: F,
+    ) -> Result<Snapshot, LedgerError>
+    where
+        F: FnOnce(&ActiveTask) -> Result<(), LedgerError>,
+    {
+        validate_field(project_id)?;
+        self.cancel_reservation_checked_inner(
+            Some(project_id),
+            owner_id,
+            task_id,
+            generation,
+            expected_revision,
+            verify,
+        )
+    }
+
+    fn cancel_reservation_checked_inner<F>(
+        &self,
+        project_id: Option<&str>,
+        owner_id: &str,
+        task_id: &str,
+        generation: u64,
+        expected_revision: u64,
+        verify: F,
+    ) -> Result<Snapshot, LedgerError>
+    where
+        F: FnOnce(&ActiveTask) -> Result<(), LedgerError>,
+    {
+        validate_field(owner_id)?;
+        validate_field(task_id)?;
         self.with_locked_change(|file| {
             let mut state = read_state(file)?;
-            require_owner(&state, owner_id, task_id, generation, expected_revision)?;
-            let task = state.active.clone().ok_or(LedgerError::Stale)?;
+            let index = state.require_owner_slot(
+                project_id,
+                owner_id,
+                task_id,
+                generation,
+                expected_revision,
+            )?;
+            let task = state.active[index].task.clone();
             if !task.phase.is_reserved() {
                 return Err(LedgerError::CannotRelease);
             }
             verify(&task)?;
-            state.active = None;
+            state.active.remove(index);
             state.revision = next(state.revision)?;
             append(file, &state)?;
-            Ok((state.snapshot(), true))
+            Ok((state.released_snapshot(generation), true))
         })
     }
 
     /// Explicit human-confirmed completion/recovery exit. A task in
-    /// `waitingInput` or `recoveryRequired` can release the single main-task
+    /// `waitingInput` or `recoveryRequired` can release its exact main-task
     /// slot only after the caller has verified that no recorded process is
     /// still alive. For a previous backend owner, OS absence is rechecked while
     /// the ledger lock is held.
@@ -807,10 +1305,33 @@ impl Ledger {
         F: FnOnce(&ActiveTask) -> Result<(), LedgerError>,
     {
         self.release_completed_or_recovered_inner(
-            new_owner,
-            task_id,
-            generation,
-            expected_revision,
+            SlotTarget::new(None, new_owner, task_id, generation, expected_revision),
+            verify,
+            append,
+        )
+    }
+
+    pub fn release_completed_or_recovered_checked_exact<F>(
+        &self,
+        project_id: &str,
+        new_owner: &str,
+        task_id: &str,
+        generation: u64,
+        expected_revision: u64,
+        verify: F,
+    ) -> Result<Snapshot, LedgerError>
+    where
+        F: FnOnce(&ActiveTask) -> Result<(), LedgerError>,
+    {
+        validate_field(project_id)?;
+        self.release_completed_or_recovered_inner(
+            SlotTarget::new(
+                Some(project_id),
+                new_owner,
+                task_id,
+                generation,
+                expected_revision,
+            ),
             verify,
             append,
         )
@@ -829,10 +1350,38 @@ impl Ledger {
         F: FnOnce(&ActiveTask) -> Result<(), LedgerError>,
     {
         self.release_completed_or_recovered_inner(
-            new_owner,
-            task_id,
-            generation,
-            expected_revision,
+            SlotTarget::new(None, new_owner, task_id, generation, expected_revision),
+            verify,
+            |_, _| {
+                Err(LedgerError::Io(std::io::Error::other(
+                    "injected ledger append failure",
+                )))
+            },
+        )
+    }
+
+    #[cfg(feature = "test-faults")]
+    pub fn release_completed_or_recovered_checked_with_append_failure_exact<F>(
+        &self,
+        project_id: &str,
+        new_owner: &str,
+        task_id: &str,
+        generation: u64,
+        expected_revision: u64,
+        verify: F,
+    ) -> Result<Snapshot, LedgerError>
+    where
+        F: FnOnce(&ActiveTask) -> Result<(), LedgerError>,
+    {
+        validate_field(project_id)?;
+        self.release_completed_or_recovered_inner(
+            SlotTarget::new(
+                Some(project_id),
+                new_owner,
+                task_id,
+                generation,
+                expected_revision,
+            ),
             verify,
             |_, _| {
                 Err(LedgerError::Io(std::io::Error::other(
@@ -844,10 +1393,7 @@ impl Ledger {
 
     fn release_completed_or_recovered_inner<F, A>(
         &self,
-        new_owner: &str,
-        task_id: &str,
-        generation: u64,
-        expected_revision: u64,
+        target: SlotTarget<'_>,
         verify: F,
         append_state: A,
     ) -> Result<Snapshot, LedgerError>
@@ -855,28 +1401,34 @@ impl Ledger {
         F: FnOnce(&ActiveTask) -> Result<(), LedgerError>,
         A: FnOnce(&mut File, &LedgerState) -> Result<(), LedgerError>,
     {
-        validate_field(new_owner)?;
+        validate_field(target.owner_id)?;
+        validate_field(target.task_id)?;
         self.with_locked_change(|file| {
             let mut state = read_state(file)?;
-            let task = state.active.clone().ok_or(LedgerError::Stale)?;
-            if state.generation != generation
-                || state.revision != expected_revision
-                || task.task_id != task_id
-                || !matches!(
-                    task.phase,
-                    Phase::WaitingInput | Phase::RecoveryRequired | Phase::RecoveredReserved
-                )
-            {
+            if state.revision != target.revision {
                 return Err(LedgerError::CannotRelease);
             }
-            if task.owner_id != new_owner && !owner_has_exited(&task.owner_id) {
+            let index = state
+                .active_slot_index(target.project_id, target.task_id, target.generation)
+                .map_err(|error| match error {
+                    LedgerError::Stale => LedgerError::CannotRelease,
+                    other => other,
+                })?;
+            let task = state.active[index].task.clone();
+            if !matches!(
+                task.phase,
+                Phase::WaitingInput | Phase::RecoveryRequired | Phase::RecoveredReserved
+            ) {
+                return Err(LedgerError::CannotRelease);
+            }
+            if task.owner_id != target.owner_id && !owner_has_exited(&task.owner_id) {
                 return Err(LedgerError::RecoveryRequired);
             }
             verify(&task)?;
-            state.active = None;
+            state.active.remove(index);
             state.revision = next(state.revision)?;
             append_state(file, &state)?;
-            Ok((state.snapshot(), true))
+            Ok((state.released_snapshot(target.generation), true))
         })
     }
 
@@ -901,6 +1453,23 @@ impl Ledger {
         )
     }
 
+    pub fn recover_reservation_exact(
+        &self,
+        project_id: &str,
+        new_owner: &str,
+        task_id: &str,
+        generation: u64,
+        revision: u64,
+        release: bool,
+    ) -> Result<Snapshot, LedgerError> {
+        validate_field(project_id)?;
+        self.recover_with_inner(
+            SlotTarget::new(Some(project_id), new_owner, task_id, generation, revision),
+            release,
+            owner_has_exited,
+        )
+    }
+
     /// Recovers or releases an untouched reservation after the caller verifies
     /// its document under the same ledger lock.
     pub fn recover_reservation_checked<F>(
@@ -915,11 +1484,8 @@ impl Ledger {
     where
         F: FnOnce(&ActiveTask) -> Result<(), LedgerError>,
     {
-        self.recover_with_checked(
-            new_owner,
-            task_id,
-            generation,
-            revision,
+        self.recover_with_checked_inner(
+            SlotTarget::new(None, new_owner, task_id, generation, revision),
             release,
             |active| {
                 if active.owner_id == new_owner || !owner_has_exited(&active.owner_id) {
@@ -928,6 +1494,32 @@ impl Ledger {
                 verify(active)
             },
         )
+    }
+
+    pub fn recover_reservation_checked_exact<F>(
+        &self,
+        target: ActiveTaskTarget<'_>,
+        release: bool,
+        verify: F,
+    ) -> Result<Snapshot, LedgerError>
+    where
+        F: FnOnce(&ActiveTask) -> Result<(), LedgerError>,
+    {
+        validate_field(target.project_id)?;
+        let owner_id = target.owner_id;
+        let slot = SlotTarget::new(
+            Some(target.project_id),
+            target.owner_id,
+            target.task_id,
+            target.generation,
+            target.revision,
+        );
+        self.recover_with_checked_inner(slot, release, |active| {
+            if active.owner_id == owner_id || !owner_has_exited(&active.owner_id) {
+                return Err(LedgerError::RecoveryRequired);
+            }
+            verify(active)
+        })
     }
 
     fn recover_with(
@@ -939,55 +1531,62 @@ impl Ledger {
         release: bool,
         stopped: impl FnOnce(&str) -> bool,
     ) -> Result<Snapshot, LedgerError> {
-        self.recover_with_checked(
-            new_owner,
-            task_id,
-            generation,
-            revision,
+        self.recover_with_inner(
+            SlotTarget::new(None, new_owner, task_id, generation, revision),
             release,
-            |active| {
-                if active.owner_id == new_owner || !stopped(&active.owner_id) {
-                    Err(LedgerError::RecoveryRequired)
-                } else {
-                    Ok(())
-                }
-            },
+            stopped,
         )
     }
 
-    fn recover_with_checked(
+    fn recover_with_inner(
         &self,
-        new_owner: &str,
-        task_id: &str,
-        generation: u64,
-        revision: u64,
+        target: SlotTarget<'_>,
+        release: bool,
+        stopped: impl FnOnce(&str) -> bool,
+    ) -> Result<Snapshot, LedgerError> {
+        let owner_id = target.owner_id;
+        self.recover_with_checked_inner(target, release, |active| {
+            if active.owner_id == owner_id || !stopped(&active.owner_id) {
+                Err(LedgerError::RecoveryRequired)
+            } else {
+                Ok(())
+            }
+        })
+    }
+
+    fn recover_with_checked_inner(
+        &self,
+        target: SlotTarget<'_>,
         release: bool,
         check: impl FnOnce(&ActiveTask) -> Result<(), LedgerError>,
     ) -> Result<Snapshot, LedgerError> {
-        validate_field(new_owner)?;
+        validate_field(target.owner_id)?;
+        validate_field(target.task_id)?;
         self.with_locked_change(|file| {
             let mut state = read_state(file)?;
-            let old = state.active.clone().ok_or(LedgerError::Stale)?;
-            if state.generation != generation
-                || state.revision != revision
-                || old.task_id != task_id
-            {
+            if state.revision != target.revision {
                 return Err(LedgerError::Stale);
             }
+            let index =
+                state.active_slot_index(target.project_id, target.task_id, target.generation)?;
+            let old = state.active[index].task.clone();
             if !old.phase.is_reserved() {
                 return Err(LedgerError::CannotRelease);
             }
             check(&old)?;
             if release {
-                state.active = None;
+                state.active.remove(index);
+                state.revision = next(state.revision)?;
+                append(file, &state)?;
+                Ok((state.released_snapshot(target.generation), true))
             } else {
-                let task = state.active.as_mut().ok_or(LedgerError::Stale)?;
-                task.owner_id = new_owner.into();
+                let task = &mut state.active[index].task;
+                task.owner_id = target.owner_id.into();
                 task.phase = Phase::RecoveredReserved;
+                state.revision = next(state.revision)?;
+                append(file, &state)?;
+                Ok((state.snapshot_at(index), true))
             }
-            state.revision = next(state.revision)?;
-            append(file, &state)?;
-            Ok((state.snapshot(), true))
         })
     }
 
@@ -1003,7 +1602,7 @@ impl Ledger {
     ) -> Result<T, LedgerError> {
         let (value, changed) = {
             let _guard = self.operation_guard(false)?;
-            self.with_data_locked(operation)?
+            self.with_data_locked_change(operation)?
         };
         if changed {
             self.notify_change();
@@ -1015,8 +1614,7 @@ impl Ledger {
         &self,
         operation: impl FnOnce(&mut File) -> Result<T, LedgerError>,
     ) -> Result<T, LedgerError> {
-        let _guard = self.operation_guard(false)?;
-        self.with_data_locked(operation)
+        self.with_locked_without_compaction(operation)
     }
 
     fn with_locked_without_compaction<T>(
@@ -1070,25 +1668,40 @@ impl Ledger {
         validate_file_path(&self.path)?;
         let mut file = OpenOptions::new().read(true).write(true).open(&self.path)?;
         lock(&file)?;
+        let _ = read_state(&mut file)?;
+        let data = DataGuard(&mut file);
+        operation(data.0)
+    }
+
+    fn with_data_locked_change<T>(
+        &self,
+        operation: impl FnOnce(&mut File) -> Result<(T, bool), LedgerError>,
+    ) -> Result<(T, bool), LedgerError> {
+        journal::recover_interrupted(&self.path)?;
+        validate_file_path(&self.path)?;
+        let mut file = OpenOptions::new().read(true).write(true).open(&self.path)?;
+        lock(&file)?;
         let current = read_state(&mut file)?;
         file.seek(SeekFrom::Start(0))?;
-        let mut header = vec![0_u8; LEGACY_HEADER.len()];
+        let mut header = vec![0_u8; HEADER.len()];
         file.read_exact(&mut header)?;
-        let needs_migration = header == LEGACY_HEADER;
+        let needs_migration = header != HEADER;
         let file_len = file.metadata()?.len();
         if needs_migration || file_len.saturating_add(COMPACT_MARGIN) > MAX_BYTES {
             let mut compacted = HEADER.to_vec();
-            compacted.extend_from_slice(record(&current).as_bytes());
+            if current.revision != 0 {
+                compacted.extend_from_slice(record(&current).as_bytes());
+            }
             drop(file);
             journal::replace_and_archive(&self.path, &compacted)?;
             file = OpenOptions::new().read(true).write(true).open(&self.path)?;
             lock(&file)?;
         }
         let data = DataGuard(&mut file);
-        // All operations acquire guard then data, in that order. Compaction
-        // archives the prior journal and atomically installs one verified
-        // snapshot before the next mutation. Process exit releases locks, not
-        // durable occupancy.
+        // All operations acquire guard then data, in that order. Only a write
+        // path migrates v1/v2 or compacts a near-limit journal, archiving the
+        // prior file and atomically installing one verified v3 snapshot before
+        // the mutation. Process exit releases locks, not durable occupancy.
         operation(data.0)
     }
 }
@@ -1518,6 +2131,181 @@ mod tests {
     }
 
     #[test]
+    fn exact_slot_tickets_isolate_other_active_tasks() {
+        let ledger = fresh();
+        ledger.set_max_active_main_tasks(0, 3).unwrap();
+        ledger.claim("a", "project-a", "owner-a").unwrap();
+        ledger.claim("b", "project-b", "owner-b").unwrap();
+        let before = ledger.full_snapshot().unwrap();
+        let bytes = fs::read(&ledger.path).unwrap();
+
+        let exact = ledger.active_snapshot_exact("project-a", "a", 1).unwrap();
+        assert_eq!(exact.revision, before.revision);
+        assert_eq!(exact.active.unwrap().project_id, "project-a");
+        assert!(matches!(
+            ledger.active_snapshot_exact("wrong-project", "a", 1),
+            Err(LedgerError::Stale)
+        ));
+        assert!(matches!(
+            ledger.set_phase_exact(
+                "wrong-project",
+                "owner-a",
+                "a",
+                1,
+                before.revision,
+                Phase::Running,
+            ),
+            Err(LedgerError::Stale)
+        ));
+        assert!(matches!(
+            ledger.set_phase_exact(
+                "project-a",
+                "owner-b",
+                "a",
+                1,
+                before.revision,
+                Phase::Running,
+            ),
+            Err(LedgerError::RecoveryRequired)
+        ));
+        assert!(matches!(
+            ledger.set_phase_exact(
+                "project-a",
+                "owner-a",
+                "a",
+                2,
+                before.revision,
+                Phase::Running,
+            ),
+            Err(LedgerError::Stale)
+        ));
+        assert!(matches!(
+            ledger.set_phase_exact(
+                "project-a",
+                "owner-a",
+                "a",
+                1,
+                before.revision - 1,
+                Phase::Running,
+            ),
+            Err(LedgerError::Stale)
+        ));
+        assert_eq!(ledger.full_snapshot().unwrap(), before);
+        assert_eq!(fs::read(&ledger.path).unwrap(), bytes);
+
+        let a_running = ledger
+            .set_phase_exact(
+                "project-a",
+                "owner-a",
+                "a",
+                1,
+                before.revision,
+                Phase::Running,
+            )
+            .unwrap();
+        assert_eq!(a_running.active.unwrap().phase, Phase::Running);
+        let after_a = ledger.full_snapshot().unwrap();
+        assert_eq!(after_a.active_tasks[0].task.phase, Phase::Running);
+        assert_eq!(after_a.active_tasks[1], before.active_tasks[1]);
+
+        let b_running = ledger
+            .set_phase_exact(
+                "project-b",
+                "owner-b",
+                "b",
+                2,
+                after_a.revision,
+                Phase::Running,
+            )
+            .unwrap();
+        assert_eq!(b_running.active.unwrap().phase, Phase::Running);
+        let after_b = ledger.full_snapshot().unwrap();
+        assert_eq!(after_b.active_tasks[0].task.phase, Phase::Running);
+        assert_eq!(after_b.active_tasks[1].task.phase, Phase::Running);
+
+        let waiting = ledger
+            .set_phase_exact(
+                "project-a",
+                "owner-a",
+                "a",
+                1,
+                after_b.revision,
+                Phase::WaitingInput,
+            )
+            .unwrap();
+        let released = ledger
+            .release_completed_or_recovered_checked_exact(
+                "project-a",
+                "owner-a",
+                "a",
+                1,
+                waiting.revision,
+                |active| {
+                    assert_eq!(active.task_id, "a");
+                    assert_eq!(active.project_id, "project-a");
+                    assert_eq!(active.phase, Phase::WaitingInput);
+                    Ok(())
+                },
+            )
+            .unwrap();
+        assert!(released.active.is_none());
+        assert_eq!(released.generation, 1);
+        let after_release = ledger.full_snapshot().unwrap();
+        assert_eq!(after_release.active_tasks.len(), 1);
+        assert_eq!(after_release.active_tasks[0].task.task_id, "b");
+        assert_eq!(after_release.active_tasks[0].task.phase, Phase::Running);
+
+        let added = ledger.claim("c", "project-c", "owner-c").unwrap();
+        assert_eq!(added.generation, 3);
+        let present = ledger.full_snapshot().unwrap();
+        assert_eq!(present.active_tasks.len(), 2);
+        let present_bytes = fs::read(&ledger.path).unwrap();
+        assert!(matches!(
+            ledger.cancel_reservation_exact("wrong-project", "owner-c", "c", 3, present.revision,),
+            Err(LedgerError::Stale)
+        ));
+        assert!(matches!(
+            ledger.cancel_reservation_exact("project-c", "owner-other", "c", 3, present.revision,),
+            Err(LedgerError::RecoveryRequired)
+        ));
+        assert_eq!(ledger.full_snapshot().unwrap(), present);
+        assert_eq!(fs::read(&ledger.path).unwrap(), present_bytes);
+
+        let cancelled = ledger
+            .cancel_reservation_exact("project-c", "owner-c", "c", 3, present.revision)
+            .unwrap();
+        assert!(cancelled.active.is_none());
+        let only_b = ledger.full_snapshot().unwrap();
+        assert_eq!(only_b.active_tasks.len(), 1);
+        assert_eq!(only_b.active_tasks[0].task.task_id, "b");
+        assert_eq!(only_b.active_tasks[0].generation, 2);
+        assert_eq!(
+            ledger
+                .with_owned_active_task_exact(
+                    "project-b",
+                    "owner-b",
+                    "b",
+                    2,
+                    only_b.revision,
+                    |task| Ok(task.phase),
+                )
+                .unwrap(),
+            Phase::Running
+        );
+        assert!(matches!(
+            ledger.with_owned_active_task_exact(
+                "wrong-project",
+                "owner-b",
+                "b",
+                2,
+                only_b.revision,
+                |_| Ok(()),
+            ),
+            Err(LedgerError::Stale)
+        ));
+    }
+
+    #[test]
     fn checked_cancel_and_active_task_hold_ledger_lock_and_defer_notification() {
         let (sender, receiver) = std::sync::mpsc::sync_channel(1);
         let ledger = Ledger::at(&fresh_path())
@@ -1571,28 +2359,36 @@ mod tests {
         let claimed = ledger.claim("task-1", "project-1", "old").unwrap();
         let checked = std::cell::Cell::new(false);
         let failed = ledger
-            .recover_with_checked("new", "task-1", 1, claimed.revision, true, |active| {
-                checked.set(true);
-                assert_eq!(active.owner_id, "old");
-                assert!(matches!(
-                    ledger.snapshot(),
-                    Err(LedgerError::LockUnavailable)
-                ));
-                Err(LedgerError::DocumentGate)
-            })
+            .recover_with_checked_inner(
+                SlotTarget::new(None, "new", "task-1", 1, claimed.revision),
+                true,
+                |active| {
+                    checked.set(true);
+                    assert_eq!(active.owner_id, "old");
+                    assert!(matches!(
+                        ledger.snapshot(),
+                        Err(LedgerError::LockUnavailable)
+                    ));
+                    Err(LedgerError::DocumentGate)
+                },
+            )
             .unwrap_err();
         assert!(matches!(failed, LedgerError::DocumentGate));
         assert!(checked.get());
         assert_eq!(ledger.snapshot().unwrap(), claimed);
 
         let released = ledger
-            .recover_with_checked("new", "task-1", 1, claimed.revision, true, |_| {
-                assert!(matches!(
-                    ledger.snapshot(),
-                    Err(LedgerError::LockUnavailable)
-                ));
-                Ok(())
-            })
+            .recover_with_checked_inner(
+                SlotTarget::new(None, "new", "task-1", 1, claimed.revision),
+                true,
+                |_| {
+                    assert!(matches!(
+                        ledger.snapshot(),
+                        Err(LedgerError::LockUnavailable)
+                    ));
+                    Ok(())
+                },
+            )
             .unwrap();
         assert!(released.active.is_none());
         assert_eq!(released.revision, claimed.revision + 1);
@@ -1619,7 +2415,7 @@ mod tests {
     fn unknown_empty_and_corrupt_data_fail_closed_without_repair() {
         for bytes in [
             Vec::new(),
-            b"AGENTTERM_TASK_LEDGER\t3\n".to_vec(),
+            b"AGENTTERM_TASK_LEDGER\t4\n".to_vec(),
             [HEADER, b"partial record"].concat(),
             [HEADER, b"1\t1\tidle\t\t\t\t0000000000000000\n"].concat(),
         ] {
@@ -1629,6 +2425,73 @@ mod tests {
             assert!(matches!(ledger.initialize(), Err(LedgerError::InvalidData)));
             assert!(matches!(
                 ledger.claim("a", "one", "owner"),
+                Err(LedgerError::InvalidData)
+            ));
+            assert_eq!(fs::read(&path).unwrap(), bytes);
+        }
+    }
+
+    #[test]
+    fn invalid_v3_capacity_and_slot_identity_fail_closed_without_rewrite() {
+        let slot = |task_id: &str, generation: u64| ActiveTaskSlot {
+            task: ActiveTask {
+                task_id: task_id.into(),
+                project_id: "project".into(),
+                owner_id: "owner".into(),
+                phase: Phase::Reserved,
+            },
+            generation,
+        };
+        let states = vec![
+            LedgerState {
+                revision: 1,
+                generation: 0,
+                max_active_main_tasks: 0,
+                active: Vec::new(),
+                queue: Vec::new(),
+            },
+            LedgerState {
+                revision: 1,
+                generation: 0,
+                max_active_main_tasks: MAX_ACTIVE_MAIN_TASKS + 1,
+                active: Vec::new(),
+                queue: Vec::new(),
+            },
+            LedgerState {
+                revision: 1,
+                generation: 2,
+                max_active_main_tasks: 1,
+                active: vec![slot("a", 1), slot("b", 2)],
+                queue: Vec::new(),
+            },
+            LedgerState {
+                revision: 1,
+                generation: 2,
+                max_active_main_tasks: 2,
+                active: vec![slot("a", 1), slot("a", 2)],
+                queue: Vec::new(),
+            },
+            LedgerState {
+                revision: 1,
+                generation: 2,
+                max_active_main_tasks: 2,
+                active: vec![slot("a", 1), slot("b", 1)],
+                queue: Vec::new(),
+            },
+        ];
+        for state in states {
+            let mut bytes = HEADER.to_vec();
+            bytes.extend_from_slice(record(&state).as_bytes());
+            let path = fresh_path();
+            fs::write(&path, &bytes).unwrap();
+            let ledger = Ledger::at(&path).unwrap();
+            assert!(matches!(ledger.initialize(), Err(LedgerError::InvalidData)));
+            assert!(matches!(
+                ledger.full_snapshot(),
+                Err(LedgerError::InvalidData)
+            ));
+            assert!(matches!(
+                ledger.claim("new-task", "project", "owner"),
                 Err(LedgerError::InvalidData)
             ));
             assert_eq!(fs::read(&path).unwrap(), bytes);
@@ -1653,6 +2516,28 @@ mod tests {
     }
 
     #[test]
+    fn partial_append_after_multi_slot_claims_fails_closed() {
+        let ledger = fresh();
+        ledger.set_max_active_main_tasks(0, 2).unwrap();
+        ledger.claim("a", "one", "owner-a").unwrap();
+        ledger.claim("b", "two", "owner-b").unwrap();
+        OpenOptions::new()
+            .append(true)
+            .open(&ledger.path)
+            .unwrap()
+            .write_all(b"4\t")
+            .unwrap();
+        assert!(matches!(
+            ledger.full_snapshot(),
+            Err(LedgerError::InvalidData)
+        ));
+        assert!(matches!(
+            ledger.claim("c", "three", "owner-c"),
+            Err(LedgerError::InvalidData)
+        ));
+    }
+
+    #[test]
     fn checksum_and_transition_corruption_are_detected() {
         let ledger = fresh();
         let original = ledger.claim("a", "one", "owner").unwrap();
@@ -1660,7 +2545,11 @@ mod tests {
         let invalid = LedgerState {
             revision: 2,
             generation: 2,
-            active: original.active,
+            max_active_main_tasks: 1,
+            active: vec![ActiveTaskSlot {
+                task: original.active.unwrap(),
+                generation: original.generation,
+            }],
             queue: Vec::new(),
         };
         OpenOptions::new()
@@ -1744,6 +2633,88 @@ mod tests {
         assert_eq!(ledger.snapshot().unwrap().revision, 1);
     }
 
+    #[test]
+    fn capacity_defaults_persists_and_uses_revision_cas() {
+        let path = fresh_path();
+        let ledger = Ledger::at(&path).unwrap();
+        ledger.initialize().unwrap();
+        let initial = ledger.full_snapshot().unwrap();
+        assert_eq!(initial.max_active_main_tasks, DEFAULT_MAX_ACTIVE_MAIN_TASKS);
+        assert_eq!(ledger.max_active_main_tasks().unwrap(), 1);
+
+        let original_bytes = fs::read(&path).unwrap();
+        assert!(matches!(
+            ledger.set_max_active_main_tasks(0, 0),
+            Err(LedgerError::InvalidInput)
+        ));
+        assert!(matches!(
+            ledger.set_max_active_main_tasks(0, MAX_ACTIVE_MAIN_TASKS + 1),
+            Err(LedgerError::InvalidInput)
+        ));
+        assert!(matches!(
+            ledger.set_max_active_main_tasks(1, 2),
+            Err(LedgerError::Stale)
+        ));
+        assert_eq!(fs::read(&path).unwrap(), original_bytes);
+
+        let maximum = ledger
+            .set_max_active_main_tasks(initial.revision, MAX_ACTIVE_MAIN_TASKS)
+            .unwrap();
+        assert_eq!(maximum.revision, initial.revision + 1);
+        assert_eq!(maximum.max_active_main_tasks, MAX_ACTIVE_MAIN_TASKS);
+        assert_eq!(
+            Ledger::at(&path).unwrap().max_active_main_tasks().unwrap(),
+            MAX_ACTIVE_MAIN_TASKS
+        );
+
+        let maximum_bytes = fs::read(&path).unwrap();
+        let same = ledger
+            .set_max_active_main_tasks(maximum.revision, MAX_ACTIVE_MAIN_TASKS)
+            .unwrap();
+        assert_eq!(same, maximum);
+        assert_eq!(fs::read(&path).unwrap(), maximum_bytes);
+
+        let two = ledger.set_max_active_main_tasks(same.revision, 2).unwrap();
+        assert_eq!(two.max_active_main_tasks, 2);
+        assert_eq!(Ledger::at(&path).unwrap().full_snapshot().unwrap(), two);
+
+        let first = ledger.claim("a", "shared-project", "owner-a").unwrap();
+        assert_eq!((first.revision, first.generation), (3, 1));
+        assert!(matches!(
+            ledger.claim("a", "other-project", "owner-other"),
+            Err(LedgerError::ActiveTaskConflict)
+        ));
+        let second = ledger.claim("b", "shared-project", "owner-b").unwrap();
+        assert_eq!((second.revision, second.generation), (4, 2));
+
+        let full = ledger.full_snapshot().unwrap();
+        assert_eq!(full.max_active_main_tasks, 2);
+        assert_eq!(full.generation, 2);
+        assert!(full.active.is_none());
+        assert_eq!(full.active_tasks.len(), 2);
+        assert_eq!(full.active_tasks[0].task.task_id, "a");
+        assert_eq!(full.active_tasks[0].generation, 1);
+        assert_eq!(full.active_tasks[1].task.task_id, "b");
+        assert_eq!(full.active_tasks[1].generation, 2);
+        assert_eq!(full.active_tasks[0].task.project_id, "shared-project");
+        assert_eq!(full.active_tasks[1].task.project_id, "shared-project");
+        assert!(matches!(
+            ledger.snapshot(),
+            Err(LedgerError::MultipleActiveTasks)
+        ));
+
+        let active_bytes = fs::read(&path).unwrap();
+        assert!(matches!(
+            ledger.set_max_active_main_tasks(full.revision, 1),
+            Err(LedgerError::CapacityBelowActive)
+        ));
+        assert_eq!(fs::read(&path).unwrap(), active_bytes);
+        assert!(matches!(
+            ledger.claim("c", "shared-project", "owner-c"),
+            Err(LedgerError::Occupied)
+        ));
+    }
+
     // These subprocess entry points are ignored in the ordinary suite and
     // invoked by the tests below. They create files only in an existing folder.
     #[test]
@@ -1751,7 +2722,11 @@ mod tests {
     fn process_claim_helper() {
         let path = PathBuf::from(std::env::var_os("AGENTTERM_LEDGER_PROCESS_PATH").unwrap());
         let ledger = Ledger::at(&path).unwrap();
-        let result = ledger.claim("child", "child-project", &std::process::id().to_string());
+        let task_id =
+            std::env::var("AGENTTERM_LEDGER_PROCESS_TASK").unwrap_or_else(|_| "child".to_string());
+        let project_id = std::env::var("AGENTTERM_LEDGER_PROCESS_PROJECT")
+            .unwrap_or_else(|_| "child-project".to_string());
+        let result = ledger.claim(&task_id, &project_id, &std::process::id().to_string());
         std::process::exit(match result {
             Ok(_) => 0,
             Err(LedgerError::Occupied | LedgerError::LockUnavailable) => 21,
@@ -1769,6 +2744,18 @@ mod tests {
             .unwrap()
     }
 
+    fn capacity_child(path: &Path, task_id: &str) -> std::process::Child {
+        Command::new(std::env::current_exe().unwrap())
+            .args(["--ignored", "process_claim_helper", "--test-threads=1"])
+            .env("AGENTTERM_LEDGER_PROCESS_PATH", path)
+            .env("AGENTTERM_LEDGER_PROCESS_TASK", task_id)
+            .env("AGENTTERM_LEDGER_PROCESS_PROJECT", "shared-project")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap()
+    }
+
     #[test]
     fn multiple_processes_cannot_reserve_two_tasks() {
         let ledger = fresh();
@@ -1780,6 +2767,51 @@ mod tests {
         assert_eq!(codes.iter().filter(|&&code| code == 0).count(), 1);
         assert!(codes.iter().all(|code| [0, 21].contains(code)));
         assert_eq!(ledger.snapshot().unwrap().revision, 1);
+    }
+
+    #[test]
+    fn multiple_processes_do_not_exceed_multi_slot_capacity() {
+        let ledger = fresh();
+        ledger.set_max_active_main_tasks(0, 3).unwrap();
+        let mut children: Vec<_> = (0..8)
+            .map(|index| capacity_child(&ledger.path, &format!("child-{index}")))
+            .collect();
+        let codes: Vec<_> = children
+            .iter_mut()
+            .map(|child| child.wait().unwrap().code().unwrap())
+            .collect();
+        let successes = codes.iter().filter(|&&code| code == 0).count();
+        assert!(successes <= 3);
+        assert!(codes.iter().all(|code| [0, 21].contains(code)));
+
+        let after_children = ledger.full_snapshot().unwrap();
+        assert_eq!(after_children.active_tasks.len(), successes);
+        assert!(
+            after_children
+                .active_tasks
+                .iter()
+                .enumerate()
+                .all(|(index, slot)| after_children.active_tasks[index + 1..]
+                    .iter()
+                    .all(|other| other.generation != slot.generation
+                        && other.task.task_id != slot.task.task_id))
+        );
+
+        for index in successes..3 {
+            ledger
+                .claim(
+                    &format!("parent-fill-{index}"),
+                    "shared-project",
+                    &format!("parent-owner-{index}"),
+                )
+                .unwrap();
+        }
+        let full = ledger.full_snapshot().unwrap();
+        assert_eq!(full.active_tasks.len(), 3);
+        assert!(matches!(
+            ledger.claim("overflow", "shared-project", "overflow-owner"),
+            Err(LedgerError::Occupied)
+        ));
     }
 
     #[test]
@@ -1950,6 +2982,86 @@ mod tests {
     }
 
     #[test]
+    fn pid_reuse_blocks_live_slot_and_exact_recovery_only_changes_target() {
+        let source = fresh();
+        let mut process = child(&source.path);
+        let pid = process.id();
+        assert!(process.wait().unwrap().success());
+        assert!(owner_has_exited(&format!("{pid}-1")));
+
+        let ledger = fresh();
+        ledger.set_max_active_main_tasks(0, 2).unwrap();
+        let dead_owner = format!("{pid}-1");
+        let first = ledger
+            .claim("recover-me", "project-a", &dead_owner)
+            .unwrap();
+        let live_owner = format!("{}-1", std::process::id());
+        let second = ledger.claim("keep-live", "project-b", &live_owner).unwrap();
+        let before = ledger.full_snapshot().unwrap();
+
+        assert!(matches!(
+            ledger.recover_reservation_exact(
+                "wrong-project",
+                "new-owner",
+                "recover-me",
+                first.generation,
+                before.revision,
+                false,
+            ),
+            Err(LedgerError::Stale)
+        ));
+        assert!(matches!(
+            ledger.recover_reservation_exact(
+                "project-b",
+                "new-owner",
+                "keep-live",
+                second.generation,
+                before.revision,
+                false,
+            ),
+            Err(LedgerError::RecoveryRequired)
+        ));
+        assert_eq!(ledger.full_snapshot().unwrap(), before);
+
+        let recovered = ledger
+            .recover_reservation_exact(
+                "project-a",
+                "new-owner",
+                "recover-me",
+                first.generation,
+                before.revision,
+                false,
+            )
+            .unwrap();
+        assert_eq!(recovered.generation, 1);
+        let recovered_active = recovered.active.unwrap();
+        assert_eq!(recovered_active.owner_id, "new-owner");
+        assert_eq!(recovered_active.phase, Phase::RecoveredReserved);
+        let after_recovery = ledger.full_snapshot().unwrap();
+        assert_eq!(after_recovery.active_tasks.len(), 2);
+        assert_eq!(after_recovery.active_tasks[0].task.owner_id, "new-owner");
+        assert_eq!(
+            after_recovery.active_tasks[0].task.phase,
+            Phase::RecoveredReserved
+        );
+        assert_eq!(after_recovery.active_tasks[1], before.active_tasks[1]);
+
+        ledger
+            .cancel_reservation_exact(
+                "project-a",
+                "new-owner",
+                "recover-me",
+                1,
+                after_recovery.revision,
+            )
+            .unwrap();
+        let only_live = ledger.full_snapshot().unwrap();
+        assert_eq!(only_live.active_tasks.len(), 1);
+        assert_eq!(only_live.active_tasks[0].task.task_id, "keep-live");
+        assert_eq!(only_live.active_tasks[0].task.owner_id, live_owner);
+    }
+
+    #[test]
     fn recovery_corruption_and_stale_versions_preserve_original_bytes() {
         let ledger = fresh();
         ledger.claim("task", "project", "old").unwrap();
@@ -1984,7 +3096,8 @@ mod tests {
         let invalid = LedgerState {
             revision: queued.revision + 1,
             generation: queued.generation + 1,
-            active: None,
+            max_active_main_tasks: 1,
+            active: Vec::new(),
             queue: queued.queue.clone(),
         };
         OpenOptions::new()
@@ -2015,6 +3128,59 @@ mod tests {
             .unwrap();
         assert!(cancelled.queue.is_empty());
         assert_eq!(ledger.queue_snapshot().unwrap(), cancelled);
+    }
+
+    #[test]
+    fn repeated_running_phase_updates_preserve_other_slots_and_queue() {
+        let single = fresh();
+        let claimed = single.claim("task-a", "project-a", "owner-a").unwrap();
+        let running = single
+            .set_phase("owner-a", "task-a", 1, claimed.revision, Phase::Running)
+            .unwrap();
+        let repeated = single
+            .set_phase("owner-a", "task-a", 1, running.revision, Phase::Running)
+            .unwrap();
+        assert_eq!(repeated.revision, running.revision + 1);
+        assert_eq!(repeated.active.as_ref().unwrap().phase, Phase::Running);
+        assert_eq!(single.snapshot().unwrap(), repeated);
+
+        let multi = fresh();
+        multi.set_max_active_main_tasks(0, 2).unwrap();
+        multi.claim("task-a", "project-a", "owner-a").unwrap();
+        multi.claim("task-b", "project-b", "owner-b").unwrap();
+        let queued = multi
+            .enqueue("task-c", "project-c", "request-c", "queued")
+            .unwrap();
+        let running_a = multi
+            .set_phase_exact(
+                "project-a",
+                "owner-a",
+                "task-a",
+                1,
+                queued.revision,
+                Phase::Running,
+            )
+            .unwrap();
+        let before_repeat = multi.full_snapshot().unwrap();
+        let repeated_a = multi
+            .set_phase_exact(
+                "project-a",
+                "owner-a",
+                "task-a",
+                1,
+                running_a.revision,
+                Phase::Running,
+            )
+            .unwrap();
+        assert_eq!(repeated_a.revision, running_a.revision + 1);
+        assert_eq!(repeated_a.active.unwrap().phase, Phase::Running);
+        let after_repeat = multi.full_snapshot().unwrap();
+        assert_eq!(after_repeat.active_tasks.len(), 2);
+        assert_eq!(after_repeat.queue.len(), 1);
+        assert_eq!(after_repeat.active_tasks[0].task.phase, Phase::Running);
+        assert_eq!(after_repeat.active_tasks[1], before_repeat.active_tasks[1]);
+        assert_eq!(after_repeat.queue, before_repeat.queue);
+        assert_eq!(after_repeat.max_active_main_tasks, 2);
     }
 
     #[test]
@@ -2056,7 +3222,8 @@ mod tests {
         let state = LedgerState {
             revision: 1,
             generation: 0,
-            active: None,
+            max_active_main_tasks: 1,
+            active: Vec::new(),
             queue: vec![QueuedTask {
                 task_id: "legacy-task".into(),
                 project_id: "project".into(),
@@ -2068,14 +3235,96 @@ mod tests {
         let mut bytes = LEGACY_HEADER.to_vec();
         bytes.extend_from_slice(record_v1(&state).as_bytes());
         fs::write(&path, bytes).unwrap();
+        let legacy_bytes = fs::read(&path).unwrap();
         let before = ledger.queue_snapshot().unwrap();
         assert_eq!(before.queue[0].request_source_session_id, None);
+        assert_eq!(fs::read(&path).unwrap(), legacy_bytes);
         ledger
             .enqueue("new-task", "project", "new-request", "new")
             .unwrap();
         let migrated = fs::read(&path).unwrap();
         assert!(migrated.starts_with(HEADER));
         assert_eq!(ledger.queue_snapshot().unwrap().queue.len(), 2);
+    }
+
+    #[test]
+    fn v2_ledger_reads_without_rewrite_and_migrates_on_first_write() {
+        let path = fresh_path();
+        let ledger = Ledger::at(&path).unwrap();
+        ledger.initialize().unwrap();
+        let state = LedgerState {
+            revision: 1,
+            generation: 1,
+            max_active_main_tasks: 1,
+            active: vec![ActiveTaskSlot {
+                task: ActiveTask {
+                    task_id: "legacy-active".into(),
+                    project_id: "legacy-project".into(),
+                    owner_id: "legacy-owner".into(),
+                    phase: Phase::Reserved,
+                },
+                generation: 1,
+            }],
+            queue: vec![QueuedTask {
+                task_id: "legacy-queued".into(),
+                project_id: "legacy-project".into(),
+                request_id: "legacy-request".into(),
+                summary: "legacy summary".into(),
+                request_source_session_id: Some("legacy-source-session".into()),
+            }],
+        };
+        let mut bytes = V2_HEADER.to_vec();
+        bytes.extend_from_slice(record_v2(&state).as_bytes());
+        fs::write(&path, &bytes).unwrap();
+        let original = fs::read(&path).unwrap();
+
+        let snapshot = ledger.snapshot().unwrap();
+        assert_eq!(snapshot.revision, 1);
+        assert_eq!(snapshot.generation, 1);
+        assert_eq!(snapshot.active.unwrap().task_id, "legacy-active");
+        let full = ledger.full_snapshot().unwrap();
+        assert_eq!(full.max_active_main_tasks, 1);
+        assert_eq!(full.queue[0].task_id, "legacy-queued");
+        assert_eq!(
+            full.queue[0].request_source_session_id.as_deref(),
+            Some("legacy-source-session")
+        );
+        assert_eq!(fs::read(&path).unwrap(), original);
+
+        let updated = ledger
+            .set_phase("legacy-owner", "legacy-active", 1, 1, Phase::Running)
+            .unwrap();
+        assert_eq!(updated.revision, 2);
+        assert_eq!(updated.active.unwrap().phase, Phase::Running);
+        let migrated = fs::read(&path).unwrap();
+        assert!(migrated.starts_with(HEADER));
+        assert!(!migrated.starts_with(V2_HEADER));
+
+        let reopened = Ledger::at(&path).unwrap().full_snapshot().unwrap();
+        assert_eq!(reopened.max_active_main_tasks, 1);
+        assert_eq!(reopened.active_tasks.len(), 1);
+        assert_eq!(reopened.active_tasks[0].task.phase, Phase::Running);
+        assert_eq!(reopened.queue.len(), 1);
+        assert_eq!(reopened.queue[0].task_id, "legacy-queued");
+    }
+
+    #[test]
+    fn empty_v2_header_reads_unchanged_and_first_write_migrates_without_revision_zero() {
+        let path = fresh_path();
+        fs::write(&path, V2_HEADER).unwrap();
+        let ledger = Ledger::at(&path).unwrap();
+        assert_eq!(ledger.initialize().unwrap(), Snapshot::default());
+        let original = fs::read(&path).unwrap();
+        assert_eq!(ledger.full_snapshot().unwrap(), QueueSnapshot::default());
+        assert_eq!(fs::read(&path).unwrap(), original);
+
+        let claimed = ledger.claim("task", "project", "owner").unwrap();
+        assert_eq!((claimed.revision, claimed.generation), (1, 1));
+        let migrated = fs::read(&path).unwrap();
+        assert!(migrated.starts_with(HEADER));
+        let text = String::from_utf8(migrated).unwrap();
+        assert!(!text.contains("\nv3\t0\t"));
+        assert_eq!(Ledger::at(&path).unwrap().snapshot().unwrap(), claimed);
     }
 
     #[test]
@@ -2218,6 +3467,120 @@ mod tests {
     }
 
     #[test]
+    fn multi_slot_queue_promotes_one_item_per_free_slot_without_bypass() {
+        let ledger = fresh();
+        ledger.set_max_active_main_tasks(0, 2).unwrap();
+        let active = ledger.claim("active-a", "project-a", "owner-a").unwrap();
+        ledger
+            .enqueue("queued-1", "project-1", "request-1", "first")
+            .unwrap();
+        let queued = ledger
+            .enqueue("queued-2", "project-2", "request-2", "second")
+            .unwrap();
+        let bytes = fs::read(&ledger.path).unwrap();
+
+        assert!(matches!(
+            ledger.claim("bypass", "project-x", "owner-x"),
+            Err(LedgerError::QueuePending)
+        ));
+        assert_eq!(ledger.queue_snapshot().unwrap(), queued);
+        assert_eq!(fs::read(&ledger.path).unwrap(), bytes);
+        assert!(matches!(
+            ledger.promote_next(
+                "owner-promote",
+                queued.revision - 1,
+                &queued.queue[0],
+                |_, _| Ok(()),
+            ),
+            Err(LedgerError::Stale)
+        ));
+
+        let promoted = ledger
+            .promote_next(
+                "owner-promote",
+                queued.revision,
+                &queued.queue[0],
+                |item, generation| {
+                    assert_eq!(item.task_id, "queued-1");
+                    assert_eq!(item.project_id, "project-1");
+                    assert_eq!(generation, 2);
+                    Ok(())
+                },
+            )
+            .unwrap();
+        assert_eq!(promoted.revision, queued.revision + 1);
+        assert_eq!(promoted.generation, 2);
+        assert_eq!(promoted.active_tasks.len(), 2);
+        assert_eq!(promoted.active_tasks[0].task, active.active.unwrap());
+        assert_eq!(promoted.active_tasks[1].task.task_id, "queued-1");
+        assert_eq!(promoted.active_tasks[1].task.project_id, "project-1");
+        assert_eq!(promoted.active_tasks[1].task.owner_id, "owner-promote");
+        assert_eq!(promoted.active_tasks[1].task.phase, Phase::Reserved);
+        assert_eq!(promoted.active_tasks[1].generation, 2);
+        assert_eq!(promoted.queue.len(), 1);
+        assert_eq!(promoted.queue[0].task_id, "queued-2");
+
+        assert!(matches!(
+            ledger.promote_next(
+                "owner-promote",
+                promoted.revision,
+                &promoted.queue[0],
+                |_, _| Ok(()),
+            ),
+            Err(LedgerError::Occupied)
+        ));
+        assert!(matches!(
+            ledger.cancel_reservation_exact(
+                "wrong-project",
+                "owner-a",
+                "active-a",
+                1,
+                promoted.revision,
+            ),
+            Err(LedgerError::Stale)
+        ));
+        ledger
+            .cancel_reservation_exact("project-a", "owner-a", "active-a", 1, promoted.revision)
+            .unwrap();
+
+        let after_cancel = ledger.full_snapshot().unwrap();
+        assert_eq!(after_cancel.active_tasks.len(), 1);
+        assert_eq!(after_cancel.active_tasks[0].task.task_id, "queued-1");
+        assert_eq!(after_cancel.queue.len(), 1);
+        let promoted_second = ledger
+            .promote_next(
+                "owner-promote-2",
+                after_cancel.revision,
+                &after_cancel.queue[0],
+                |item, generation| {
+                    assert_eq!(item.task_id, "queued-2");
+                    assert_eq!(generation, 3);
+                    Ok(())
+                },
+            )
+            .unwrap();
+        assert_eq!(promoted_second.generation, 3);
+        assert_eq!(promoted_second.active_tasks.len(), 2);
+        assert_eq!(
+            promoted_second
+                .active_tasks
+                .iter()
+                .map(|slot| slot.task.task_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["queued-1", "queued-2"]
+        );
+        assert_eq!(
+            promoted_second
+                .active_tasks
+                .iter()
+                .map(|slot| slot.generation)
+                .collect::<Vec<_>>(),
+            vec![2, 3]
+        );
+        assert!(promoted_second.queue.is_empty());
+    }
+
+    #[test]
     fn queue_promotion_rejects_stale_queue_identity_without_appending() {
         let ledger = fresh();
         let queued = ledger
@@ -2294,22 +3657,26 @@ mod tests {
         let mut state = LedgerState {
             revision: queued.revision,
             generation: reserved.generation,
-            active: Some(ActiveTask {
-                task_id: long.clone(),
-                project_id: long.clone(),
-                owner_id: long,
-                phase: Phase::Reserved,
-            }),
+            max_active_main_tasks: 1,
+            active: vec![ActiveTaskSlot {
+                task: ActiveTask {
+                    task_id: long.clone(),
+                    project_id: long.clone(),
+                    owner_id: long,
+                    phase: Phase::Reserved,
+                },
+                generation: reserved.generation,
+            }],
             queue: queued.queue.clone(),
         };
         let mut bytes = HEADER.to_vec();
         bytes.extend_from_slice(record(&state).as_bytes());
         loop {
             let previous_revision = state.revision;
-            let previous_phase = state.active.as_ref().unwrap().phase;
+            let previous_phase = state.active[0].task.phase;
             let revision = previous_revision + 1;
             state.revision = revision;
-            state.active.as_mut().unwrap().phase = if revision.is_multiple_of(2) {
+            state.active[0].task.phase = if revision.is_multiple_of(2) {
                 Phase::Running
             } else {
                 Phase::Verifying
@@ -2317,7 +3684,7 @@ mod tests {
             let encoded = record(&state);
             if bytes.len() as u64 + encoded.len() as u64 > MAX_BYTES {
                 state.revision = previous_revision;
-                state.active.as_mut().unwrap().phase = previous_phase;
+                state.active[0].task.phase = previous_phase;
                 break;
             }
             bytes.extend_from_slice(encoded.as_bytes());
@@ -2328,8 +3695,8 @@ mod tests {
         fs::write(&path, &bytes).unwrap();
         let updated = reopened
             .set_phase(
-                &state.active.as_ref().unwrap().owner_id,
-                &state.active.as_ref().unwrap().task_id,
+                &state.active[0].task.owner_id,
+                &state.active[0].task.task_id,
                 state.generation,
                 state.revision,
                 Phase::WaitingInput,
@@ -2338,7 +3705,7 @@ mod tests {
         assert_eq!(updated.revision, state.revision + 1);
         assert_eq!(
             updated.active.unwrap().task_id,
-            state.active.unwrap().task_id
+            state.active[0].task.task_id
         );
         assert_eq!(reopened.queue_snapshot().unwrap().queue, queued.queue);
     }
@@ -2350,39 +3717,56 @@ mod tests {
         let mut state = LedgerState {
             revision: 1,
             generation: 1,
-            active: Some(ActiveTask {
-                task_id: long.clone(),
-                project_id: long.clone(),
-                owner_id: long,
-                phase: Phase::Reserved,
-            }),
+            max_active_main_tasks: 1,
+            active: vec![ActiveTaskSlot {
+                task: ActiveTask {
+                    task_id: long.clone(),
+                    project_id: long.clone(),
+                    owner_id: long,
+                    phase: Phase::Reserved,
+                },
+                generation: 1,
+            }],
             queue: Vec::new(),
         };
         let mut bytes = HEADER.to_vec();
         bytes.extend_from_slice(record(&state).as_bytes());
-        for revision in 2..=1542 {
+        loop {
+            let previous_revision = state.revision;
+            let previous_phase = state.active[0].task.phase;
+            let revision = previous_revision + 1;
             state.revision = revision;
-            state.active.as_mut().unwrap().phase = if revision % 2 == 0 {
+            state.active[0].task.phase = if revision.is_multiple_of(2) {
                 Phase::Running
             } else {
                 Phase::Verifying
             };
-            bytes.extend_from_slice(record(&state).as_bytes());
+            let encoded = record(&state);
+            if bytes.len() as u64 + encoded.len() as u64 > MAX_BYTES {
+                state.revision = previous_revision;
+                state.active[0].task.phase = previous_phase;
+                break;
+            }
+            bytes.extend_from_slice(encoded.as_bytes());
+            if bytes.len() as u64 + COMPACT_MARGIN > MAX_BYTES {
+                break;
+            }
         }
         assert!(bytes.len() as u64 <= MAX_BYTES);
         fs::write(&ledger.path, &bytes).unwrap();
 
-        let active = state.active.as_ref().unwrap();
+        let active = &state.active[0].task;
+        let expected_revision = state.revision;
         let updated = ledger
             .set_phase(
                 &active.owner_id,
                 &active.task_id,
                 1,
-                1542,
+                expected_revision,
                 Phase::WaitingInput,
             )
             .unwrap();
-        assert_eq!(updated.revision, 1543);
+        assert_eq!(updated.revision, expected_revision + 1);
         let compacted_len = fs::metadata(&ledger.path).unwrap().len();
         assert!(
             compacted_len < 64 * 1024,
@@ -2394,6 +3778,116 @@ mod tests {
                 .filter_map(Result::ok)
                 .any(|entry| entry.file_name().to_string_lossy().contains(".archive-"))
         );
+    }
+
+    #[test]
+    fn multi_slot_journal_compaction_preserves_other_slots_and_queue() {
+        let ledger = fresh();
+        let project_a = "a".repeat(900);
+        let owner_a = "o".repeat(900);
+        let project_b = "b".repeat(900);
+        let owner_b = "p".repeat(900);
+        let mut state = LedgerState {
+            revision: 1,
+            generation: 1,
+            max_active_main_tasks: 2,
+            active: vec![ActiveTaskSlot {
+                task: ActiveTask {
+                    task_id: project_a.clone(),
+                    project_id: project_a.clone(),
+                    owner_id: owner_a.clone(),
+                    phase: Phase::Reserved,
+                },
+                generation: 1,
+            }],
+            queue: Vec::new(),
+        };
+        let mut bytes = HEADER.to_vec();
+        bytes.extend_from_slice(record(&state).as_bytes());
+
+        state.revision = 2;
+        state.generation = 2;
+        state.active.push(ActiveTaskSlot {
+            task: ActiveTask {
+                task_id: project_b.clone(),
+                project_id: project_b.clone(),
+                owner_id: owner_b.clone(),
+                phase: Phase::Reserved,
+            },
+            generation: 2,
+        });
+        bytes.extend_from_slice(record(&state).as_bytes());
+
+        state.revision = 3;
+        state.queue.push(QueuedTask {
+            task_id: "queued-task".into(),
+            project_id: "queue-project".into(),
+            request_id: "queue-request".into(),
+            summary: "queue summary".into(),
+            request_source_session_id: None,
+        });
+        bytes.extend_from_slice(record(&state).as_bytes());
+
+        state.revision = 4;
+        state.active[1].task.phase = Phase::Running;
+        bytes.extend_from_slice(record(&state).as_bytes());
+
+        loop {
+            let previous_revision = state.revision;
+            let previous_phase = state.active[1].task.phase;
+            let revision = previous_revision + 1;
+            state.revision = revision;
+            state.active[1].task.phase = if revision.is_multiple_of(2) {
+                Phase::Running
+            } else {
+                Phase::Verifying
+            };
+            let encoded = record(&state);
+            if bytes.len() as u64 + encoded.len() as u64 > MAX_BYTES {
+                state.revision = previous_revision;
+                state.active[1].task.phase = previous_phase;
+                break;
+            }
+            bytes.extend_from_slice(encoded.as_bytes());
+            if bytes.len() as u64 + COMPACT_MARGIN > MAX_BYTES {
+                break;
+            }
+        }
+        assert!(bytes.len() as u64 <= MAX_BYTES);
+        fs::write(&ledger.path, &bytes).unwrap();
+        let expected_b = state.active[1].clone();
+        let expected_queue = state.queue.clone();
+        let expected_revision = state.revision;
+
+        let updated = ledger
+            .set_phase_exact(
+                &project_a,
+                &owner_a,
+                &project_a,
+                1,
+                expected_revision,
+                Phase::WaitingInput,
+            )
+            .unwrap();
+        assert_eq!(updated.revision, expected_revision + 1);
+        let compacted_len = fs::metadata(&ledger.path).unwrap().len();
+        assert!(
+            compacted_len < 64 * 1024,
+            "ledger remained {compacted_len} bytes"
+        );
+        assert!(
+            fs::read_dir(ledger.path.parent().unwrap())
+                .unwrap()
+                .filter_map(Result::ok)
+                .any(|entry| entry.file_name().to_string_lossy().contains(".archive-"))
+        );
+
+        let full = ledger.full_snapshot().unwrap();
+        assert_eq!(full.max_active_main_tasks, 2);
+        assert_eq!(full.active_tasks.len(), 2);
+        assert_eq!(full.active_tasks[0].task.phase, Phase::WaitingInput);
+        assert_eq!(full.active_tasks[1], expected_b);
+        assert_eq!(full.queue, expected_queue);
     }
 
     #[test]
@@ -2423,5 +3917,71 @@ mod tests {
         assert_eq!(recovered, claimed);
         assert_eq!(recovered.active.unwrap().task_id, "task-1");
         assert!(!marker.exists());
+    }
+
+    #[test]
+    fn interrupted_compaction_restores_every_active_slot() {
+        let path = fresh_path();
+        let ledger = Ledger::at(&path).unwrap();
+        ledger.initialize().unwrap();
+        ledger.set_max_active_main_tasks(0, 2).unwrap();
+        ledger.claim("task-1", "project", "owner-1").unwrap();
+        ledger.claim("task-2", "project", "owner-2").unwrap();
+        let expected = ledger.full_snapshot().unwrap();
+        let candidate = crate::journal::companion(&path, ".compact-test.tmp");
+        let archive = crate::journal::companion(&path, ".archive-test");
+        let marker = crate::journal::companion(&path, ".compacting");
+        fs::copy(&path, &candidate).unwrap();
+        fs::copy(&path, &archive).unwrap();
+        fs::remove_file(&path).unwrap();
+        fs::write(
+            &marker,
+            format!(
+                "{}\n{}\n",
+                candidate.file_name().unwrap().to_string_lossy(),
+                archive.file_name().unwrap().to_string_lossy()
+            ),
+        )
+        .unwrap();
+
+        let recovered = Ledger::at(&path).unwrap().full_snapshot().unwrap();
+
+        assert_eq!(recovered, expected);
+        assert_eq!(recovered.active_tasks.len(), 2);
+        assert!(!marker.exists());
+    }
+
+    #[cfg(feature = "test-faults")]
+    #[test]
+    fn exact_release_append_failure_preserves_other_slots() {
+        let ledger = fresh();
+        ledger.set_max_active_main_tasks(0, 2).unwrap();
+        ledger.claim("task-1", "project-1", "owner-1").unwrap();
+        ledger.claim("task-2", "project-2", "owner-2").unwrap();
+        let current = ledger.full_snapshot().unwrap();
+        let waiting = ledger
+            .set_phase_exact(
+                "project-1",
+                "owner-1",
+                "task-1",
+                1,
+                current.revision,
+                Phase::WaitingInput,
+            )
+            .unwrap();
+        let before = ledger.full_snapshot().unwrap();
+
+        let failed = ledger
+            .release_completed_or_recovered_checked_with_append_failure_exact(
+                "project-1",
+                "owner-1",
+                "task-1",
+                1,
+                waiting.revision,
+                |_| Ok(()),
+            )
+            .unwrap_err();
+        assert!(matches!(failed, LedgerError::Io(_)));
+        assert_eq!(ledger.full_snapshot().unwrap(), before);
     }
 }

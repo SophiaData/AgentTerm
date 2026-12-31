@@ -1672,11 +1672,14 @@ def print_desktop_team_failure(root, cli_name, model):
             continue
     for ledger in sorted(root.rglob("agentterm-main-task-ledger.log")):
         try:
-            tail = ledger.read_text(encoding="utf-8").splitlines()[-1]
-            fields = tail.split("\t")
-            if len(fields) > 2:
-                print(f"Windows {cli_name} ledger phase: {fields[2]}", flush=True)
-        except (OSError, IndexError, ValueError):
+            lines = ledger.read_text(encoding="utf-8").splitlines()
+            if not lines:
+                raise RuntimeError("Task ledger was empty")
+            header_version = parse_ledger_header(lines[0])
+            record = parse_ledger_record(lines[-1].split("\t"), header_version)
+            print(f"Windows {cli_name} ledger phase: {record['phase']}", flush=True)
+        except (OSError, IndexError, ValueError, RuntimeError) as error:
+            print(f"Windows {cli_name} ledger phase unavailable: {error}", flush=True)
             continue
 
 
@@ -1933,23 +1936,88 @@ def decode_ledger_field(value):
     return raw.decode("utf-8")
 
 
+LEDGER_PHASES = {
+    "reserved",
+    "recoveredReserved",
+    "running",
+    "verifying",
+    "waitingInput",
+    "waitingApproval",
+    "pausing",
+    "recoveryRequired",
+}
+
+
+def parse_ledger_header(line):
+    fields = line.split("\t")
+    if (
+        len(fields) != 2
+        or fields[0] != "AGENTTERM_TASK_LEDGER"
+        or fields[1] not in {"1", "2", "3"}
+    ):
+        raise RuntimeError(f"Task ledger header was unexpected: {line!r}")
+    return fields[1]
+
+
+def parse_ledger_record(fields, header_version):
+    if header_version == "3":
+        if len(fields) != 7 or fields[0] != "v3":
+            raise RuntimeError("Task ledger v3 record shape was unexpected")
+        try:
+            revision = int(fields[1])
+            int(fields[2])
+            capacity = int(fields[3])
+        except ValueError as error:
+            raise RuntimeError("Task ledger v3 record counters were invalid") from error
+        if revision <= 0 or not 1 <= capacity <= 64:
+            raise RuntimeError(
+                f"Task ledger v3 record counters were invalid: revision={revision}, capacity={capacity}"
+            )
+        active = fields[4]
+        if not active:
+            return {"revision": revision, "phase": "idle", "task": None}
+        slots = active.split(",")
+        if len(slots) != 1:
+            raise RuntimeError(
+                f"Task ledger v3 record expected exactly one active slot, found {len(slots)}"
+            )
+        slot = slots[0].split(".")
+        if len(slot) != 5:
+            raise RuntimeError("Task ledger v3 active slot shape was unexpected")
+        if slot[0] not in LEDGER_PHASES:
+            raise RuntimeError(f"Task ledger v3 active slot phase was unexpected: {slot[0]!r}")
+        try:
+            generation = int(slot[4])
+            task = decode_ledger_field(slot[1])
+        except ValueError as error:
+            raise RuntimeError("Task ledger v3 active slot was invalid") from error
+        if generation <= 0:
+            raise RuntimeError("Task ledger v3 active slot generation was invalid")
+        if not task:
+            raise RuntimeError("Task ledger v3 active slot task id was invalid")
+        return {"revision": revision, "phase": slot[0], "task": task}
+    if len(fields) != 8 or fields[0] == "v3" or not fields[0].isdigit():
+        raise RuntimeError("Task ledger legacy record shape was unexpected")
+    if fields[2] != "idle" and fields[2] not in LEDGER_PHASES:
+        raise RuntimeError(f"Task ledger legacy record phase was unexpected: {fields[2]!r}")
+    return {
+        "revision": int(fields[0]),
+        "phase": fields[2],
+        "task": decode_ledger_field(fields[3]) if fields[2] != "idle" else None,
+    }
+
+
 def check_task_documents(root, project, cli_name):
     ledger_path = root / "agentterm-main-task-ledger.log"
-    ledger_lines = [
-        line
-        for line in ledger_path.read_text(encoding="utf-8").splitlines()
-        if line and not line.startswith("AGENTTERM_TASK_LEDGER\t")
-    ]
+    ledger_lines = ledger_path.read_text(encoding="utf-8").splitlines()
+    if not ledger_lines:
+        raise RuntimeError("Task ledger was empty")
+    header_version = parse_ledger_header(ledger_lines[0])
     ledger_records = []
-    for line in ledger_lines:
-        fields = line.split("\t")
-        if len(fields) != 8:
-            raise RuntimeError("Task ledger record shape was unexpected")
-        ledger_records.append({
-            "revision": int(fields[0]),
-            "phase": fields[2],
-            "task": decode_ledger_field(fields[3]) if fields[2] != "idle" else None,
-        })
+    for line in ledger_lines[1:]:
+        if not line:
+            continue
+        ledger_records.append(parse_ledger_record(line.split("\t"), header_version))
     if [record["phase"] for record in ledger_records[:3]] != ["reserved", "idle", "reserved"]:
         raise RuntimeError("Task ledger did not record manual, cancelled, and source reservations")
     if not ledger_records[0]["task"] or ledger_records[0]["task"].startswith("teambition-plan:"):
