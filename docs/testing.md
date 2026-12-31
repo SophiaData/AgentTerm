@@ -1,6 +1,6 @@
 # Testing policy
 
-## 2026-12-31 · 主任务账本多槽与容量核心（任务 78，待 PR 验证）
+## 2026-12-31 · 主任务账本多槽与容量核心（任务 78，PR #261）
 
 - `capacity_defaults_persists_and_uses_revision_cas` 覆盖默认容量 1、持久化到 64、重开读取、revision CAS、0/65 非法输入、同值无写入及容量低于 active 时拒绝；同时确认同一项目可领取两个 active，多 active 的旧 `snapshot()` 返回 `MultipleActiveTasks`。
 - `exact_slot_tickets_isolate_other_active_tasks` 覆盖精确 `active_snapshot_exact`、阶段更新、完成释放与取消释放；错误项目、错误 owner、旧 generation、旧 revision 均不写入账本，其他 active 槽、队列和容量保持不变。
@@ -9,7 +9,8 @@
 - `legacy_queue_is_readable_and_migrates_on_first_write` 与 `v2_ledger_reads_without_rewrite_and_migrates_on_first_write` 确认 v1/v2 可读、读取字节不变，首次真实写入迁移为 v3 并保留 active、queue 与默认容量 1。
 - `invalid_v3_capacity_and_slot_identity_fail_closed_without_rewrite` 覆盖非法容量、容量小于 active 数、重复任务/槽 generation；`partial_append_after_multi_slot_claims_fails_closed` 覆盖多槽部分追加损坏，均保持原件不修复。
 - `multi_slot_journal_compaction_preserves_other_slots_and_queue`、`interrupted_compaction_restores_every_active_slot` 与 `exact_release_append_failure_preserves_other_slots` 覆盖多槽 journal 归档压缩、重启恢复和精确释放追加故障注入，确认其他 active 槽、队列、容量和 generation 不丢失。
-- 已有默认容量 1 的领取、排队、恢复、释放、损坏和进程并发回归继续保留；本机未运行测试、构建、安装、lint、格式或检查（含 `git diff --check`），完整验证只走独立 PR 的 GitHub Actions，macOS 保持暂停，精确 head 结果待回填。
+- 已有默认容量 1 的领取、排队、恢复、释放、损坏和进程并发回归继续保留；新增 `repeated_running_phase_updates_preserve_other_slots_and_queue` 覆盖连续 `Running → Running` 更新与满槽下其他 active 槽、FIFO 队列和容量不变。本机未运行测试、构建、安装、lint、格式或检查（含 `git diff --check`），完整验证只走 GitHub Actions，macOS 保持暂停。
+- 精确代码 head `a9812b7e378b674ab50a0ff9221b6fbe17c1cde4` 的 [Project quality run `52950659277`](https://github.com/SophiaData/AgentTerm/actions/runs/52950659277) 已通过（`changes`、`frontend`、`rust-windows` 成功，`quality (macos-latest)` 跳过）。同 head 的仅 Windows [Build packages run `52951971252`](https://github.com/SophiaData/AgentTerm/actions/runs/52951971252) 中，`desktop (windows-latest)` 与 `windows-codex-reference` 成功，`tui` 与发布 job 跳过，但 `windows-data-workbench`（job `163951184148`）失败：既有安装态探针仍按 v2 的 8 列读取 `fields[2]` 为 phase，把 v3 第 3 列 generation `2` 误报成未处于 `waitingInput`。本次只将 `scripts/check-native-file-reference.ps1` 与 `scripts/check-native-codex.py` 的账本解析适配为 v3 7 列（`revision=fields[1]`、`active=fields[4]`、唯一 active 槽 phase 与 hex task_id），保留旧 v2 8 列读取，未知版本、空槽、多 active、非法阶段或坏格式失败关闭，未改业务断言与任务 77 只读发现逻辑；适配后新 head 的 Project quality 与完整 Windows Build packages 结果待回填。
 
 ## 2026-12-31 · 外部会话只读发现（任务 77，待 PR 验证）
 
