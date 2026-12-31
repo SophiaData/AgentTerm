@@ -401,15 +401,15 @@ function Select-ComboBoxOption($window, [string] $nameContains, [string] $expect
   if ($combo.TryGetCurrentPattern([System.Windows.Automation.ScrollItemPattern]::Pattern, [ref]$scroll)) {
     $scroll.ScrollIntoView()
   }
-  $point = New-Object System.Windows.Point
   $opened = $false
-  if ($combo.TryGetClickablePoint([ref]$point) -and
-      [ProbeWindow]::ClickWithinWindow($desktop.MainWindowHandle, [int]$point.X, [int]$point.Y)) {
+  $expand = $null
+  if ($combo.TryGetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$expand)) {
+    $expand.Expand()
     $opened = $true
   } else {
-    $expand = $null
-    if ($combo.TryGetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$expand)) {
-      $expand.Expand()
+    $point = New-Object System.Windows.Point
+    if ($combo.TryGetClickablePoint([ref]$point) -and
+        [ProbeWindow]::ClickWithinWindow($desktop.MainWindowHandle, [int]$point.X, [int]$point.Y)) {
       $opened = $true
     } else {
       $combo.SetFocus()
