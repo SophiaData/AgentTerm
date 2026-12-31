@@ -8,8 +8,9 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
 use super::{
-    ActiveTask, HEADER, LEGACY_HEADER, LedgerError, LedgerState, MAX_BYTES, MAX_FIELD_BYTES,
-    MAX_QUEUE_ITEMS, Phase, QueuedTask,
+    ActiveTask, ActiveTaskSlot, HEADER, LEGACY_HEADER, LedgerError, LedgerState,
+    MAX_ACTIVE_MAIN_TASKS, MAX_BYTES, MAX_FIELD_BYTES, MAX_QUEUE_ITEMS, Phase, QueuedTask,
+    V2_HEADER,
 };
 
 pub(super) fn validate_file_path(path: &Path) -> Result<(), LedgerError> {
@@ -40,23 +41,6 @@ pub(super) fn validate_field(value: &str) -> Result<(), LedgerError> {
 
 pub(super) fn next(value: u64) -> Result<u64, LedgerError> {
     value.checked_add(1).ok_or(LedgerError::Capacity)
-}
-
-pub(super) fn require_owner(
-    state: &LedgerState,
-    owner_id: &str,
-    task_id: &str,
-    generation: u64,
-    revision: u64,
-) -> Result<(), LedgerError> {
-    let task = state.active.as_ref().ok_or(LedgerError::Stale)?;
-    if state.generation != generation || state.revision != revision || task.task_id != task_id {
-        return Err(LedgerError::Stale);
-    }
-    if task.owner_id != owner_id {
-        return Err(LedgerError::RecoveryRequired);
-    }
-    Ok(())
 }
 
 fn encode(value: &str) -> String {
@@ -165,8 +149,65 @@ fn decode_queue(value: &str) -> Result<(Vec<QueuedTask>, bool), LedgerError> {
     Ok((queue, legacy))
 }
 
+fn encode_active_slots(active: &[ActiveTaskSlot]) -> String {
+    active
+        .iter()
+        .map(|slot| {
+            format!(
+                "{}.{}.{}.{}.{}",
+                slot.task.phase.name(),
+                encode(&slot.task.task_id),
+                encode(&slot.task.project_id),
+                encode(&slot.task.owner_id),
+                slot.generation
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+fn decode_active_slots(value: &str) -> Result<Vec<ActiveTaskSlot>, LedgerError> {
+    if value.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut active = Vec::new();
+    for entry in value.split(',') {
+        let fields: Vec<_> = entry.split('.').collect();
+        if fields.len() != 5 {
+            return Err(LedgerError::InvalidData);
+        }
+        let generation = fields[4].parse().map_err(|_| LedgerError::InvalidData)?;
+        if generation == 0 {
+            return Err(LedgerError::InvalidData);
+        }
+        active.push(ActiveTaskSlot {
+            task: ActiveTask {
+                phase: Phase::parse(fields[0])?,
+                task_id: decode(fields[1])?,
+                project_id: decode(fields[2])?,
+                owner_id: decode(fields[3])?,
+            },
+            generation,
+        });
+    }
+    Ok(active)
+}
+
 pub(super) fn record(state: &LedgerState) -> String {
-    let payload = match &state.active {
+    let payload = format!(
+        "v3\t{}\t{}\t{}\t{}\t{}",
+        state.revision,
+        state.generation,
+        state.max_active_main_tasks,
+        encode_active_slots(&state.active),
+        encode_queue(&state.queue)
+    );
+    format!("{payload}\t{:016x}\n", checksum(payload.as_bytes()))
+}
+
+pub(super) fn record_v2(state: &LedgerState) -> String {
+    debug_assert!(state.active.len() <= 1);
+    let payload = match state.active.first().map(|slot| &slot.task) {
         Some(task) => format!(
             "{}\t{}\t{}\t{}\t{}\t{}\t{}",
             state.revision,
@@ -188,7 +229,8 @@ pub(super) fn record(state: &LedgerState) -> String {
 }
 
 pub(super) fn record_v1(state: &LedgerState) -> String {
-    let payload = match &state.active {
+    debug_assert!(state.active.len() <= 1);
+    let payload = match state.active.first().map(|slot| &slot.task) {
         Some(task) => format!(
             "{}\t{}\t{}\t{}\t{}\t{}\t{}",
             state.revision,
@@ -210,7 +252,8 @@ pub(super) fn record_v1(state: &LedgerState) -> String {
 }
 
 fn legacy_record(state: &LedgerState) -> String {
-    let payload = match &state.active {
+    debug_assert!(state.active.len() <= 1);
+    let payload = match state.active.first().map(|slot| &slot.task) {
         Some(task) => format!(
             "{}\t{}\t{}\t{}\t{}\t{}",
             state.revision,
@@ -225,13 +268,38 @@ fn legacy_record(state: &LedgerState) -> String {
     format!("{payload}\t{:016x}\n", checksum(payload.as_bytes()))
 }
 
-fn parse_record(line: &str) -> Result<LedgerState, LedgerError> {
+fn parse_record(line: &str, header_version: u8) -> Result<LedgerState, LedgerError> {
     let (payload, hash) = line.rsplit_once('\t').ok_or(LedgerError::InvalidData)?;
     if hash != format!("{:016x}", checksum(payload.as_bytes())) {
         return Err(LedgerError::InvalidData);
     }
     let fields: Vec<_> = payload.split('\t').collect();
-    if fields.len() != 6 && fields.len() != 7 {
+    if fields.first() == Some(&"v3") {
+        if header_version != 3 || fields.len() != 6 {
+            return Err(LedgerError::InvalidData);
+        }
+        let revision = fields[1].parse().map_err(|_| LedgerError::InvalidData)?;
+        let generation = fields[2].parse().map_err(|_| LedgerError::InvalidData)?;
+        let max_active_main_tasks = fields[3].parse::<u8>().map_err(|_| LedgerError::InvalidData)?;
+        if !(1..=MAX_ACTIVE_MAIN_TASKS).contains(&max_active_main_tasks) {
+            return Err(LedgerError::InvalidData);
+        }
+        let active = decode_active_slots(fields[4])?;
+        let (queue, _) = decode_queue(fields[5])?;
+        let state = LedgerState {
+            revision,
+            generation,
+            max_active_main_tasks,
+            active,
+            queue,
+        };
+        validate_state(&state)?;
+        if record(&state).trim_end_matches('\n') != line {
+            return Err(LedgerError::InvalidData);
+        }
+        return Ok(state);
+    }
+    if header_version == 3 || (fields.len() != 6 && fields.len() != 7) {
         return Err(LedgerError::InvalidData);
     }
     let revision = fields[0].parse().map_err(|_| LedgerError::InvalidData)?;
@@ -245,27 +313,32 @@ fn parse_record(line: &str) -> Result<LedgerState, LedgerError> {
         if fields[3..6].iter().any(|field| !field.is_empty()) {
             return Err(LedgerError::InvalidData);
         }
-        None
+        Vec::new()
     } else {
-        Some(ActiveTask {
-            task_id: decode(fields[3])?,
-            project_id: decode(fields[4])?,
-            owner_id: decode(fields[5])?,
-            phase: Phase::parse(fields[2])?,
-        })
+        vec![ActiveTaskSlot {
+            task: ActiveTask {
+                task_id: decode(fields[3])?,
+                project_id: decode(fields[4])?,
+                owner_id: decode(fields[5])?,
+                phase: Phase::parse(fields[2])?,
+            },
+            generation,
+        }]
     };
     let state = LedgerState {
         revision,
         generation,
+        max_active_main_tasks: 1,
         active,
         queue,
     };
+    validate_state(&state)?;
     let canonical = if fields.len() == 6 {
         legacy_record(&state)
     } else if legacy_queue {
         record_v1(&state)
     } else {
-        record(&state)
+        record_v2(&state)
     };
     if canonical.trim_end_matches('\n') != line {
         return Err(LedgerError::InvalidData);
@@ -297,39 +370,141 @@ fn validate_queue(queue: &[QueuedTask]) -> Result<(), LedgerError> {
     Ok(())
 }
 
+fn validate_state(state: &LedgerState) -> Result<(), LedgerError> {
+    if !(1..=MAX_ACTIVE_MAIN_TASKS).contains(&state.max_active_main_tasks)
+        || state.active.len() > usize::from(state.max_active_main_tasks)
+    {
+        return Err(LedgerError::InvalidData);
+    }
+    for slot in &state.active {
+        validate_field(&slot.task.task_id).map_err(|_| LedgerError::InvalidData)?;
+        validate_field(&slot.task.project_id).map_err(|_| LedgerError::InvalidData)?;
+        validate_field(&slot.task.owner_id).map_err(|_| LedgerError::InvalidData)?;
+        if slot.generation == 0 || slot.generation > state.generation {
+            return Err(LedgerError::InvalidData);
+        }
+    }
+    for (index, slot) in state.active.iter().enumerate() {
+        if state.active[index + 1..].iter().any(|other| {
+            other.task.task_id == slot.task.task_id || other.generation == slot.generation
+        }) {
+            return Err(LedgerError::InvalidData);
+        }
+    }
+    validate_queue(&state.queue)?;
+    if state
+        .queue
+        .iter()
+        .any(|item| state.active.iter().any(|slot| slot.task.task_id == item.task_id))
+    {
+        return Err(LedgerError::InvalidData);
+    }
+    Ok(())
+}
+
 fn validate_transition(before: &LedgerState, after: &LedgerState) -> Result<(), LedgerError> {
     if before.revision.checked_add(1) != Some(after.revision) {
         return Err(LedgerError::InvalidData);
     }
-    validate_queue(&after.queue)?;
-    let valid_active = match (&before.active, &after.active) {
-        (None, Some(task)) => {
-            before.generation.checked_add(1) == Some(after.generation)
-                && task.phase == Phase::Reserved
+    validate_state(after)?;
+    if after.max_active_main_tasks != before.max_active_main_tasks {
+        if after.active != before.active
+            || after.queue != before.queue
+            || after.generation != before.generation
+        {
+            return Err(LedgerError::InvalidData);
         }
-        (Some(task), None) => {
-            before.generation == after.generation
-                && matches!(
-                    task.phase,
-                    Phase::Reserved
-                        | Phase::RecoveredReserved
-                        | Phase::WaitingInput
-                        | Phase::RecoveryRequired
-                )
+        return Ok(());
+    }
+    if after.generation < before.generation
+        || after.generation > before.generation.saturating_add(1)
+    {
+        return Err(LedgerError::InvalidData);
+    }
+    let before_len = before.active.len();
+    let after_len = after.active.len();
+    if after_len == before_len + 1 {
+        if after.generation != before.generation.checked_add(1).ok_or(LedgerError::InvalidData)?
+            || after.active[..before_len] != before.active[..]
+        {
+            return Err(LedgerError::InvalidData);
         }
-        (Some(old), Some(new)) => {
-            before.generation == after.generation
-                && old.task_id == new.task_id
-                && old.project_id == new.project_id
-                && (((old.phase == Phase::RecoveryRequired || old.owner_id != new.owner_id)
-                    && new.phase == Phase::RecoveredReserved)
-                    || (old.owner_id == new.owner_id
-                        && ((!new.phase.is_reserved() && old.phase != Phase::RecoveryRequired)
-                            || (old.phase == new.phase && before.queue != after.queue))))
+        let new = after.active.last().ok_or(LedgerError::InvalidData)?;
+        if new.generation != after.generation || new.task.phase != Phase::Reserved {
+            return Err(LedgerError::InvalidData);
         }
-        (None, None) => before.generation == after.generation,
-    };
-    if valid_active {
+        let claimed_without_queue = before.queue.is_empty() && after.queue.is_empty();
+        let promoted_front = before.queue.first().is_some_and(|item| {
+            item.task_id == new.task.task_id && item.project_id == new.task.project_id
+        }) && after.queue.as_slice() == &before.queue[1..];
+        if claimed_without_queue || promoted_front {
+            return Ok(());
+        }
+        return Err(LedgerError::InvalidData);
+    }
+    if after_len + 1 == before_len {
+        if after.generation != before.generation || after.queue != before.queue {
+            return Err(LedgerError::InvalidData);
+        }
+        for index in 0..before_len {
+            if !matches!(
+                before.active[index].task.phase,
+                Phase::Reserved
+                    | Phase::RecoveredReserved
+                    | Phase::WaitingInput
+                    | Phase::RecoveryRequired
+            ) {
+                continue;
+            }
+            let mut remaining = before.active.clone();
+            remaining.remove(index);
+            if remaining == after.active {
+                return Ok(());
+            }
+        }
+        return Err(LedgerError::InvalidData);
+    }
+    if after_len != before_len {
+        return Err(LedgerError::InvalidData);
+    }
+    if after.generation != before.generation {
+        return Err(LedgerError::InvalidData);
+    }
+    if after.active == before.active {
+        return if after.queue != before.queue {
+            Ok(())
+        } else {
+            Err(LedgerError::InvalidData)
+        };
+    }
+    if after.queue != before.queue {
+        return Err(LedgerError::InvalidData);
+    }
+    let mut changed = None;
+    for index in 0..before_len {
+        if before.active[index] != after.active[index] {
+            if changed.replace(index).is_some() {
+                return Err(LedgerError::InvalidData);
+            }
+        }
+    }
+    let index = changed.ok_or(LedgerError::InvalidData)?;
+    let old = &before.active[index];
+    let new = &after.active[index];
+    if old.generation != new.generation
+        || old.task.task_id != new.task.task_id
+        || old.task.project_id != new.task.project_id
+    {
+        return Err(LedgerError::InvalidData);
+    }
+    let valid_update = ((old.task.phase == Phase::RecoveryRequired
+        || old.task.owner_id != new.task.owner_id)
+        && new.task.phase == Phase::RecoveredReserved)
+        || (old.task.owner_id == new.task.owner_id
+            && old.task.phase != Phase::RecoveryRequired
+            && !new.task.phase.is_reserved()
+            && old.task.phase != new.task.phase);
+    if valid_update {
         Ok(())
     } else {
         Err(LedgerError::InvalidData)
@@ -346,10 +521,12 @@ pub(super) fn read_state(file: &mut File) -> Result<LedgerState, LedgerError> {
     if bytes.len() as u64 > MAX_BYTES {
         return Err(LedgerError::Capacity);
     }
-    let header_len = if bytes.starts_with(HEADER) {
-        HEADER.len()
+    let (header_version, header_len) = if bytes.starts_with(HEADER) {
+        (3, HEADER.len())
+    } else if bytes.starts_with(V2_HEADER) {
+        (2, V2_HEADER.len())
     } else if bytes.starts_with(LEGACY_HEADER) {
-        LEGACY_HEADER.len()
+        (1, LEGACY_HEADER.len())
     } else {
         return Err(LedgerError::InvalidData);
     };
@@ -359,7 +536,7 @@ pub(super) fn read_state(file: &mut File) -> Result<LedgerState, LedgerError> {
     let body = std::str::from_utf8(&bytes[header_len..]).map_err(|_| LedgerError::InvalidData)?;
     let mut state: Option<LedgerState> = None;
     for line in body.split_terminator('\n') {
-        let after = parse_record(line)?;
+        let after = parse_record(line, header_version)?;
         if after.revision == 0 {
             return Err(LedgerError::InvalidData);
         }

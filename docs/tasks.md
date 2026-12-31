@@ -15,7 +15,7 @@
 | 项目文件             | 已支持                        | 按需目录树、只读文本预览、刷新和系统资源管理器入口；不提供应用内编辑、删除或重命名。                                                                                                                                      |
 | 定时任务             | 已支持                        | Agent 在会话内创建，工作台查看、暂停、启用、立即运行、停止和删除；Windows 只直接启动 `.exe`。                                                                                                                             |
 | Playbook 与来源绑定  | 已支持                        | 自动化空间可保存不可变 Playbook，按精确版本与参数生成后端预览，再创建默认停用定时任务；任务与运行记录保留来源快照，旧任务兼容。Playbook 不改工具、数据、网络或审批权限，拒绝明显凭据样式但不保证识别全部凭据。            |
-| 主任务账本与持久队列 | 已支持                        | 单主任务占用、待核实恢复、人工完成/人工结束、任务历史、人工决定与外部回执核实；SQLite FIFO 持久队列、取消、数据库重开恢复、队首显式派发和单主任务容量约束已合入。                                                         |
+| 主任务账本与持久队列 | 已支持                        | 待核实恢复、人工完成/人工结束、任务历史、人工决定与外部回执核实；SQLite FIFO 持久队列、取消、数据库重开恢复、队首显式派发和单主任务容量约束已合入。任务 78 已实现默认 1、上限 64 的 v3 多槽核心与精确票据，当前产品入口仍不开放容量配置。 |
 | 工作流、并行组与恢复 | 已支持                        | SQLite 工作流图、并行组、Worktree 写者租约、暂停/恢复前缀校验、状态未知失败关闭和单 WS 重放恢复；跨项目同时最多一个主任务。                                                                                               |
 | 数据任务与排障交付   | 已支持（MaxCompute）          | Teambition 只读来源导入与来源身份、MaxCompute 只读查询和同作业续查、六份建模草稿、统一排障报告、最终审查证据门禁与证据失效重检已合入；Hologres 通道仍关闭。                                                               |
 | 自动团队             | 已支持（Claude Code / Codex） | 任务绑定同项目运行中会话后可按所选 CLI 自动拆解、补充回复、有序分工与最终审查；角色用只读会话，未知或损坏失败关闭。任务 62 的 Windows 安装态已用官方 Claude Code/Codex 验证误报阻塞、补证重试、人工确认和历史回看。       |
@@ -27,7 +27,7 @@
 - 真实 CLI 验证使用隔离配置和本地回环模型；真实在线模型/账号结果如后续取得则补脱敏证据，不作为继续开发前置。
 - 当前受控只读查询开放 MaxCompute。Hologres 是可选数据源通道，因缺少数据库级只读事务或可验证只读身份而保持关闭；其关闭不阻塞 AgentTerm 其他能力和开发。实际业务数据、外部业务回执/写入和实际移动设备仍待按各自范围验收。
 - macOS arm64 测试保持暂停，签名、公证和原生真机交互未完成。完整应用进程退出后不能恢复已消失 PTY；外部 Windows Terminal 中既有 Claude Code / Codex 会话现已支持只读发现，接管与输入仍未开放。
-- 当前跨项目 `max_active_main_tasks = 1` 不放宽；并行组只作为同一已占用主任务下的受控子执行尝试，并按 Worktree 租约、版本和证据门禁验收。
+- 当前桌面、daemon 与用户入口不提供容量配置，生效的跨项目默认约束仍为 `max_active_main_tasks = 1`；核心账本已支持 1..=64 的持久化多槽和精确票据，但尚未开放 `N>1` 产品操作。并行组只作为同一已占用主任务下的受控子执行尝试，并按 Worktree 租约、版本和证据门禁验收。
 
 ## 当前下一步与开放缺口
 
@@ -36,7 +36,7 @@
 - 没有可靠工时基线，不承诺完成日期；每轮按 GitHub Actions 精确 head 和主线结果更新本页。
 - 任务 69 的 [PR #252](https://github.com/SophiaData/AgentTerm/pull/252)（Playbook 版本选择测试时序修复）已合入 `main`（最终 head `d72f971c58f713fccac5d46d5c08d9cf45e77d32`，merge `fb7a58b53c60edaa1dce48a039360828dada736e`，Project quality `52803093440` 通过）；该项只修复测试异步时序，不改变产品能力。
 
-## 当前任务记录（49–77）
+## 当前任务记录（49–78）
 
 以下保留当前台账编号记录；任务 1–48 与 2026-12-04 旧状态已迁入 [历史归档](context/history/task-status-snapshot-before-20261230.md)。
 
@@ -98,3 +98,5 @@
 76. **daemon 会话定时任务能力生命周期一致性（[PR #259](https://github.com/SophiaData/AgentTerm/pull/259) 进行中）**。后台 PTY 启用时 daemon 新增独立 `pty/scheduleToken` 能力并随 `pty/direct` 一起发布，关闭时两者均隐藏；桌面对带令牌启动在 `pty/start` 前核对该能力，缺失时直接失败并撤销刚签发令牌，无令牌旧式启动仍只要求 `pty/direct`。`start_session` 的 daemon 路径对 Claude Code、Codex、Agy 在调用 daemon 前签发既有 `ScheduleMcp` 会话能力并复用 `SessionBridge::command_args`；Claude/Codex 参数只引用 `AGENTTERM_SCHEDULE_TOKEN`，Agy 沿用共享配置与按会话引用计数。`pty/start` 增加向后兼容的可选 `scheduleToken`，只接受严格 64 位十六进制，缺失为 `None`、非法值返回 `INVALID_PARAMS`；daemon 拒绝任意环境变量映射，只清除继承值后把该字段注入子进程固定环境变量，令牌不进入响应、`SessionInfo`、checkpoint、错误日志或文档示例。`SessionInfo.scheduleTaskAvailable` 对当前进程内成功签发的 live daemon 会话为 `true`，未签发、启动失败、停止未确认、`StopFailed`、`Unknown`、`Exited` 及桌面重启重附着为 `false`。会话持有的幂等撤销守卫在启动失败/清理、显式停止与 `stop_all`（即使后端未确认）、自然退出、daemon 报告退出、流失败、`forget` 与线程结束立即撤销令牌；确认停止前不提前正常移除，多 Agy 会话只在最后一路撤销时清理共享配置。停止未确认而保留的会话仍可列表、后续停止/移除并保留失败提示。令牌不持久化、不迁移进 checkpoint，重附着会话需新建会话才能重新获得定时任务能力。本地 PTY/ACP、Scheduler 派发、远程/移动白名单和 ACP 审批语义不变。新增协议能力双向、真实 daemon env/argv 与能力一致、桌面签发、缺 `pty/scheduleToken` 前置失败且令牌立即撤销、不可拆分绑定、各生命周期撤销、checkpoint 无令牌、重附着不可用、多 Agy 引用计数和前端文案回归；本机未运行测试、构建、lint、格式、检查、安装或打包（含 `git diff --check`），完整验证只走 GitHub Actions，macOS 保持暂停，精确 head 结果待回填。见[任务 76 交接](handoffs/task-76.md)。
 
 77. **外部会话只读发现（[PR #260](https://github.com/SophiaData/AgentTerm/pull/260) 未合并、未发布）**。只读发现、受管进程排除、失败关闭边界及 Windows 打包链路已完成并通过精确 head 的 GitHub Actions 验证；真实安装态核实、终端映射与 rollout 限制仍按交接文档保留。状态、精确证据与限制以[任务 77 交接](handoffs/task-77.md)为准。
+
+78. **主任务账本多槽与容量核心（独立 PR 待创建、待验证）**。核心账本升级为 v3 追加记录并持久化默认容量 1、范围 1..=64、账本 revision/generation、全部 active 槽和 FIFO 队列；容量调整使用 revision CAS，共用 guard/data 文件锁，低于当前 active 数或非法容量时拒绝。领取、精确阶段更新、恢复、取消、完成/人工结束释放均按项目、任务、owner、每槽 generation 与账本 revision 匹配；FIFO 只显式提升且每次一项，队列非空时普通领取不得绕过，释放不自动提升。v1/v2 读取不改写，首次真实写入迁移 v3；损坏、非法容量、重复任务或槽身份、部分追加失败关闭，多槽归档压缩与中断恢复保留全部槽和队列。现有默认单槽调用保持兼容，多 active 下旧 `snapshot()` 失败关闭并提供 `full_snapshot`/精确 API。当前不实现桌面、WebView 或 daemon 容量配置入口，也不开放 `N>1` 产品文案；本机未运行测试、构建、安装、lint、格式或检查（含 `git diff --check`），完整验证只走 GitHub Actions，macOS 保持暂停，精确 head 与 PR 结果待回填。见[任务 78 交接](handoffs/task-78.md)。
