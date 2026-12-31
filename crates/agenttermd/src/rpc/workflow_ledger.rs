@@ -1079,15 +1079,7 @@ impl BoardService {
 
     pub(super) fn workflow_queue_projections(
         &self,
-    ) -> Result<
-        Vec<(
-            i64,
-            bool,
-            Option<String>,
-            agentterm_core::automation::QueuedWorkflow,
-        )>,
-        RpcError,
-    > {
+    ) -> Result<Vec<agentterm_core::automation::WorkflowQueueProjection>, RpcError> {
         self.execute(
             None,
             ChangeKind::None,

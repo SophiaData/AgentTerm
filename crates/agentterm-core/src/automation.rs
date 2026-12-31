@@ -227,6 +227,10 @@ pub struct QueuedWorkflow {
     pub dispatch: WorkflowDispatch,
 }
 
+/// A workflow-queue projection row: sequence, cancellation flag, request id,
+/// and decoded payload.
+pub type WorkflowQueueProjection = (i64, bool, Option<String>, QueuedWorkflow);
+
 /// Stable idempotency key shared by the authoritative main-ledger FIFO entry
 /// and the SQLite workflow payload projection.
 pub fn workflow_queue_request_id(request: &WorkflowDispatch) -> Result<String, serde_json::Error> {

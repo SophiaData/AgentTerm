@@ -596,8 +596,7 @@ impl SqliteBoardRepository {
     /// authoritative main-ledger FIFO.
     pub fn workflow_queue_projections(
         &self,
-    ) -> Result<Vec<(i64, bool, Option<String>, crate::automation::QueuedWorkflow)>, RepositoryError>
-    {
+    ) -> Result<Vec<crate::automation::WorkflowQueueProjection>, RepositoryError> {
         let connection = self.connection_guard()?;
         let mut statement = connection.prepare(
             "SELECT sequence, dispatch_json, cancelled, request_id

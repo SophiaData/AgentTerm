@@ -436,7 +436,6 @@ export default function TaskWorkbench({
   const active = view?.ledger.active;
   const activeTasks = view?.ledger.activeTasks ?? (active ? [active] : []);
   const activeCount = view?.ledger.activeCount ?? activeTasks.length;
-  const queueCount = view?.ledger.queueCount ?? view?.queue?.length ?? 0;
   const capacity = capacityDraft || String(view?.ledger.capacity ?? 1);
   useEffect(() => {
     if (view) {
