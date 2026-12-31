@@ -66,6 +66,62 @@ class ResponsesFixture(BaseHTTPRequestHandler):
     def log_message(self, *_args):
         pass
 
+    @staticmethod
+    def is_codex_thread_title_request(request, messages):
+        client_metadata = request.get("client_metadata")
+        if not isinstance(client_metadata, dict):
+            return False
+        metadata = client_metadata.get("x-codex-turn-metadata")
+        if isinstance(metadata, str):
+            try:
+                metadata = json.loads(metadata)
+            except (TypeError, ValueError):
+                return False
+        if not isinstance(metadata, dict) or metadata.get("thread_source") != "thread_title":
+            return False
+        if request.get("tools") not in (None, []):
+            return False
+        text = request.get("text")
+        text_format = text.get("format") if isinstance(text, dict) else None
+        schema = text_format.get("schema") if isinstance(text_format, dict) else None
+        properties = schema.get("properties") if isinstance(schema, dict) else None
+        title = properties.get("title") if isinstance(properties, dict) else None
+        required = schema.get("required") if isinstance(schema, dict) else None
+        if not (
+            isinstance(text_format, dict)
+            and text_format.get("type") == "json_schema"
+            and text_format.get("name") == "codex_output_schema"
+            and text_format.get("strict") is True
+            and isinstance(schema, dict)
+            and schema.get("type") == "object"
+            and schema.get("additionalProperties") is False
+            and isinstance(required, list)
+            and "title" in required
+            and isinstance(title, dict)
+            and title.get("type") == "string"
+            and title.get("minLength") == 1
+            and title.get("maxLength") == 36
+        ):
+            return False
+        return (
+            bool(messages)
+            and all(role == "user" for role, _ in messages)
+            and "Generate a concise" in messages[-1][1]
+            and "User prompt:" in messages[-1][1]
+        )
+
+    def handle_codex_thread_title_request(self, request, messages):
+        if not self.is_codex_thread_title_request(request, messages):
+            return False
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        try:
+            self.write_response(json.dumps({"title": "AgentTerm Codex fixture"}))
+        except ConnectionError:
+            pass
+        return True
+
     def do_POST(self):
         length = int(self.headers.get("Content-Length", "0"))
         if self.path != "/v1/responses" or not 0 < length <= 2_000_000:
@@ -1023,6 +1079,8 @@ class DesktopCodexFixture(ResponsesFixture):
             self.send_error(400)
             return
         messages = response_messages(request)
+        if self.handle_codex_thread_title_request(request, messages):
+            return
         first_path = normalize_reference_message(str(self.server.first_reference))
         second_path = normalize_reference_message(str(self.server.second_reference))
         third_path = normalize_reference_message(str(self.server.third_reference))
@@ -1136,6 +1194,8 @@ class DesktopCodexRecoveryFixture(ResponsesFixture):
             self.send_error(400)
             return
         messages = response_messages(request)
+        if self.handle_codex_thread_title_request(request, messages):
+            return
         before = normalize_reference_message(str(self.server.before_reference))
         after = normalize_reference_message(str(self.server.after_reference))
         before_users = [
@@ -1303,6 +1363,8 @@ class DesktopCodexApprovalFixture(ResponsesFixture):
             self.send_error(400)
             return
         messages = response_messages(payload)
+        if self.handle_codex_thread_title_request(payload, messages):
+            return
         last_message = messages[-1] if messages else None
         approval_users = self.reference_messages(messages, self.server.approval_reference)
         cancel_users = self.reference_messages(messages, self.server.cancel_reference)
