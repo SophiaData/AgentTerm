@@ -163,7 +163,7 @@ impl SqliteBoardRepository {
                     WHERE lease.run_id = run.id AND lease.expires_at > ?2)
              )) OR EXISTS(SELECT 1 FROM tasks WHERE id = ?1 AND
                     (active_attempt_id IS NOT NULL OR writer_lease_id IS NOT NULL))",
-            params![request.task_id, request.now],
+            params![request.task_id, now],
             |row| row.get(0),
         )?;
         if task_busy {
