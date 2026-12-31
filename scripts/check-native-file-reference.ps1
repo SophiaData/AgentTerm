@@ -766,12 +766,6 @@ function Test-DataWorkbench($window) {
   Invoke-DataButton $window '确认并预留排障计划'
   Wait-Text $window '已按来源任务预留本地排障计划；尚未派发、未写回看板。' 45
   [void] (Wait-Button $window '生成只读排障草稿' 30)
-  Set-FormText $window '容量（1–64）' '1'
-  Invoke-DataButton $window '保存容量'
-  Wait-TextContaining $window '新容量低于当前活动主任务数' 20
-  if ((Get-LedgerCapacity $ledgerPath) -ne 2) {
-    throw 'Capacity below active count changed the task ledger'
-  }
   Invoke-Button (Wait-Button $window '刷新状态' 30)
   Start-Sleep -Milliseconds 500
   Invoke-DataButton $window '关联当前会话'
@@ -789,6 +783,13 @@ function Test-DataWorkbench($window) {
   Wait-TextContaining $window '当前 2/2 占用 · 0 项排队' 30
   $secondTaskId = Get-ActiveTaskIdForProject $ledgerPath (Join-Path $data 'project-two')
   Write-Output 'Windows data workbench occupied two main slots for two different projects'
+
+  Set-FormText $window '容量（1–64）' '1'
+  Invoke-DataButton $window '保存容量'
+  Wait-TextContaining $window '新容量低于当前活动主任务数' 20
+  if ((Get-LedgerCapacity $ledgerPath) -ne 2) {
+    throw 'Capacity below active count changed the task ledger'
+  }
 
   Invoke-DataButton $window '加入排队'
   [void] (Wait-Button $window '保存任务计划' 30)
