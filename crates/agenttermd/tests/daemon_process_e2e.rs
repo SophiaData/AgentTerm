@@ -197,6 +197,35 @@ fn wait_until<T>(what: &str, timeout: Duration, mut probe: impl FnMut() -> Optio
     }
 }
 
+fn wait_for_schedule_fixture_output(
+    client: &Client,
+    session_id: &str,
+    marker: &str,
+    timeout: Duration,
+) -> String {
+    let deadline = Instant::now() + timeout;
+    loop {
+        let snapshot = client.ok(
+            protocol::BACKGROUND_PTY_SNAPSHOT,
+            json!({"sessionId": session_id}),
+        );
+        let output = String::from_utf8_lossy(&decode_base64(&snapshot)).into_owned();
+        if output.contains(marker) {
+            return output;
+        }
+        if Instant::now() >= deadline {
+            let state = snapshot["session"]["state"]
+                .as_str()
+                .unwrap_or("unknown");
+            let exit_code = snapshot["session"]["exitCode"].as_u64();
+            panic!(
+                "timed out after {timeout:?} waiting for schedule fixture marker {marker:?}: state={state}, exit_code={exit_code:?}, output={output:?}"
+            );
+        }
+        thread::sleep(Duration::from_millis(25));
+    }
+}
+
 /// Confirms the OS process recorded on a lease as `childPid` is gone, not
 /// only that the dashboard stopped listing its lease. The daemon signals the
 /// worker and drops its registration before the OS has necessarily finished
@@ -1722,7 +1751,7 @@ fn background_pty_is_default_on_can_be_disabled_and_only_local_admin_can_call_it
 #[test]
 fn background_pty_schedule_token_is_optional_env_only_and_not_returned() {
     let harness = Harness::new("background-pty-schedule");
-    let mut daemon = harness.start_daemon_with_env(&[("AGENTTERM_SCHEDULE_TOKEN_FIXTURE", "1")]);
+    let mut daemon = harness.start_daemon();
     let client = daemon.client();
 
     let start_missing = client.ok(
@@ -1740,16 +1769,12 @@ fn background_pty_schedule_token_is_optional_env_only_and_not_returned() {
         .as_str()
         .expect("missing-token sessionId")
         .to_owned();
-    let missing_output = wait_until("schedule fixture without token", WAIT_TIMEOUT, || {
-        let snapshot = client.ok(
-            protocol::BACKGROUND_PTY_SNAPSHOT,
-            json!({"sessionId": missing_id}),
-        );
-        let bytes = decode_base64(&snapshot);
-        let text = String::from_utf8_lossy(&bytes);
-        text.contains("SCHEDULE_TOKEN_PRESENT=false")
-            .then(|| text.into_owned())
-    });
+    let missing_output = wait_for_schedule_fixture_output(
+        &client,
+        &missing_id,
+        "SCHEDULE_TOKEN_PRESENT=false",
+        WAIT_TIMEOUT,
+    );
     assert!(missing_output.contains("SCHEDULE_TOKEN_VALID=false"));
     assert!(missing_output.contains("SCHEDULE_TOKEN_IN_ARGV=false"));
     client.ok(
@@ -1786,16 +1811,12 @@ fn background_pty_schedule_token_is_optional_env_only_and_not_returned() {
         .as_str()
         .expect("valid-token sessionId")
         .to_owned();
-    let valid_output = wait_until("schedule fixture with token", WAIT_TIMEOUT, || {
-        let snapshot = client.ok(
-            protocol::BACKGROUND_PTY_SNAPSHOT,
-            json!({"sessionId": valid_id}),
-        );
-        let bytes = decode_base64(&snapshot);
-        let text = String::from_utf8_lossy(&bytes);
-        text.contains("SCHEDULE_TOKEN_IN_ARGV=")
-            .then(|| text.into_owned())
-    });
+    let valid_output = wait_for_schedule_fixture_output(
+        &client,
+        &valid_id,
+        "SCHEDULE_TOKEN_IN_ARGV=",
+        WAIT_TIMEOUT,
+    );
     assert!(valid_output.contains("SCHEDULE_TOKEN_PRESENT=true"));
     assert!(valid_output.contains("SCHEDULE_TOKEN_VALID=true"));
     assert!(valid_output.contains("SCHEDULE_TOKEN_IN_ARGV=false"));
@@ -2824,7 +2845,13 @@ fn background_pty_adapter_contract_preserves_utf8_and_explicit_offsets() {
 
 #[test]
 fn background_pty_schedule_env_fixture() {
-    if std::env::var_os("AGENTTERM_SCHEDULE_TOKEN_FIXTURE").is_none() {
+    let args: Vec<String> = std::env::args().collect();
+    let has_exact = args.iter().any(|arg| arg == "--exact");
+    let has_test = args
+        .iter()
+        .any(|arg| arg == "background_pty_schedule_env_fixture");
+    let has_nocapture = args.iter().any(|arg| arg == "--nocapture");
+    if !has_exact || !has_test || !has_nocapture {
         return;
     }
     let token = std::env::var("AGENTTERM_SCHEDULE_TOKEN").ok();

@@ -22,7 +22,7 @@
 
 - `crates/agenttermd/src/background_pty.rs`：缺省、合法与非法 `scheduleToken` 校验；daemon 只清除并设置固定调度环境变量。
 - `crates/agenttermd/src/rpc/background_pty.rs`、`crates/agenttermd/src/rpc/tests.rs`：后台 PTY 关闭时 `pty/direct` 与 `pty/scheduleToken` 都不发布、启用时都发布；缺省字段向后兼容、非法令牌与任意 `env` 映射返回 `INVALID_PARAMS`。
-- `crates/agenttermd/tests/daemon_process_e2e.rs`：真实 daemon 子进程默认能力发布 `pty/direct` 与 `pty/scheduleToken`、显式关闭时都不发布；schedule env fixture 使用非 ignored 入口加 `AGENTTERM_SCHEDULE_TOKEN_FIXTURE` marker，普通测试无 marker 时立即早退，验证缺省不继承真实令牌、合法字段只注入子进程环境、argv 与响应/快照/列表均不含令牌。
+- `crates/agenttermd/tests/daemon_process_e2e.rs`：真实 daemon 子进程默认能力发布 `pty/direct` 与 `pty/scheduleToken`、显式关闭时都不发布；schedule env fixture 使用非 ignored 入口，仅当 `std::env::args()` 同时包含 `--exact`、`background_pty_schedule_env_fixture`、`--nocapture` 时继续，普通全量测试立即早退；等待超时附带最终快照状态和解码文本，验证缺省不继承真实令牌、合法字段只注入子进程环境、argv 与响应/快照/列表均不含令牌。
 - `src-tauri/src/schedule_mcp.rs`：Claude/Codex/Agy 启动配置、守卫重复撤销幂等、多 Agy 共享配置只在最后一路撤销时清理。
 - `src-tauri/src/sessions/daemon_adapter.rs`：缺 `pty/scheduleToken` 时在 `pty/start` 前失败且刚签发令牌已撤销、旧式无令牌启动仍可继续、不可拆分绑定的 live 可用与未签发/快速退出/启动失败/停止未确认/`stop_all`/自然退出/`forget`/重附着不可用、所有生命周期撤销、checkpoint 不含令牌。
 - `src/terminal/SessionPanel.test.tsx`：重附着会话不可用说明。
