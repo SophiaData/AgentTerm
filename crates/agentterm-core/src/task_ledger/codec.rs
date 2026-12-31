@@ -478,7 +478,10 @@ fn validate_transition(before: &LedgerState, after: &LedgerState) -> Result<(), 
         return Err(LedgerError::InvalidData);
     }
     if after.active == before.active {
-        return if after.queue != before.queue {
+        let repeatable_phase_update = after.active.iter().any(|slot| {
+            !slot.task.phase.is_reserved() && slot.task.phase != Phase::RecoveryRequired
+        });
+        return if after.queue != before.queue || repeatable_phase_update {
             Ok(())
         } else {
             Err(LedgerError::InvalidData)
