@@ -362,30 +362,32 @@ function Select-ComboBoxOption($window, [string] $nameContains, [string] $expect
     $scroll.ScrollIntoView()
   }
   $point = New-Object System.Windows.Point
-  if (-not $combo.TryGetClickablePoint([ref]$point) -or
-      -not [ProbeWindow]::ClickWithinWindow($desktop.MainWindowHandle, [int]$point.X, [int]$point.Y)) {
-    throw "Cannot click combo box: $nameContains"
-  }
-  Start-Sleep -Milliseconds 300
-  $itemType = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::ListItem)
-  $candidates = @($combo.FindAll([System.Windows.Automation.TreeScope]::Descendants, $itemType))
-  if ($candidates.Count -eq 0) {
-    $candidates = @($window.FindAll([System.Windows.Automation.TreeScope]::Descendants, $itemType))
-  }
-  $option = $candidates | Where-Object {
-    if ($exact) { $_.Current.Name -eq $expectedContains }
-    else { $_.Current.Name.Contains($expectedContains) }
-  } | Select-Object -First 1
-  if ($option) {
-    $selection = $null
-    if ($option.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$selection)) {
-      $selection.Select()
+  if ($combo.TryGetClickablePoint([ref]$point) -and
+      [ProbeWindow]::ClickWithinWindow($desktop.MainWindowHandle, [int]$point.X, [int]$point.Y)) {
+    Start-Sleep -Milliseconds 300
+    $itemType = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::ListItem)
+    $candidates = @($combo.FindAll([System.Windows.Automation.TreeScope]::Descendants, $itemType))
+    if ($candidates.Count -eq 0) {
+      $candidates = @($window.FindAll([System.Windows.Automation.TreeScope]::Descendants, $itemType))
     }
+    $option = $candidates | Where-Object {
+      if ($exact) { $_.Current.Name -eq $expectedContains }
+      else { $_.Current.Name.Contains($expectedContains) }
+    } | Select-Object -First 1
+    if ($option) {
+      $selection = $null
+      if ($option.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$selection)) {
+        $selection.Select()
+      }
+    }
+  } else {
+    $combo.SetFocus()
   }
   Start-Sleep -Milliseconds 300
   $combo = Find-ComboBox $window $nameContains
   if (-not (Test-ComboBoxSelection (Get-ComboBoxSelection $combo) $expectedContains $exact)) {
     [void] [ProbeWindow]::SetForegroundWindow($desktop.MainWindowHandle)
+    $combo.SetFocus()
     [System.Windows.Forms.SendKeys]::SendWait('{HOME}')
     for ($index = 0; $index -lt $optionIndex; $index++) {
       [System.Windows.Forms.SendKeys]::SendWait('{DOWN}')
@@ -776,7 +778,7 @@ function Test-DataWorkbench($window) {
 
   Invoke-DataButton $window '安排新任务'
   [void] (Wait-Button $window '保存任务计划' 30)
-  Select-ComboBoxOption $window '所属项目' 'project-two' 1 $true
+  Select-ComboBoxOption $window '所属项目' 'project-two' 2 $true
   Set-FormText $window '任务目标' 'Verify second project active task'
   Set-FormText $window '工作范围' 'Second project independent reserved work'
   Invoke-DataButton $window '保存任务计划'
@@ -793,14 +795,14 @@ function Test-DataWorkbench($window) {
 
   Invoke-DataButton $window '加入排队'
   [void] (Wait-Button $window '保存任务计划' 30)
-  Select-ComboBoxOption $window '所属项目' 'project-two' 1 $true
+  Select-ComboBoxOption $window '所属项目' 'project-two' 2 $true
   Set-FormText $window '任务目标' 'Verify FIFO queued task one'
   Set-FormText $window '工作范围' 'Queued behind two active slots'
   Invoke-DataButton $window '保存任务计划'
   Wait-TextContaining $window '当前 2/2 占用 · 1 项排队' 30
   Invoke-DataButton $window '加入排队'
   [void] (Wait-Button $window '保存任务计划' 30)
-  Select-ComboBoxOption $window '所属项目' 'project-two' 1 $true
+  Select-ComboBoxOption $window '所属项目' 'project-two' 2 $true
   Set-FormText $window '任务目标' 'Verify FIFO queued task two'
   Set-FormText $window '工作范围' 'Second queued FIFO task'
   Invoke-DataButton $window '保存任务计划'
