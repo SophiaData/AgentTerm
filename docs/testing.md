@@ -1,5 +1,15 @@
 # Testing policy
 
+## 2026-12-31 · 跨项目多槽主任务产品化（任务 79，PR #262）
+
+- 主任务账本 v3 继续作为唯一容量、FIFO 与 active 来源；回归覆盖本机容量读取/CAS 调整、容量 0/65/低于 active 数拒绝、跨项目多 active、同一任务并发派发拒绝、精确停止/恢复/释放，以及容量增加或槽位释放后 FIFO 不自动提升。
+- 受管 workflow regular run 与 parallel group 通过共享账本占槽并逐条精确释放，SQLite `workflow_queue` 只保存投影载荷；普通队列入口拒绝 `workflow:` 与 `teambition-plan:` 身份，工作流队首只能经工作流入口显式晋升。`DispatchRuntime` 按任务键登记，`ActiveDispatch` 与 relay/team 票据携带项目身份。
+- `WorkbenchView` 返回完整 active 列表、容量、队列数、选中任务与独立详情；前端容量输入接受 1..=64，使用 `noValidate` 让 0/65 进入应用校验，提交后权威回读并在失败时保留原值。多 active 切换、满槽入队、队首两步补全晋升、来源满槽阻断和当前任务自身并行组阻断均有回归。
+- Teambition 来源预留已移除 `source.rs` 中按全局 `queue_pending`、`parallel_occupied`、`managed_occupied` 拒绝的旧逻辑，保留 `Todo`、来源身份、`active_attempt_id`、任务与 worktree 写者租约及依赖终审检查。`BoardSnapshot`、Rust/TS 类型与前端详情不再提供或消费全局 `workflowAdmission`；其他项目的工作流占槽不阻断来源入口，容量与统一 FIFO 由共享主账本裁定。当前任务未释放并行组仍阻断同任务来源计划。
+- Windows 安装态矩阵复用现有 `windows-data-workbench` 作业，不新增打包或发布作业：真实安装包入口覆盖容量设置 0/65/低于 active 数拒绝、重启后容量仍为 2、两个不同项目任务同时占槽、同一安装 app 内两个 CLI 会话并行派发且同时显示“派发中”、loopback 团队 fixture 双 planner barrier 同时到达、两路分别推进到 `waitingInput`、来源任务人工确认完成、第二项目任务人工结束、释放两个槽后 FIFO 仍不自动提升、用户显式晋升恰好一项、清空队列并再次核对持久容量。
+- 首轮精确 head `bb1380e8ebb8eccf8b4759235b423a48c8772859` 的 Project quality run `52974272718` 中，frontend（job `164017524190`）仅因 6 个文件 Prettier 格式失败，rust-windows（job `164017523796`）仅因 11 个文件 rustfmt 格式失败，均未进入编译或业务测试断言。已按精确 CI 日志修正格式，并同步完成全局工作流准入清理；不放宽门禁。修正后精确 head 的 Project quality 与仅 Windows Build packages 结果待回填。
+- 本机按约束未运行 `cargo`、npm、测试、构建、安装、lint、格式或检查（含 `git diff --check`）；完整验证只走 GitHub Actions，macOS 保持暂停。
+
 ## 2026-12-31 · 主任务账本多槽与容量核心（任务 78，PR #261）
 
 - `capacity_defaults_persists_and_uses_revision_cas` 覆盖默认容量 1、持久化到 64、重开读取、revision CAS、0/65 非法输入、同值无写入及容量低于 active 时拒绝；同时确认同一项目可领取两个 active，多 active 的旧 `snapshot()` 返回 `MultipleActiveTasks`。

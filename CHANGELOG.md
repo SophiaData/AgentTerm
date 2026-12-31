@@ -2,6 +2,15 @@
 
 > 给老板看的白话流水账：每完成一个功能记一条，新条目在最上面。
 
+## 未发布：跨项目多槽主任务产品化（任务 79，PR #262 验证中）
+
+- 主任务工作台新增独立于项目或会话的容量入口，默认 1、合法范围 1..=64；daemon 新增本机 `mainTask.capacity` / `mainTask.setCapacity` revision CAS RPC，Tauri 只转发本机命令，不扩大远程或移动白名单。容量低于 active 数、0/65 或未知 revision 都被拒绝。
+- 主任务账本 v3 继续作为唯一容量、FIFO 和 active 来源。受管 workflow regular run 与 parallel group 通过共享账本占槽并逐条精确释放，SQLite `workflow_queue` 只保存投影载荷；容量增加或槽位释放不自动提升，用户只能通过对应入口显式晋升队首一项，工作流投影与来源任务不能借普通队列入口保留不同身份。
+- `DispatchRuntime` 改为按任务键登记，不同项目任务可在容量内并行，同一任务不能并发；relay/recovery/team 使用带 `project_id` 的精确票据。`WorkbenchView` 返回完整 active 列表、容量、队列数和选中任务独立详情，不再用单个 active 表示全部状态。
+- Teambition 来源预留移除按全局工作流队列、并行组和受管 workflow 直接拒绝的旧准入，并删除 `workflowAdmission` 在 Rust 快照、TS 类型与前端中的旧权威。来源状态、执行占用、任务与 worktree 写者租约、依赖终审和当前任务自身并行组检查继续保留；同项目写冲突仍由 Worktree/写者租约阻断，手动终端、外部作业和普通自由文本定时任务不进入主任务账本。
+- Windows 安装态验收覆盖容量 0/65/低于 active 数拒绝、重启后容量 2 持久化、两个项目同时占槽、同一安装 app 内两个 CLI 会话并行派发、双 planner barrier、两路独立推进、来源任务人工完成、第二项目任务人工结束、释放后 FIFO 不自动提升、显式晋升恰好一项和队列清空。验收只使用合成数据和本地回环，不访问真实账号、凭据或业务数据。
+- 本机按约束未运行测试、构建、安装、lint、格式或检查（含 `git diff --check`）；首轮 head `bb1380e8ebb8eccf8b4759235b423a48c8772859` 的 frontend 与 rust-windows 仅因 Prettier/rustfmt 格式失败，已按精确日志修正。修正后精确 head 的 Project quality 与仅 Windows Build packages 结果待回填；[PR #262](https://github.com/SophiaData/AgentTerm/pull/262) 未合并、未发布。
+
 ## 未发布：主任务账本多槽与容量核心（任务 78，验证通过、未合并）
 
 - 主任务账本升级到 v3，默认容量仍为 1，核心允许持久化配置 1..=64。容量调整使用账本 revision CAS，所有实例共用跨进程锁；同一项目可以领取多个核心槽位，但当前桌面、daemon 和产品界面不开放容量配置，也不把 `N>1` 作为已开放用户能力。

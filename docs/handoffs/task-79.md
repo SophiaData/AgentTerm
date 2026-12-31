@@ -63,7 +63,7 @@
 
 `crates/agentterm-core/src/automation_store/workflow_runs.rs`、`repository/source.rs`、`repository/snapshot.rs`
 
-- `dispatch_workflow_with_limit`、`promote_workflow`、`dispatch_parallel_workflow`、`resume_workflow` 通过共享主账本申请 / 释放容量，不依赖 `workflow_admission()` 的布尔占用或独立 `max_workers`。
+- `dispatch_workflow_with_limit`、`promote_workflow`、`dispatch_parallel_workflow`、`resume_workflow` 通过共享主账本申请 / 释放容量，不再依赖旧的全局 workflow 布尔或独立 `max_workers` 准入。
 - workflow 准入检查不再表达“存在任一 workflow 就全局占用”。
 - 桌面主任务 FIFO 与 workflow SQLite 队列的跨路径 FIFO 必须统一，不能让两套互不可见的队列在槽位释放后互相插队。
 - `scheduled_tasks/autopilot_dispatch.rs` 通过 `WORKFLOW_DISPATCH` 继承 workflow 路径修复；受管 workflow / Autopilot 走主账本，普通自由文本定时任务与手动终端按非主任务边界处理，不能静默遗漏。
@@ -89,18 +89,16 @@
 
 ## 全局准入与运行态盘点
 
-| 路径 | 当前依赖 | 需要替换为 |
-| --- | --- | --- |
-| 核心账本 `task_ledger` | `snapshot()` 在多 active 时返回 `MultipleActiveTasks`；`while_unoccupied()` 要求 active 和 queue 均为空；部分精确接口允许 `None` project | 当前 revision 加精确 task / project / owner / generation 操作；无单槽 / 全空假设 |
-| 桌面工作台 `task_commands` | 单个 `active` / `document` / `recovery` / `dispatch_active`；`current_store()` 调 `ledger.snapshot()`；`workbench()` 在 active 数大于 1 时丢失 active | 完整 active 列表、明确选中项、精确 mutation、容量与队列摘要 |
-| 受控派发 `task_dispatch` | 全局 `DispatchRuntime.active = Option<ActiveDispatch>`；准备、团队派发、handoff 拒绝任一运行态 | 按任务键登记；不同任务并行，同一任务互斥；精确停止 |
-| Relay / 团队接力 | `Ticket` 缺少 `project_id`；runner / recovery / team 多处调 `snapshot()` | 带项目身份的精确票据与快照；旧票据失败关闭 |
-| Queue / Teambition | 主任务和 workflow 两个队列互不可见；`check_workflow_slot()`、`workflowAdmissionBlocker()` 与 SQLite `managed_occupied` / `parallel_occupied` 按任一 workflow 全局阻断；reserve 检查全局 runtime | 统一共享账本准入与 FIFO；保留来源 / 写者冲突检查；按任务匹配 runtime |
-| Workflow / automation | `occupied_runs()`、`max_workers`、`workflow_admission()` 独立计数；`while_unoccupied()` 把 workflow 和主任务互相排他 | regular run 占一槽，parallel group 占一槽；申请 / 释放走主账本；队列来源统一 |
-| Daemon RPC / board | `BoardService.max_concurrent_workers` 默认 1；`runtime_status()` 上报独立上限；dispatch / promote / parallel 调 `while_unoccupied()` | 主账本容量作为唯一来源；新增本地容量读 / CAS RPC；不扩大远程白名单 |
-| 旧式派发 / handoff | 全局 `runtime.is_some()` 与单 active 假设 | 精确目标任务匹配；无关任务可并行 |
-| 前台 | 单 active、单 document / dispatch 文案；无容量入口；plan 在 active 或 queue 非空时阻断 | 多 active 选择与详情、容量设置、无项目依赖入口、服务端回读 |
-| 安装态探针 | 硬编码 capacity=1 和唯一 active；不检查容量设置、重启持久化、0/65、低于 active、不自动提升 | 多槽解析和真实 UI / daemon / 重启端到端覆盖 |
+- **核心账本 `task_ledger`**：任务前在 `snapshot()` 多 active 时返回 `MultipleActiveTasks`，`while_unoccupied()` 要求 active 与队列全空；现已改为当前 revision 加精确 task / project / owner / generation 操作。
+- **桌面工作台 `task_commands`**：任务前只暴露单个 active/document/recovery，多 active 会丢失状态；现返回完整 active 列表、明确选中项、容量与队列摘要，所有 mutation 使用精确票据。
+- **受控派发 `task_dispatch`**：任务前为全局单个 active，任一运行态会阻断其他任务；现已按任务键登记，不同任务可在容量内并行、同一任务互斥，并按目标精确停止。
+- **Relay / 团队接力**：任务前 `Ticket` 缺少 `project_id` 且多处调用 `snapshot()`；现使用带项目身份的精确票据与快照，旧票据继续失败关闭。
+- **Queue / Teambition**：任务前主任务与 workflow 两个队列互不可见，并依赖全局占用布尔值阻断来源；现统一共享账本准入与 FIFO，保留来源状态、执行占用、写者租约、依赖终审和当前任务并行组检查。
+- **Workflow / automation**：任务前使用独立计数、`max_workers` 和互斥空账本假设；现 regular run 与 parallel group 各通过共享账本占槽，SQLite 队列只保存投影载荷。
+- **Daemon RPC / board**：任务前 `BoardService.max_concurrent_workers` 与单独运行上限并存；现主账本容量为唯一来源，新增本机容量读取与 CAS RPC，不扩大远程或移动白名单。
+- **旧式派发 / handoff**：任务前全局 `runtime.is_some()` 会阻断无关任务；现按目标任务匹配，允许容量内并行。
+- **前台**：任务前只有单 active、单文档与无容量入口；现提供多 active 选择、独立详情、容量设置、两步队首晋升与权威回读。
+- **安装态探针**：任务前硬编码容量 1 和唯一 active；现解析多槽并覆盖容量边界、重启持久化、双项目并行和显式队列晋升。
 
 ## 设计边界与裁决
 
@@ -130,6 +128,7 @@
 - `DispatchRuntime` 的 `ActiveDispatch` 已全部携带 `task_id`、`project_id` 和 `generation`，按任务键登记；同一任务重复派发拒绝，不同项目任务可并行。
 - 生产主任务准入路径中不再使用账本 `snapshot()` 或 `while_unoccupied()`；`task_relay`、workflow、桌面工作台和容量入口均读取或精确操作当前 revision。
 - 工作流队列投影、普通桌面队列项与来源任务共用主账本队列；普通队列入口按 `trim` 后拒绝 `workflow:` 和工作流入口身份，工作流队首只能经工作流入口显式晋升。
+- Teambition 来源预留后端不再按全局 `queue_pending`、`parallel_occupied` 或 `managed_occupied` 拒绝；`BoardSnapshot`、Rust/TS 类型和前端已删除 `workflowAdmission` 旧协议字段，避免两套准入口径并存。
 - Windows 安装态探针在同一已安装 app 内启动两个项目的 CLI 会话和任务，通过真实 loopback 团队 fixture 的双 planner barrier 证明两个 `dispatch_active` 同时存在、账本两个槽同时运行、两路文档独立推进；释放后 FIFO 不自动提升，用户显式补全并晋升恰好一项。
 - 项目/来源写冲突继续由 Worktree 写者租约和来源任务占用检查阻断；容量只裁决跨任务主槽，不替代同项目写冲突检查。
 
@@ -146,8 +145,8 @@
 
 - 共享核心：`task_ledger` v3 为唯一容量、FIFO 和 active 来源；daemon 新增 `mainTask.capacity` / `mainTask.setCapacity` 本机 RPC；workflow regular run 与 parallel group 经主账本占槽和精确释放，SQLite 队列只保存投影载荷。
 - 桌面：`WorkbenchView` 返回完整 active 列表、容量、队列数、选中任务和详情；容量表单接受 `1..=64`、支持 `noValidate` 0/65 禁入、失败回读；不同项目可同时 active，选中任务文档与派发状态互不串扰。
-- 前端队列与来源：队列项携带真实 `projectId`；“补全计划并预留”先进入队首表单，用户显式提交后才调用 `prepare_and_promote_next_queued_workbench_task`；工作流投影和来源任务不能走普通晋升；Teambition 来源在满槽或队列非空时明确阻止，不使用普通 `queued-*` 保留来源身份；当前任务自身 parallel group 仍阻断来源计划，全局 workflow 占槽不再误阻断其他任务。
+- 前端队列与来源：队列项携带真实 `projectId`；“补全计划并预留”先进入队首表单，用户显式提交后才调用 `prepare_and_promote_next_queued_workbench_task`；工作流投影和来源任务不能走普通晋升；Teambition 来源在满槽或队列非空时明确阻止，不使用普通 `queued-*` 保留来源身份；后端保留来源状态、执行占用、写者租约和依赖终审检查；当前任务自身 parallel group 仍阻断来源计划，其他项目的 workflow 占槽不再误阻断。
 - Windows 安装态：`scripts/check-native-file-reference.ps1` 作为已安装 app 产品入口，验证容量 0/65、低于 active 数、2 项目同时占槽、两个 FIFO 项、容量调整不自动提升、两个独立会话并行派发且同时显示“派发中”、双 planner 在 loopback fixture barrier 同时到达后分别推进、来源任务人工完成、第二项目任务人工结束、槽位释放不自动提升、显式晋升恰好一项、重启后容量保持 2。`scripts/check-native-codex.py` 逐任务校验团队调用、账本阶段、文档事件和人工决定绑定。
 - 本机静态核查：`ActiveDispatch` 全部构造带 `project_id`；生产主任务路径无账本 `snapshot()` / `while_unoccupied()`；`QueueItemView` 与 TS 队列 fixture 带 `projectId`；`QueueList` 下拉对 `project`/`project-two` 使用精确匹配；Python/PowerShell 探针分支与断言已复读。
 - 本机限制：按约束未执行 `cargo`、npm、测试、构建、安装、lint、格式或检查（含 `git diff --check`）；完整验证由本分支独立 PR 的 GitHub Actions 在精确 head 上完成，失败时读取精确 job 日志修复且不放宽断言。
-- 当前状态：未提交、未创建 PR、未合并、未发布；下一步提交当前分支并创建独立 PR，回填精确 head 的 Project quality 与仅 Windows Build packages 结果。
+- 当前状态：已提交 `bb1380e8ebb8eccf8b4759235b423a48c8772859` 并创建 [PR #262](https://github.com/SophiaData/AgentTerm/pull/262)；首轮 Project quality 中 frontend 与 rust-windows 仅因 Prettier/rustfmt 格式失败，已按精确 CI 日志修正并补做全局 workflow 准入清理。修正后精确 head 的 Project quality 与仅 Windows Build packages 结果待回填，未合并、未发布。
