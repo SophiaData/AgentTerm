@@ -1929,30 +1929,46 @@ fn workflow_pause_rejects_a_mismatched_or_taken_over_lease_after_expiry() {
 
 #[test]
 fn list_bot_comms_reports_run_truncation_and_honours_run_filters() {
-    let (board, first_run_id, _first_epoch, worktree_id) = pause_test_run("comms-window");
+    let (board, first_run_id, _first_epoch, _) = pause_test_run("comms-window");
     let base_now = super::now_millis().saturating_add(60_000);
+    let task_template = new_task("project");
     for index in 0..205_u64 {
         let run_id = format!("run-window-{index:03}");
-        let dispatched = board
-            .repository
-            .lock()
-            .unwrap()
-            .dispatch_workflow(&WorkflowDispatch {
-                run_id: run_id.clone(),
-                issue_id: format!("issue-window-{index:03}"),
-                task_id: "task-comms-window".into(),
-                worktree_id: worktree_id.clone(),
-                daemon_instance_id: "daemon-test".into(),
-                budgets: agentterm_core::automation::WorkflowBudgets::default(),
-                initial_instruction: None,
-                verification_argv: Vec::new(),
-                coder_cli: None,
-                reviewer_cli: None,
-                child_pid: None,
-                child_start_ts: None,
-                now: base_now + index * 40_000,
-            })
-            .unwrap();
+        let task_id = format!("task-comms-window-{index:03}");
+        let worktree_id = format!("worktree-comms-window-{index:03}");
+        let mut task = task_template.clone();
+        task.id = task_id.clone();
+        let dispatched = {
+            let repository = board.repository.lock().unwrap();
+            repository.create_task(&task).unwrap();
+            repository
+                .attach_worktree(&WorktreeRecord {
+                    id: worktree_id.clone(),
+                    task_id: task_id.clone(),
+                    path: format!("/tmp/{worktree_id}"),
+                    branch: worktree_id.clone(),
+                    writer_lease_id: None,
+                    archived: false,
+                })
+                .unwrap();
+            repository
+                .dispatch_workflow(&WorkflowDispatch {
+                    run_id: run_id.clone(),
+                    issue_id: format!("issue-window-{index:03}"),
+                    task_id: task_id.clone(),
+                    worktree_id: worktree_id.clone(),
+                    daemon_instance_id: "daemon-test".into(),
+                    budgets: agentterm_core::automation::WorkflowBudgets::default(),
+                    initial_instruction: None,
+                    verification_argv: Vec::new(),
+                    coder_cli: None,
+                    reviewer_cli: None,
+                    child_pid: None,
+                    child_start_ts: None,
+                    now: base_now + index * 40_000,
+                })
+                .unwrap()
+        };
         assert!(dispatched.created, "{run_id}");
     }
     // 206 runs exist; the default limit of 200 hides the first run and
@@ -1990,13 +2006,22 @@ fn list_bot_comms_reports_run_truncation_and_honours_run_filters() {
 
     // A second worktree acquires a newer lease; list_bot_comms orders leases
     // by acquired_at DESC and still applies the run/issue filters.
+    let secondary_task_id = "task-comms-window-secondary";
+    let mut secondary_task = task_template.clone();
+    secondary_task.id = secondary_task_id.into();
+    board
+        .repository
+        .lock()
+        .unwrap()
+        .create_task(&secondary_task)
+        .unwrap();
     board
         .repository
         .lock()
         .unwrap()
         .attach_worktree(&WorktreeRecord {
             id: "worktree-comms-window-b".into(),
-            task_id: "task-comms-window".into(),
+            task_id: secondary_task_id.into(),
             path: "/tmp/comms-window-b".into(),
             branch: "comms-window-b".into(),
             writer_lease_id: None,
@@ -2010,7 +2035,7 @@ fn list_bot_comms_reports_run_truncation_and_honours_run_filters() {
         .dispatch_workflow(&WorkflowDispatch {
             run_id: "run-secondary".into(),
             issue_id: "issue-secondary".into(),
-            task_id: "task-comms-window".into(),
+            task_id: secondary_task_id.into(),
             worktree_id: "worktree-comms-window-b".into(),
             daemon_instance_id: "daemon-test".into(),
             budgets: agentterm_core::automation::WorkflowBudgets::default(),
@@ -2026,7 +2051,7 @@ fn list_bot_comms_reports_run_truncation_and_honours_run_filters() {
     assert!(secondary.created);
 
     let all = board.list_bot_comms(BotCommsQuery::default()).unwrap();
-    assert_eq!(all.leases.len(), 2, "{:?}", all.leases);
+    assert_eq!(all.leases.len(), 207, "{:?}", all.leases);
     assert_eq!(
         all.leases[0].run_id, "run-secondary",
         "newest acquired_at first: {:?}",
@@ -2063,29 +2088,30 @@ fn list_bot_comms_reports_run_truncation_and_honours_run_filters() {
 fn workflow_dispatch_counts_active_runs_beyond_the_bounded_snapshot_window() {
     let (_root, mut board) = board_fixture("dispatch-window");
     board.set_max_concurrent_workers(1);
-    let mut task = new_task("project");
-    task.id = "task-dispatch-window".into();
-    board.repository.lock().unwrap().create_task(&task).unwrap();
-    for worktree_id in ["worktree-dispatch-window", "worktree-dispatch-history"] {
-        board
-            .repository
-            .lock()
-            .unwrap()
+    let task_template = new_task("project");
+    let hidden_task_id = "task-dispatch-window-hidden";
+    let hidden_worktree_id = "worktree-dispatch-window-hidden";
+    let mut hidden_task = task_template.clone();
+    hidden_task.id = hidden_task_id.into();
+    {
+        let repository = board.repository.lock().unwrap();
+        repository.create_task(&hidden_task).unwrap();
+        repository
             .attach_worktree(&WorktreeRecord {
-                id: worktree_id.into(),
-                task_id: "task-dispatch-window".into(),
-                path: format!("/tmp/{worktree_id}"),
-                branch: worktree_id.into(),
+                id: hidden_worktree_id.into(),
+                task_id: hidden_task_id.into(),
+                path: format!("/tmp/{hidden_worktree_id}"),
+                branch: hidden_worktree_id.into(),
                 writer_lease_id: None,
                 archived: false,
             })
             .unwrap();
     }
-    let dispatch_request = |issue_id: &str, worktree_id: &str, now: u64| {
+    let dispatch_request = |issue_id: &str, task_id: &str, worktree_id: &str, now: u64| {
         json!({
             "dispatch": {
                 "issueId": issue_id,
-                "taskId": "task-dispatch-window",
+                "taskId": task_id,
                 "worktreeId": worktree_id,
                 "daemonInstanceId": "daemon-test",
                 "now": now
@@ -2097,50 +2123,63 @@ fn workflow_dispatch_counts_active_runs_beyond_the_bounded_snapshot_window() {
     let hidden = board_request(
         &board,
         protocol::WORKFLOW_DISPATCH,
-        dispatch_request(hidden_issue, "worktree-dispatch-window", base_now),
+        dispatch_request(hidden_issue, hidden_task_id, hidden_worktree_id, base_now),
     );
     assert!(hidden.error.is_none(), "{:?}", hidden.error);
     let hidden_value = hidden.result.unwrap()["value"].clone();
     assert_eq!(hidden_value["created"], true);
     let hidden_run_id = hidden_value["run"]["id"].as_str().unwrap().to_owned();
 
-    // 205 newer finished runs (on a second worktree, so the hidden run keeps
-    // its lease row) push the still-RUNNING run out of the newest-200 window.
+    // 205 newer finished runs on independent task/worktree pairs push the
+    // still-RUNNING hidden run out of the newest-200 window.
     for index in 0..205_u64 {
         let now = base_now + (index + 1) * 40_000;
         let run_id = format!("run-dispatch-history-{index:03}");
-        let dispatched = board
-            .repository
-            .lock()
-            .unwrap()
-            .dispatch_workflow(&WorkflowDispatch {
-                run_id: run_id.clone(),
-                issue_id: format!("issue-dispatch-history-{index:03}"),
-                task_id: "task-dispatch-window".into(),
-                worktree_id: "worktree-dispatch-history".into(),
-                daemon_instance_id: "daemon-test".into(),
-                budgets: agentterm_core::automation::WorkflowBudgets::default(),
-                initial_instruction: None,
-                verification_argv: Vec::new(),
-                coder_cli: None,
-                reviewer_cli: None,
-                child_pid: None,
-                child_start_ts: None,
-                now,
-            })
-            .unwrap();
+        let task_id = format!("task-dispatch-history-{index:03}");
+        let worktree_id = format!("worktree-dispatch-history-{index:03}");
+        let mut task = task_template.clone();
+        task.id = task_id.clone();
+        let dispatched = {
+            let repository = board.repository.lock().unwrap();
+            repository.create_task(&task).unwrap();
+            repository
+                .attach_worktree(&WorktreeRecord {
+                    id: worktree_id.clone(),
+                    task_id: task_id.clone(),
+                    path: format!("/tmp/{worktree_id}"),
+                    branch: worktree_id.clone(),
+                    writer_lease_id: None,
+                    archived: false,
+                })
+                .unwrap();
+            let dispatched = repository
+                .dispatch_workflow(&WorkflowDispatch {
+                    run_id: run_id.clone(),
+                    issue_id: format!("issue-dispatch-history-{index:03}"),
+                    task_id: task_id.clone(),
+                    worktree_id: worktree_id.clone(),
+                    daemon_instance_id: "daemon-test".into(),
+                    budgets: agentterm_core::automation::WorkflowBudgets::default(),
+                    initial_instruction: None,
+                    verification_argv: Vec::new(),
+                    coder_cli: None,
+                    reviewer_cli: None,
+                    child_pid: None,
+                    child_start_ts: None,
+                    now,
+                })
+                .unwrap();
+            repository
+                .pause_workflow(
+                    &run_id,
+                    dispatched.lease.lease_epoch,
+                    "DISPATCH_TEST_HISTORY",
+                    now,
+                )
+                .unwrap();
+            dispatched
+        };
         assert!(dispatched.created, "{run_id}");
-        board
-            .repository
-            .lock()
-            .unwrap()
-            .pause_workflow(
-                &run_id,
-                dispatched.lease.lease_epoch,
-                "DISPATCH_TEST_HISTORY",
-                now,
-            )
-            .unwrap();
     }
 
     let window = board.list_bot_comms(BotCommsQuery::default()).unwrap();
@@ -2170,12 +2209,31 @@ fn workflow_dispatch_counts_active_runs_beyond_the_bounded_snapshot_window() {
 
     // The hidden RUNNING run still counts toward max_concurrent_workers (1),
     // although the bounded snapshot reports zero running runs.
+    let capped_task_id = "task-dispatch-capped";
+    let capped_worktree_id = "worktree-dispatch-capped";
+    let mut capped_task = task_template.clone();
+    capped_task.id = capped_task_id.into();
+    {
+        let repository = board.repository.lock().unwrap();
+        repository.create_task(&capped_task).unwrap();
+        repository
+            .attach_worktree(&WorktreeRecord {
+                id: capped_worktree_id.into(),
+                task_id: capped_task_id.into(),
+                path: format!("/tmp/{capped_worktree_id}"),
+                branch: capped_worktree_id.into(),
+                writer_lease_id: None,
+                archived: false,
+            })
+            .unwrap();
+    }
     let capped = board_request(
         &board,
         protocol::WORKFLOW_DISPATCH,
         dispatch_request(
             "issue-dispatch-new",
-            "worktree-dispatch-history",
+            capped_task_id,
+            capped_worktree_id,
             base_now + 206 * 40_000,
         ),
     );
@@ -2189,6 +2247,29 @@ fn workflow_dispatch_counts_active_runs_beyond_the_bounded_snapshot_window() {
 
     // A visible RUNNING run brings the bounded snapshot to its cap, while the
     // same-issue active run is still only visible to the full-store counts.
+    let visible_task_id = "task-dispatch-visible";
+    let visible_worktree_id = "worktree-dispatch-visible";
+    let mut visible_task = task_template.clone();
+    visible_task.id = visible_task_id.into();
+    board
+        .repository
+        .lock()
+        .unwrap()
+        .create_task(&visible_task)
+        .unwrap();
+    board
+        .repository
+        .lock()
+        .unwrap()
+        .attach_worktree(&WorktreeRecord {
+            id: visible_worktree_id.into(),
+            task_id: visible_task_id.into(),
+            path: format!("/tmp/{visible_worktree_id}"),
+            branch: visible_worktree_id.into(),
+            writer_lease_id: None,
+            archived: false,
+        })
+        .unwrap();
     let visible = board
         .repository
         .lock()
@@ -2196,8 +2277,8 @@ fn workflow_dispatch_counts_active_runs_beyond_the_bounded_snapshot_window() {
         .dispatch_workflow(&WorkflowDispatch {
             run_id: "run-dispatch-visible".into(),
             issue_id: "issue-dispatch-visible".into(),
-            task_id: "task-dispatch-window".into(),
-            worktree_id: "worktree-dispatch-history".into(),
+            task_id: visible_task_id.into(),
+            worktree_id: visible_worktree_id.into(),
             daemon_instance_id: "daemon-test".into(),
             budgets: agentterm_core::automation::WorkflowBudgets::default(),
             initial_instruction: None,
@@ -2239,7 +2320,8 @@ fn workflow_dispatch_counts_active_runs_beyond_the_bounded_snapshot_window() {
         protocol::WORKFLOW_DISPATCH,
         dispatch_request(
             hidden_issue,
-            "worktree-dispatch-window",
+            hidden_task_id,
+            hidden_worktree_id,
             base_now + 208 * 40_000,
         ),
     );
@@ -2267,7 +2349,8 @@ fn workflow_dispatch_counts_active_runs_beyond_the_bounded_snapshot_window() {
         protocol::WORKFLOW_DISPATCH,
         dispatch_request(
             "issue-dispatch-visible",
-            "worktree-dispatch-history",
+            visible_task_id,
+            visible_worktree_id,
             base_now + 209 * 40_000,
         ),
     );
@@ -2304,7 +2387,7 @@ fn daemon_dispatch_rejects_a_reserved_legacy_task() {
         protocol::WORKFLOW_DISPATCH,
         json!({"dispatch":{"issueId":task.id,"taskId":task.id,"worktreeId":"worktree"}}),
     );
-    assert_eq!(rejected.error.unwrap().code, "CONFLICT");
+    assert_eq!(rejected.error.unwrap().code, protocol::ERR_LIMIT_EXCEEDED);
     assert!(
         board
             .list_bot_comms(BotCommsQuery::default())
@@ -2319,17 +2402,33 @@ fn daemon_dispatch_rejects_a_reserved_legacy_task() {
 fn workflow_dispatch_limit_rejection_leaves_no_run_lease_or_revision_delta() {
     let (_root, mut board) = board_fixture("dispatch-limit-rpc");
     board.set_max_concurrent_workers(1);
-    let mut task = new_task("project");
-    task.id = "task-dispatch-limit".into();
-    board.repository.lock().unwrap().create_task(&task).unwrap();
-    for worktree_id in ["worktree-dispatch-limit-a", "worktree-dispatch-limit-b"] {
+    let mut first_task = new_task("project");
+    first_task.id = "task-dispatch-limit-a".into();
+    let mut second_task = new_task("project");
+    second_task.id = "task-dispatch-limit-b".into();
+    board
+        .repository
+        .lock()
+        .unwrap()
+        .create_task(&first_task)
+        .unwrap();
+    board
+        .repository
+        .lock()
+        .unwrap()
+        .create_task(&second_task)
+        .unwrap();
+    for (task_id, worktree_id) in [
+        ("task-dispatch-limit-a", "worktree-dispatch-limit-a"),
+        ("task-dispatch-limit-b", "worktree-dispatch-limit-b"),
+    ] {
         board
             .repository
             .lock()
             .unwrap()
             .attach_worktree(&WorktreeRecord {
                 id: worktree_id.into(),
-                task_id: "task-dispatch-limit".into(),
+                task_id: task_id.into(),
                 path: format!("/tmp/{worktree_id}"),
                 branch: worktree_id.into(),
                 writer_lease_id: None,
@@ -2337,11 +2436,11 @@ fn workflow_dispatch_limit_rejection_leaves_no_run_lease_or_revision_delta() {
             })
             .unwrap();
     }
-    let dispatch = |issue: &str, worktree: &str, now: u64| {
+    let dispatch = |issue: &str, task: &str, worktree: &str, now: u64| {
         json!({
             "dispatch": {
                 "issueId": issue,
-                "taskId": "task-dispatch-limit",
+                "taskId": task,
                 "worktreeId": worktree,
                 "daemonInstanceId": "daemon-test",
                 "now": now
@@ -2352,7 +2451,7 @@ fn workflow_dispatch_limit_rejection_leaves_no_run_lease_or_revision_delta() {
     let first = board_request(
         &board,
         protocol::WORKFLOW_DISPATCH,
-        dispatch("issue-limit-a", "worktree-dispatch-limit-a", base_now),
+        dispatch("issue-limit-a", "task-dispatch-limit-a", "worktree-dispatch-limit-a", base_now),
     );
     assert!(first.error.is_none(), "{:?}", first.error);
     let before = board.list_bot_comms(BotCommsQuery::default()).unwrap();
@@ -2361,6 +2460,7 @@ fn workflow_dispatch_limit_rejection_leaves_no_run_lease_or_revision_delta() {
         protocol::WORKFLOW_DISPATCH,
         dispatch(
             "issue-limit-b",
+            "task-dispatch-limit-b",
             "worktree-dispatch-limit-b",
             base_now + 1_000,
         ),
@@ -2394,6 +2494,7 @@ fn workflow_dispatch_limit_rejection_leaves_no_run_lease_or_revision_delta() {
         protocol::WORKFLOW_DISPATCH,
         dispatch(
             "issue-limit-a",
+            "task-dispatch-limit-a",
             "worktree-dispatch-limit-a",
             base_now + 2_000,
         ),
@@ -3879,29 +3980,28 @@ fn closing_and_reopening_a_client_keeps_the_daemon_session_snapshot() {
 #[test]
 fn bot_comms_list_filters_active_runs_and_worktrees_over_the_wire() {
     let (root, board) = board_fixture("bot-comms-run-filter-rpc");
-    let mut task = new_task("project");
-    task.id = "task-bot-comms-filter".into();
-    board.repository.lock().unwrap().create_task(&task).unwrap();
-    for worktree_id in [
-        "worktree-filter-a",
-        "worktree-filter-b",
-        "worktree-filter-c",
-    ] {
+    let task_template = new_task("project");
+    for suffix in ["a", "b", "c"] {
+        let task_id = format!("task-bot-comms-filter-{suffix}");
+        let worktree_id = format!("worktree-filter-{suffix}");
+        let mut task = task_template.clone();
+        task.id = task_id.clone();
+        board.repository.lock().unwrap().create_task(&task).unwrap();
         board
             .repository
             .lock()
             .unwrap()
             .attach_worktree(&WorktreeRecord {
-                id: worktree_id.into(),
-                task_id: "task-bot-comms-filter".into(),
-                path: root.join(worktree_id).to_string_lossy().into_owned(),
-                branch: worktree_id.into(),
+                id: worktree_id.clone(),
+                task_id,
+                path: root.join(&worktree_id).to_string_lossy().into_owned(),
+                branch: worktree_id,
                 writer_lease_id: None,
                 archived: false,
             })
             .unwrap();
     }
-    let dispatch = |issue_id: &str, worktree_id: &str, now: u64| {
+    let dispatch = |issue_id: &str, task_id: &str, worktree_id: &str, now: u64| {
         board
             .repository
             .lock()
@@ -3909,7 +4009,7 @@ fn bot_comms_list_filters_active_runs_and_worktrees_over_the_wire() {
             .dispatch_workflow(&WorkflowDispatch {
                 run_id: String::new(),
                 issue_id: issue_id.into(),
-                task_id: "task-bot-comms-filter".into(),
+                task_id: task_id.into(),
                 worktree_id: worktree_id.into(),
                 daemon_instance_id: "daemon-test".into(),
                 budgets: agentterm_core::automation::WorkflowBudgets::default(),
@@ -3923,9 +4023,24 @@ fn bot_comms_list_filters_active_runs_and_worktrees_over_the_wire() {
             })
             .unwrap()
     };
-    let older_active = dispatch("issue-filter-a", "worktree-filter-a", 1_000);
-    let newer_active = dispatch("issue-filter-b", "worktree-filter-b", 1_100);
-    let newer_paused = dispatch("issue-filter-c", "worktree-filter-c", 2_000);
+    let older_active = dispatch(
+        "issue-filter-a",
+        "task-bot-comms-filter-a",
+        "worktree-filter-a",
+        1_000,
+    );
+    let newer_active = dispatch(
+        "issue-filter-b",
+        "task-bot-comms-filter-b",
+        "worktree-filter-b",
+        1_100,
+    );
+    let newer_paused = dispatch(
+        "issue-filter-c",
+        "task-bot-comms-filter-c",
+        "worktree-filter-c",
+        2_000,
+    );
     board
         .repository
         .lock()

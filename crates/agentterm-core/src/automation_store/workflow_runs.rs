@@ -159,10 +159,11 @@ impl SqliteBoardRepository {
         let task_busy: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM workflow_runs run WHERE run.task_id = ?1 AND (
                 run.status IN ('QUEUED', 'RUNNING', 'WAITING_APPROVAL')
-                OR EXISTS(SELECT 1 FROM worktree_leases lease WHERE lease.run_id = run.id)
+                OR EXISTS(SELECT 1 FROM worktree_leases lease
+                    WHERE lease.run_id = run.id AND lease.expires_at > ?2)
              )) OR EXISTS(SELECT 1 FROM tasks WHERE id = ?1 AND
                     (active_attempt_id IS NOT NULL OR writer_lease_id IS NOT NULL))",
-            params![request.task_id],
+            params![request.task_id, request.now],
             |row| row.get(0),
         )?;
         if task_busy {
@@ -378,9 +379,9 @@ impl SqliteBoardRepository {
              ) OR EXISTS(
                 SELECT 1 FROM worktree_leases lease
                 JOIN workflow_runs run ON run.id = lease.run_id
-                WHERE run.task_id = ?1
+                WHERE run.task_id = ?1 AND lease.expires_at > ?2
              )",
-            params![request.task_id],
+            params![request.task_id, request.now],
             |row| row.get(0),
         )?;
         if task_busy {
