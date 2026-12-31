@@ -1533,11 +1533,7 @@ describe("task workbench", () => {
         <TaskWorkbench
           projects={[
             { id: "/project", name: "project", path: "/project" },
-            {
-              id: "/project-two",
-              name: "project-two",
-              path: "/project-two",
-            },
+            { id: "/project-two", name: "project-two", path: "/project-two" },
           ]}
           projectBusy={false}
           projectError={null}

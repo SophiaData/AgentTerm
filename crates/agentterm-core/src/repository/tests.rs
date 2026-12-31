@@ -993,4 +993,3 @@ fn source_columns_upgrade_version_two_without_losing_tasks() {
         "imported"
     );
 }
-

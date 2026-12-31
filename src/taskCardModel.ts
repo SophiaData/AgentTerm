@@ -142,9 +142,7 @@ export function taskCardModel(
     latestAttempt.team !== null &&
     latestAttempt.state === "blocked";
   const teamView =
-    view.dispatchActive === dispatchActive
-      ? view
-      : { ...view, dispatchActive };
+    view.dispatchActive === dispatchActive ? view : { ...view, dispatchActive };
   const replyBlocker = teamMode
     ? teamReplyBlocker(teamView, currentSession)
     : null;

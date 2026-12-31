@@ -273,15 +273,16 @@ export default function TaskWorkbench({
       flushQueuedRefresh();
     }
   }, [flushQueuedRefresh, selectedTaskId]);
-  const pollingTask =
-    view?.ledger.activeTasks.some((task) => task.dispatchActive)
-      ? view.ledger.activeTasks
-          .filter((task) => task.dispatchActive)
-          .map((task) => `${task.taskId}:${task.generation}`)
-          .join("|")
-      : view?.dispatchActive && view.ledger.active
-        ? `${view.ledger.active.taskId}:${view.ledger.generation}`
-        : undefined;
+  const pollingTask = view?.ledger.activeTasks.some(
+    (task) => task.dispatchActive,
+  )
+    ? view.ledger.activeTasks
+        .filter((task) => task.dispatchActive)
+        .map((task) => `${task.taskId}:${task.generation}`)
+        .join("|")
+    : view?.dispatchActive && view.ledger.active
+      ? `${view.ledger.active.taskId}:${view.ledger.generation}`
+      : undefined;
   useEffect(() => {
     setPollExpired(false);
   }, [pollingTask]);
