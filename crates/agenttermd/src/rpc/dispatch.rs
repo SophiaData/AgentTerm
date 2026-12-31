@@ -301,6 +301,7 @@ fn handle_with_board_inner(
         }),
         protocol::WORKFLOW_PARALLEL_ABANDON => board_result(board, |service| {
             let params: ParallelAbandonParams = parse_params(&request.params)?;
+            let closure_task_id = params.task_id.clone();
             service.execute(
                 Some(params.expected_revision),
                 ChangeKind::Workflow,
@@ -308,7 +309,7 @@ fn handle_with_board_inner(
                 move |repository| {
                     repository.abandon_parallel_workflow(
                         &params.group_id,
-                        &params.task_id,
+                        &closure_task_id,
                         now_millis(),
                     )
                 },

@@ -1341,7 +1341,7 @@ fn active_slot_for_task<'a>(
         .find(|slot| slot.task.task_id == task_id)
 }
 
-fn ledger_rpc_error(error: LedgerError) -> RpcError {
+pub(super) fn ledger_rpc_error(error: LedgerError) -> RpcError {
     match error {
         LedgerError::Stale => {
             protocol::error("STALE_REVISION", "主任务账本版本已变化，请重新读取", false)

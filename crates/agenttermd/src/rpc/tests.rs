@@ -4108,7 +4108,7 @@ fn save_workflow_intent(
 fn workflow_claim_intent_before_ledger_claim_is_cleaned_idempotently() {
     let (root, board, project_id, task_id) = workflow_crash_fixture("claim-intent-only-recovery");
     let ledger =
-        agentterm_core::task_ledger::Ledger::at(root.join("agentterm-main-task-ledger.log"))
+        agentterm_core::task_ledger::Ledger::at(&root.join("agentterm-main-task-ledger.log"))
             .unwrap();
     let before = ledger.queue_snapshot().unwrap();
     let intent = agentterm_core::automation::WorkflowMainIntent {
@@ -4145,11 +4145,11 @@ fn workflow_claim_intent_before_ledger_claim_is_cleaned_idempotently() {
 fn workflow_task_reconcile_recovers_its_own_stale_claim_intent() {
     let (root, board, project_id, task_id) = workflow_crash_fixture("claim-current-owner-recovery");
     let ledger =
-        agentterm_core::task_ledger::Ledger::at(root.join("agentterm-main-task-ledger.log"))
+        agentterm_core::task_ledger::Ledger::at(&root.join("agentterm-main-task-ledger.log"))
             .unwrap();
     let owner = board.workflow_owner_id.clone();
     let claimed = ledger.claim(&task_id, &project_id, &owner).unwrap();
-    let generation = claimed.active.as_ref().unwrap().generation;
+    let generation = claimed.generation;
     save_workflow_intent(
         &board,
         &agentterm_core::automation::WorkflowMainIntent {
@@ -4183,11 +4183,11 @@ fn workflow_task_reconcile_recovers_its_own_stale_claim_intent() {
 fn workflow_claim_intent_after_ledger_claim_cancels_an_exited_reservation() {
     let (root, board, project_id, task_id) = workflow_crash_fixture("claim-ledger-only-recovery");
     let ledger =
-        agentterm_core::task_ledger::Ledger::at(root.join("agentterm-main-task-ledger.log"))
+        agentterm_core::task_ledger::Ledger::at(&root.join("agentterm-main-task-ledger.log"))
             .unwrap();
     let owner = exited_workflow_owner();
     let claimed = ledger.claim(&task_id, &project_id, &owner).unwrap();
-    let generation = claimed.active.as_ref().unwrap().generation;
+    let generation = claimed.generation;
     save_workflow_intent(
         &board,
         &agentterm_core::automation::WorkflowMainIntent {
@@ -4244,11 +4244,11 @@ fn workflow_claim_intent_after_ledger_claim_cancels_an_exited_reservation() {
 fn workflow_claim_intent_after_sqlite_run_rebinds_the_exited_slot() {
     let (root, board, project_id, task_id) = workflow_crash_fixture("claim-sqlite-only-recovery");
     let ledger =
-        agentterm_core::task_ledger::Ledger::at(root.join("agentterm-main-task-ledger.log"))
+        agentterm_core::task_ledger::Ledger::at(&root.join("agentterm-main-task-ledger.log"))
             .unwrap();
     let owner = exited_workflow_owner();
     let claimed = ledger.claim(&task_id, &project_id, &owner).unwrap();
-    let generation = claimed.active.as_ref().unwrap().generation;
+    let generation = claimed.generation;
     let dispatch = workflow_crash_dispatch(
         &task_id,
         "worktree-claim-sqlite-only-recovery",
@@ -4317,7 +4317,7 @@ fn workflow_claim_intent_after_sqlite_run_rebinds_the_exited_slot() {
 fn workflow_promote_intent_before_ledger_promotion_keeps_the_queue_entry() {
     let (root, board, project_id, task_id) = workflow_crash_fixture("promote-intent-only-recovery");
     let ledger =
-        agentterm_core::task_ledger::Ledger::at(root.join("agentterm-main-task-ledger.log"))
+        agentterm_core::task_ledger::Ledger::at(&root.join("agentterm-main-task-ledger.log"))
             .unwrap();
     let dispatch = workflow_crash_dispatch(
         &task_id,
@@ -4364,7 +4364,7 @@ fn workflow_promote_intent_before_ledger_promotion_keeps_the_queue_entry() {
 fn workflow_promote_intent_recovers_after_ledger_promotion_before_sqlite_run() {
     let (root, board, project_id, task_id) = workflow_crash_fixture("promote-ledger-only-recovery");
     let ledger =
-        agentterm_core::task_ledger::Ledger::at(root.join("agentterm-main-task-ledger.log"))
+        agentterm_core::task_ledger::Ledger::at(&root.join("agentterm-main-task-ledger.log"))
             .unwrap();
     let dispatch = workflow_crash_dispatch(
         &task_id,
@@ -4434,7 +4434,7 @@ fn workflow_promote_intent_recovers_after_ledger_promotion_before_sqlite_run() {
 fn workflow_promote_intent_after_sqlite_run_removes_the_remaining_projection() {
     let (root, board, project_id, task_id) = workflow_crash_fixture("promote-sqlite-run-recovery");
     let ledger =
-        agentterm_core::task_ledger::Ledger::at(root.join("agentterm-main-task-ledger.log"))
+        agentterm_core::task_ledger::Ledger::at(&root.join("agentterm-main-task-ledger.log"))
             .unwrap();
     let dispatch = workflow_crash_dispatch(
         &task_id,
@@ -4524,7 +4524,7 @@ fn workflow_promote_intent_is_removed_after_projection_and_run_are_already_consu
     let (root, board, project_id, task_id) =
         workflow_crash_fixture("promote-consumed-projection-recovery");
     let ledger =
-        agentterm_core::task_ledger::Ledger::at(root.join("agentterm-main-task-ledger.log"))
+        agentterm_core::task_ledger::Ledger::at(&root.join("agentterm-main-task-ledger.log"))
             .unwrap();
     let dispatch = workflow_crash_dispatch(
         &task_id,
@@ -4597,12 +4597,12 @@ fn workflow_promote_intent_is_removed_after_projection_and_run_are_already_consu
 fn workflow_intent_recovery_fails_closed_for_a_live_other_owner() {
     let (root, board, project_id, task_id) = workflow_crash_fixture("intent-recovery-live-owner");
     let ledger =
-        agentterm_core::task_ledger::Ledger::at(root.join("agentterm-main-task-ledger.log"))
+        agentterm_core::task_ledger::Ledger::at(&root.join("agentterm-main-task-ledger.log"))
             .unwrap();
     let live_child = spawn_pause_sleeper();
     let live_owner = format!("{}-1", live_child.lock().unwrap().pid());
     let claimed = ledger.claim(&task_id, &project_id, &live_owner).unwrap();
-    let generation = claimed.active.as_ref().unwrap().generation;
+    let generation = claimed.generation;
     save_workflow_intent(
         &board,
         &agentterm_core::automation::WorkflowMainIntent {
@@ -4645,11 +4645,11 @@ fn workflow_intent_recovery_fails_closed_for_a_generation_mismatch() {
     let (root, board, project_id, task_id) =
         workflow_crash_fixture("intent-recovery-generation-mismatch");
     let ledger =
-        agentterm_core::task_ledger::Ledger::at(root.join("agentterm-main-task-ledger.log"))
+        agentterm_core::task_ledger::Ledger::at(&root.join("agentterm-main-task-ledger.log"))
             .unwrap();
     let owner = exited_workflow_owner();
     let claimed = ledger.claim(&task_id, &project_id, &owner).unwrap();
-    let generation = claimed.active.as_ref().unwrap().generation;
+    let generation = claimed.generation;
     save_workflow_intent(
         &board,
         &agentterm_core::automation::WorkflowMainIntent {
@@ -4734,7 +4734,7 @@ fn main_task_capacity_rpc_cas_persists_and_rejects_invalid_changes() {
     assert_eq!(too_large.error.unwrap().code, "INVALID_PARAMS");
 
     let ledger =
-        agentterm_core::task_ledger::Ledger::at(root.join("agentterm-main-task-ledger.log"))
+        agentterm_core::task_ledger::Ledger::at(&root.join("agentterm-main-task-ledger.log"))
             .unwrap();
     ledger
         .claim(&task_id, &project_id, &board.workflow_owner_id)
@@ -4776,7 +4776,7 @@ fn main_task_capacity_rpc_rejects_capacity_below_active() {
     );
     assert!(resized.error.is_none(), "{:?}", resized.error);
     let ledger =
-        agentterm_core::task_ledger::Ledger::at(root.join("agentterm-main-task-ledger.log"))
+        agentterm_core::task_ledger::Ledger::at(&root.join("agentterm-main-task-ledger.log"))
             .unwrap();
     ledger
         .claim(&task_id, &project_id, &board.workflow_owner_id)

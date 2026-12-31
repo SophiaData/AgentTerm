@@ -1,4 +1,4 @@
-use super::workflow_ledger::WORKFLOW_LEDGER_LOCK;
+use super::workflow_ledger::{WORKFLOW_LEDGER_LOCK, ledger_rpc_error};
 use super::*;
 use agentterm_core::automation::{QueuedWorkflow, workflow_default_run_id};
 

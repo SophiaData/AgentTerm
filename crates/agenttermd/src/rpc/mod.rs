@@ -16,11 +16,11 @@ use agentterm_core::automation::{
     ApprovalActionRequest, ApprovalDecisionRequest, ApprovalDecisionResult, ApprovalRequestResult,
     ApprovalStatus, BotComm, BotCommPolicy, BotCommPolicyUpdate, BotCommsQuery, BotCommsSnapshot,
     CoderResult, InboxSnapshot, InterjectionMode, LEASE_HEARTBEAT_SECS, LEASE_TTL_SECS,
-    MAX_ACTIVE_WORKERS_DEFAULT, OrchestratorPlan, OrchestratorPlanRequest, ProviderRateLimit,
-    ProviderRateLimitReport, ReviewerResult, RuntimeStatus, RuntimeWorkerSlot, ThreadHandoff,
-    ThreadHandoffList, ThreadHandoffQuery, ThreadHandoffRequest, WorkflowDispatch,
-    WorkflowDispatchResult, WorkflowInterjectRequest, WorkflowInterjectResult,
-    WorkflowInterjection, WorkflowRunStatus, WorkflowTransitionResult, plan_orchestrator,
+    OrchestratorPlan, OrchestratorPlanRequest, ProviderRateLimit, ProviderRateLimitReport,
+    ReviewerResult, RuntimeStatus, RuntimeWorkerSlot, ThreadHandoff, ThreadHandoffList,
+    ThreadHandoffQuery, ThreadHandoffRequest, WorkflowDispatch, WorkflowDispatchResult,
+    WorkflowInterjectRequest, WorkflowInterjectResult, WorkflowInterjection, WorkflowRunStatus,
+    WorkflowTransitionResult, plan_orchestrator,
 };
 use agentterm_core::limits::{MAX_APPROVALS, MAX_CONNECTIONS, MAX_SESSIONS};
 use agentterm_core::model::{

@@ -5,7 +5,7 @@ use super::{
 };
 use crate::projects::ProjectStore;
 use crate::sessions::{SessionInfo, SessionManager};
-use crate::task_dispatch::{ActiveDispatch, validate_controlled_dispatch};
+use crate::task_dispatch::{ActiveDispatch, DispatchRuntime, validate_controlled_dispatch};
 use crate::task_document::{
     AttemptEvent, AttemptState, AuthorizationRecord, DiagnosticReportInput, Document,
     DocumentStore, EVIDENCE_CHECKER_VERSION, ExternalReceipt, MANUAL_VERIFIED_FAILED,
@@ -208,7 +208,9 @@ fn create_task_saves_plan_and_refuses_another_task() {
 #[test]
 fn diagnostic_report_checks_owner_revisions_busy_state_and_supports_readonly_review() {
     let (_fixture, state, projects, project) = configured();
-    let workbench = state.create_task(&projects, input(project)).unwrap();
+    let workbench = state
+        .create_task(&projects, input(project.clone()))
+        .unwrap();
     let task_id = workbench.ledger.active.as_ref().unwrap().task_id.clone();
     let store = state.document_store(&task_id, 1).unwrap();
     let initial = store.snapshot().unwrap();
@@ -2303,7 +2305,9 @@ fn dispatched_recovery_exposes_process_evidence_without_releasing_occupancy() {
 fn idle_dispatch_exposes_and_recovers_same_owner_interruption() {
     for phase in [Phase::Running, Phase::Verifying, Phase::Pausing] {
         let (_workdir, state, projects, project) = configured();
-        let view = state.create_task(&projects, input(project)).unwrap();
+        let view = state
+            .create_task(&projects, input(project.clone()))
+            .unwrap();
         let task = view.ledger.active.unwrap().task_id;
         let ledger = state.ledger().unwrap();
         ledger
@@ -3300,7 +3304,9 @@ fn manual_reconciliation_rejects_current_backend_while_awaiting_result() {
 #[test]
 fn manual_reconciliation_checks_runtime_versions_input_and_notifies_only_on_write() {
     let (_workdir, state, projects, project) = configured();
-    let created = state.create_task(&projects, input(project)).unwrap();
+    let created = state
+        .create_task(&projects, input(project.clone()))
+        .unwrap();
     let task_id = created.ledger.active.unwrap().task_id;
     let store = state.document_store(&task_id, 1).unwrap();
     let original = seed_reconciliation_receipt(&store, "receipt-1", "request-1", false);
@@ -4339,7 +4345,7 @@ fn external_operation_lock_contention_fails_without_side_effect() {
 fn cancel_and_external_operation_reject_running_or_dispatched_tasks_without_mutation() {
     let (_workdir, state, projects, project) = configured();
     let (task_id, store, input, document_revision, binding, ledger_revision) =
-        external_operation_setup(&state, &projects, project, None);
+        external_operation_setup(&state, &projects, project.clone(), None);
     state.runtime.lock_active().insert(
         task_id.clone(),
         ActiveDispatch {
@@ -4419,7 +4425,9 @@ fn cancel_and_external_operation_reject_running_or_dispatched_tasks_without_muta
 #[test]
 fn release_and_resume_after_recovery_reject_active_dispatch_without_mutation() {
     let (_workdir, state, projects, project) = configured();
-    let created = state.create_task(&projects, input(project)).unwrap();
+    let created = state
+        .create_task(&projects, input(project.clone()))
+        .unwrap();
     let task_id = created.ledger.active.unwrap().task_id;
     let store = state.document_store(&task_id, 1).unwrap();
     store

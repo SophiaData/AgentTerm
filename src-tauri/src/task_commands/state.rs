@@ -1121,7 +1121,7 @@ impl TaskLedgerState {
                 .as_nanos()
         );
         // Validate all user input and paths before claiming occupancy.
-        let mut plan = self.plan_input(projects, input, task_id, 1)?;
+        let mut plan = self.plan_input(projects, input, task_id.clone(), 1)?;
         let ledger = self.ledger()?;
         let snapshot = ledger
             .claim_checked(&plan.task_id, &plan.project_id, &self.owner_id, || Ok(()))

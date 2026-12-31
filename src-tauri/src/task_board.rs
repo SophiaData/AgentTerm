@@ -1,11 +1,12 @@
 use agentterm_core::automation::{
     ApprovalActionRequest, ApprovalDecisionRequest, ApprovalDecisionResult, ApprovalRequestResult,
     BotCommPolicy, BotCommPolicyUpdate, BotCommsQuery, BotCommsSnapshot, InboxSnapshot,
-    MainTaskCapacity, OrchestratorPlan, OrchestratorPlanRequest, ParallelWorkflowDispatch,
-    ParallelWorkflowResult, QueuedWorkflow, RuntimeStatus, ThreadHandoff, ThreadHandoffList,
-    ThreadHandoffQuery, ThreadHandoffRequest, WorkflowDispatch, WorkflowDispatchResult,
-    WorkflowInterjectRequest, WorkflowInterjectResult, WorkflowTransitionResult,
+    OrchestratorPlan, OrchestratorPlanRequest, ParallelWorkflowDispatch, ParallelWorkflowResult,
+    QueuedWorkflow, RuntimeStatus, ThreadHandoff, ThreadHandoffList, ThreadHandoffQuery,
+    ThreadHandoffRequest, WorkflowDispatch, WorkflowDispatchResult, WorkflowInterjectRequest,
+    WorkflowInterjectResult, WorkflowTransitionResult,
 };
+use agentterm_core::protocol::MainTaskCapacity;
 use agentterm_core::repository::{
     AttemptRecord, BoardSnapshot, BoardTask, ReviewComment, TaskAssignee, TaskEvent, TaskPriority,
     WorktreeRecord,

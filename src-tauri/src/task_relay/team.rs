@@ -10,7 +10,7 @@ use std::time::Duration;
 use super::model::{Plan, RelayError, ReportStatus, Ticket};
 use super::protocol::stop_evidence;
 use super::recovery::{
-    active_snapshot_for_ticket, ledger_error, phase, phase_from_current, recover_after_failure,
+    active_snapshot_for_ticket, phase, phase_from_current, recover_after_failure,
 };
 use super::runner::{ensure_stop_request, validate_plan};
 
@@ -69,7 +69,7 @@ pub(super) fn finish_failed_team_run(
             }
             Err(error) => eprintln!(
                 "AgentTerm team recovery skipped after ledger snapshot failure: {:?}",
-                ledger_error(error)
+                error
             ),
         }
     }
@@ -91,7 +91,7 @@ pub(super) fn recover_failed_team_start(
         }
         Err(snapshot_error) => eprintln!(
             "AgentTerm team start recovery skipped after ledger snapshot failure: {:?}",
-            ledger_error(snapshot_error)
+            snapshot_error
         ),
     }
     RelayError::Document(error)
