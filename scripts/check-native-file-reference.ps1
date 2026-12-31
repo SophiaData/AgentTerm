@@ -404,9 +404,13 @@ function Select-ComboBoxOption($window, [string] $nameContains, [string] $expect
   $opened = $false
   $expand = $null
   if ($combo.TryGetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$expand)) {
-    $expand.Expand()
-    $opened = $true
-  } else {
+    try {
+      $expand.Expand()
+      $opened = $true
+    } catch {
+    }
+  }
+  if (-not $opened) {
     $point = New-Object System.Windows.Point
     if ($combo.TryGetClickablePoint([ref]$point) -and
         [ProbeWindow]::ClickWithinWindow($desktop.MainWindowHandle, [int]$point.X, [int]$point.Y)) {
