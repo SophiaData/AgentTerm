@@ -1291,7 +1291,7 @@ mod tests {
             .collect();
         assert_eq!(
             by_pid[&20].parent_unavailable_reason,
-            Some(DiscoveryUnavailableReason::ParentNotObserved)
+            Some(DiscoveryUnavailableReason::ParentStartTimeUnavailable)
         );
         assert_eq!(
             by_pid[&21].parent_unavailable_reason,
