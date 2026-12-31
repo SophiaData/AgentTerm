@@ -19,8 +19,8 @@ use super::daemon_checkpoint::{
 };
 use super::pty_process::{Utf8Stream, trim_buffer_front};
 use super::{
-    INPUT_BLOCKED, MAX_BUFFER_CHARS, SessionExit, SessionInfo, SessionOutput, SessionSnapshot,
-    strip_windows_verbatim,
+    INPUT_BLOCKED, MAX_BUFFER_CHARS, ManagedProcessIdentity, ManagedRuntimeKind, SessionExit,
+    SessionInfo, SessionOutput, SessionSnapshot, strip_windows_verbatim,
 };
 use crate::daemon_client::{
     self, DaemonPtyConnection, DaemonPtyStreamError, DaemonPtyStreamErrorKind,
@@ -1691,6 +1691,56 @@ impl DaemonPtySessions {
         }
         result.sort_by(|left, right| left.id.cmp(&right.id));
         result
+    }
+
+    /// Daemon-owned PTY roots that can still correspond to a live process.
+    /// The OS birth time is used only when it is not later than the daemon's
+    /// session creation time; a later birth proves the PID was reused.
+    pub(super) fn managed_process_identities(
+        &self,
+    ) -> Result<Vec<ManagedProcessIdentity>, String> {
+        let entries: Vec<_> = self
+            .sessions
+            .lock()
+            .map_err(|_| "后台 PTY 会话表暂时不可用".to_string())?
+            .iter()
+            .map(|(id, session)| (id.clone(), Arc::clone(session)))
+            .collect();
+        let mut result = Vec::new();
+        for (fallback_id, session) in entries {
+            let state = session
+                .shared
+                .state
+                .lock()
+                .map_err(|_| "无法读取后台 PTY 会话身份".to_string())?;
+            if matches!(state.local_status, LocalStatus::Exited)
+                || state.daemon_state == BackgroundPtyState::Exited
+            {
+                continue;
+            }
+            let Some(pid) = state.checkpoint.daemon_pid else {
+                continue;
+            };
+            let started_at_ms = match crate::resource_usage::process_birth(pid) {
+                Some(started_at_ms) if started_at_ms <= state.checkpoint.created_at_ms => {
+                    Some(started_at_ms)
+                }
+                Some(_) => continue,
+                None => None,
+            };
+            result.push(ManagedProcessIdentity {
+                runtime: ManagedRuntimeKind::Daemon,
+                session_id: if state.info.id.is_empty() {
+                    fallback_id
+                } else {
+                    state.info.id.clone()
+                },
+                tool_id: state.info.tool_id.clone(),
+                pid,
+                started_at_ms,
+            });
+        }
+        Ok(result)
     }
 
     pub(super) fn write(&self, session_id: &str, data: &str) -> Result<(), String> {

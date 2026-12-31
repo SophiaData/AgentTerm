@@ -34,6 +34,7 @@ type WorkspaceSidebarProps = {
   onSelectProject: (project: Project) => void;
   onSelectSession: (session: ActiveSession) => void;
   onRefreshRuntime: () => void;
+  onOpenExternalSessions: () => void;
   onRequestRemove: (projectId: string) => void;
   onCancelRemove: () => void;
   onConfirmRemove: () => void;
@@ -64,6 +65,7 @@ export default function WorkspaceSidebar({
   onSelectProject,
   onSelectSession,
   onRefreshRuntime,
+  onOpenExternalSessions,
   onRequestRemove,
   onCancelRemove,
   onConfirmRemove,
@@ -206,6 +208,15 @@ export default function WorkspaceSidebar({
           </div>
         ) : null}
       </section>
+      <button
+        type="button"
+        className="workspace-external-sessions"
+        title="只读查看本机外部 Claude Code / Codex 进程，不接管或输入"
+        onClick={onOpenExternalSessions}
+      >
+        <span>外部会话</span>
+        <small>只读发现</small>
+      </button>
       <div className="sidebar-bottom">
         {projects.length ? (
           <details className="sidebar-details" ref={detailsRef}>

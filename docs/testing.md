@@ -1,5 +1,12 @@
 # Testing policy
 
+## 2026-12-31 · 外部会话只读发现（任务 77，待 PR 验证）
+
+- 后端分类回归使用可注入进程快照与受管身份，不启动任何 Claude Code / Codex 进程：`excludes_local_acp_and_daemon_trees_including_cli_descendants` 确认本地 PTY、ACP、daemon 根与其 CLI 后代均归为 `agentTermManaged` 并排除；`reused_pid_does_not_hide_a_new_external_process_and_parent_failure_is_explicit`、`missing_managed_start_times_do_not_hide_a_possible_external_pid_reuse` 与 `managed_descendants_require_complete_nonreversed_start_times` 覆盖 PID 复用、根/后代启动时间缺失、后代启动时间倒置时不得误排除或隐藏外部进程；`missing_and_inverted_parent_times_fail_closed` 覆盖父进程缺失、父启动时间缺失和父晚于子的固定原因；`only_explicit_valid_identifiers_are_kept_and_conflicts_fail_closed` 覆盖 Claude/Codex 显式 ID、无显式 ID、冲突 ID 和 `resume --last` 不绑定；`unavailable_fields_use_fixed_reasons_without_guessing_terminal_or_history` 确认 cwd/启动时间/命令行/终端窗口会话均以固定原因不可发现，不把历史记录当存活证据；`stable_sort_and_refresh_drop_exited_processes` 与 `node_wrappers_need_exact_cli_package_evidence` 覆盖确定性排序、刷新不残留已退出 PID 以及只在精确包路径证据下识别 Node 包装；`unsupported_platform_and_identity_failures_are_whole_snapshot_unavailable` 覆盖 macOS/平台不支持与受管身份失败时整体失败关闭。
+- 受管身份来源回归覆盖 `SessionManager::managed_process_identities` 汇总本地 PTY、ACP 与 daemon 根身份；本地/ACP 使用启动时记录的操作系统启动时间，daemon 使用 checkpoint PID 与不晚于会话创建时间的当前操作系统启动时间，并沿同一快照内父子链覆盖 CLI 后代。发现逻辑不调用外部命令，不读取 CLI 历史或 rollout 元数据，不序列化完整命令行、环境变量、终端输出、Cookie 或令牌。
+- 前端回归 `ExternalSessionsDialog.test.tsx` 使用 mock Tauri `invoke`，确认打开即调用 `list_external_sessions`、显示固定不可发现原因、刷新后不残留已退出 PID，并且按钮集合只有“刷新/关闭”，不存在接管、输入、resume、停止或继续操作；`WorkspaceSidebar.test.tsx` 确认已有项目与会话状态下仍能从侧栏打开该只读入口。侧栏入口不受项目或运行会话条件控制，不新增 attach/接管命令。
+- 本机未运行测试、构建、lint、格式、检查、安装或打包（包括 `git diff --check`）；完整验证交由独立 PR 的 GitHub Actions，macOS 保持暂停。CLI rollout 元数据读取/匹配当前未实现；真实 Windows Terminal、提权进程与线上真实 CLI 账号尚未在本机核实。
+
 ## 2026-12-31 · daemon 会话定时任务能力（任务 76，待 PR 验证）
 
 - 能力协商与绑定回归：`crates/agenttermd/src/rpc/tests.rs` 与真实 daemon 子进程 E2E 同时确认 `AGENTTERM_BACKGROUND_PTY=0` 时不发布 `pty/direct`、`pty/scheduleToken`，默认启用时两者都发布，`/healthz` 与 RPC 能力一致；`daemon_adapter` 的 `schedule_token_capability_missing_revokes_binding_before_start` 确认缺少 `pty/scheduleToken` 时不调用任何 `pty/*`、不创建会话且刚签发令牌立即撤销，`daemon_start_without_schedule_token_does_not_require_schedule_token_capability` 确认旧式无令牌启动不要求新能力。内部调度绑定把 token 与 guard 合并为一个对象，`scheduleTaskAvailable` 从同一绑定推导，失败对象销毁自动撤销，成功后只移交同一守卫。

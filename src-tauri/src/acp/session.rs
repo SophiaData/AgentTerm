@@ -48,6 +48,14 @@ pub struct AcpSessionHandle {
 }
 
 impl AcpSessionHandle {
+    pub(crate) fn process_identity(&self) -> Result<(u32, Option<u64>), String> {
+        let child = self
+            .child
+            .lock()
+            .map_err(|_| "ACP 会话进程身份暂时不可用".to_string())?;
+        Ok((child.id(), self.resource_started_at))
+    }
+
     pub(crate) fn resource_root(&self) -> crate::resource_usage::ResourceRoot {
         crate::resource_usage::ResourceRoot::session(
             &self.info,

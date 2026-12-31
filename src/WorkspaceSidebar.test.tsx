@@ -109,6 +109,7 @@ function makeProps(overrides: Partial<Props> = {}): Props {
     onSelectProject: vi.fn(),
     onSelectSession: vi.fn(),
     onRefreshRuntime: vi.fn(),
+    onOpenExternalSessions: vi.fn(),
     onRequestRemove: vi.fn(),
     onCancelRemove: vi.fn(),
     onConfirmRemove: vi.fn(),
@@ -341,6 +342,37 @@ describe("WorkspaceSidebar", () => {
       ).disabled,
     ).toBe(true);
     expect(screen.getByRole("alert").textContent).toContain("检测失败");
+  });
+
+  it("opens the read-only external session discovery from every workspace state", () => {
+    const onOpenExternalSessions = vi.fn();
+    const view = render(
+      <WorkspaceSidebar
+        {...makeProps({
+          sessions: [active],
+          activeSessionId: active.info.id,
+          onOpenExternalSessions,
+        })}
+      />,
+    );
+    const button = screen.getByRole("button", { name: /外部会话/ });
+    expect(button.getAttribute("title")).toContain("只读查看");
+    expect(button.getAttribute("title")).toContain("不接管或输入");
+    fireEvent.click(button);
+    expect(onOpenExternalSessions).toHaveBeenCalledTimes(1);
+
+    view.rerender(
+      <WorkspaceSidebar
+        {...makeProps({
+          projects: [],
+          selectedProject: undefined,
+          sessions: [],
+          onOpenExternalSessions,
+        })}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /外部会话/ }));
+    expect(onOpenExternalSessions).toHaveBeenCalledTimes(2);
   });
 
   it("renders project management and requests removal only for idle projects", () => {

@@ -23,6 +23,7 @@ use crate::tools::{
 mod cli_history;
 mod daemon_adapter;
 mod daemon_checkpoint;
+mod external_discovery;
 #[cfg(test)]
 mod native_claude_tests;
 mod pty_process;
@@ -34,6 +35,7 @@ use daemon_adapter::{
 };
 pub(crate) use daemon_checkpoint::DaemonCheckpointStore;
 use daemon_checkpoint::DaemonSessionCheckpoint;
+pub use external_discovery::list_external_sessions;
 #[cfg(windows)]
 pub(crate) use pty_process::WinJob;
 #[cfg(unix)]
@@ -86,6 +88,23 @@ pub struct SessionInfo {
     pub replay_gap: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reattach_notice: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ManagedRuntimeKind {
+    LocalPty,
+    Acp,
+    Daemon,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ManagedProcessIdentity {
+    pub runtime: ManagedRuntimeKind,
+    pub session_id: String,
+    pub tool_id: String,
+    pub pid: u32,
+    pub started_at_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1737,6 +1756,53 @@ impl SessionManager {
         Ok(roots)
     }
 
+    /// Current AgentTerm-owned process roots for read-only external discovery.
+    /// The discovery layer matches PID + start time and walks verified child
+    /// links so managed CLI descendants are never reported as external.
+    pub(crate) fn managed_process_identities(
+        &self,
+    ) -> Result<Vec<ManagedProcessIdentity>, String> {
+        let mut identities = Vec::new();
+        for session in self.lock()?.values() {
+            if let Some(pid) = session.child.process_id() {
+                identities.push(ManagedProcessIdentity {
+                    runtime: ManagedRuntimeKind::LocalPty,
+                    session_id: session.info.id.clone(),
+                    tool_id: session.info.tool_id.clone(),
+                    pid,
+                    started_at_ms: session.resource_started_at,
+                });
+            }
+        }
+        for session in self.lock_acp()?.values() {
+            let (pid, started_at_ms) = session.process_identity()?;
+            identities.push(ManagedProcessIdentity {
+                runtime: ManagedRuntimeKind::Acp,
+                session_id: session.info.id.clone(),
+                tool_id: session.info.tool_id.clone(),
+                pid,
+                started_at_ms,
+            });
+        }
+        identities.extend(self.daemon_pty.managed_process_identities()?);
+        identities.sort_by(|left, right| {
+            left.pid
+                .cmp(&right.pid)
+                .then_with(|| {
+                    runtime_sort_key(left.runtime).cmp(&runtime_sort_key(right.runtime))
+                })
+                .then_with(|| left.started_at_ms.cmp(&right.started_at_ms))
+                .then_with(|| left.session_id.cmp(&right.session_id))
+        });
+        identities.dedup_by(|left, right| {
+            left.pid == right.pid
+                && left.runtime == right.runtime
+                && left.started_at_ms == right.started_at_ms
+                && left.session_id == right.session_id
+        });
+        Ok(identities)
+    }
+
     pub fn acp_snapshot(&self, session_id: &str) -> Result<crate::acp::AcpSnapshot, String> {
         if let Some(session) = self.lock_acp()?.get(session_id) {
             return session.snapshot();
@@ -2180,6 +2246,14 @@ impl SessionManager {
 
     pub(crate) fn is_daemon_session(&self, session_id: &str) -> bool {
         self.daemon_pty.contains(session_id)
+    }
+}
+
+fn runtime_sort_key(runtime: ManagedRuntimeKind) -> u8 {
+    match runtime {
+        ManagedRuntimeKind::LocalPty => 0,
+        ManagedRuntimeKind::Acp => 1,
+        ManagedRuntimeKind::Daemon => 2,
     }
 }
 

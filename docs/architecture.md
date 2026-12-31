@@ -442,6 +442,15 @@ Windows 手动 PTY 启动通过仓库内最小修补的 `portable-pty` 路径创
 - `SessionInfo.scheduleTaskAvailable` 只在当前桌面进程内成功签发且仍存活的 daemon 会话为 `true`；未签发、启动失败、停止未确认、`StopFailed`、`Unknown`、`Exited` 与重附着均为 `false`。停止未确认而保留的会话继续可列表、后续停止和移除，并保留既有 `daemonFailureReason` 提示。
 - 调度令牌不写入 checkpoint，也不跨桌面重启迁移或重建。重附着会话固定 `scheduleTaskAvailable=false`，界面提示需新建会话；本地 PTY/ACP、Scheduler 派发、远程/移动白名单和 ACP 审批语义保持不变。
 
+### 外部会话只读发现（2026-12-31，任务 77）
+
+- Tauri 只读命令 `list_external_sessions` 仅观察当前本机进程快照，不读取 CLI 历史或 rollout 元数据，不启动 shell、PowerShell、`wmic`、`tasklist`、`ps`、`lsof` 或任何外部命令，也不提供 attach、输入、resume、停止、终止、配置写入或会话注册能力。Windows 使用 ToolHelp 进程快照（含 `szExeFile`）、进程创建时间、只读 PEB 与 `CommandLineToArgvW`，`Toolhelp32ReadProcessMemory` 仅用于读取 PEB/UNICODE_STRING；Linux 直接读取 `/proc`；macOS 和其它未实现平台明确返回 `platformUnsupported`，不伪造结果。
+- `ExternalSessionDiscovery` 返回是否可用、固定不可用原因、时间、平台、`sessions` 与 `excludedManaged`。每项外部会话包含 PID、工具、可执行文件名、cwd、父 PID/启动时间/关系验证、终端窗口或会话、启动时间、命令行显式给出的 session 标识与 `source=externalAlive`；不可读字段为空并附固定原因。完整命令行、环境变量、输出、凭据和令牌不序列化、不写日志。
+- 受管排除以 `SessionManager` 当前持有的真实根身份为准：本地 PTY 与 ACP 使用根 PID + 启动时记录的操作系统启动时间，daemon 使用 checkpoint PID + 不晚于 daemon 会话创建时间的当前操作系统启动时间。只有根 PID 与启动时间均存在且完全一致才排除；任一缺失或已知不一致都不隐藏该根。后代遍历只从已验证根开始，每级父/子启动时间都必须存在且子不早于父，否则该节点及其后续分支不标记为受管；通过的根在 `excludedManaged` 中标记 `localPty`、`acp` 或 `daemon`。
+- 父进程关系必须由同一快照中的父 PID 与双方启动时间共同验证；父进程缺失、启动时间缺失或父晚于子时标记未验证。终端窗口/pane/会话当前没有稳定跨进程只读映射，统一返回 `terminalNotReliablyDiscoverable`，不根据父进程名或标题猜测。
+- CLI 会话标识只从显式命令行参数取得：Claude 的 `--resume` / `-r` / `--session-id` 与 Codex 的 `resume <id>`，且必须为合法 UUID；`--last`、无显式 ID、非法值、冲突值均失败关闭。当前不读取 CLI rollout 元数据，因此不产生 `rolloutId` 或 `cliMetadataUnique`，也不能以最近 rollout、启动时间接近、历史记录或全局最新文件推断当前关联；既有历史只留在 `session_history`，`SessionSource::HistoryRecord` 不会被当作活会话输出。
+- 每次刷新重新枚举快照，排序按启动时间、PID、工具和可执行文件名稳定进行，已退出 PID 不缓存；整体发现失败或受管身份无法取得时返回 `available=false` 与固定原因，不降级为不完整的外部列表。桌面侧栏「外部会话」和命令面板在任意项目/会话状态下提供只读展示与刷新，不出现接管、输入、resume 或停止控件。
+
 ### ACP 审批策略影子模式基础（2026-12-30，任务 72）
 
 - `AcpPolicyStore` 使用本地追加日志保存默认关闭的影子策略，固定 schema 1、乐观并发 revision、逐条记录 SHA-256 校验、文件锁、1 MiB 上限和带归档的压实恢复。损坏、摘要不符、未知字段、符号链接或非普通文件、过期 revision 均失败关闭，已有文件不被覆盖。存储只保存策略和管理审计，不写 CLI 配置，也不持久化用户已经作出的审批选择。

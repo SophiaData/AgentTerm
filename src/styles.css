@@ -6787,6 +6787,210 @@ body,
   background: var(--at-status-ok);
 }
 
+.workspace-external-sessions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 6px;
+  padding: 8px 10px;
+  border: 1px solid var(--at-border-subtle);
+  border-radius: var(--at-radius-md);
+  background: transparent;
+  color: var(--at-text-secondary);
+  cursor: pointer;
+  font: inherit;
+  font-size: 11px;
+}
+
+.workspace-external-sessions:hover {
+  border-color: var(--at-border-default);
+  background: var(--at-surface);
+}
+
+.workspace-external-sessions span {
+  color: var(--at-text-primary);
+  font-weight: 600;
+}
+
+.workspace-external-sessions small {
+  color: var(--at-text-tertiary);
+}
+
+.external-sessions-backdrop {
+  z-index: 120;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+}
+
+.external-sessions-dialog {
+  width: min(920px, 100%);
+  max-height: calc(100vh - 48px);
+  padding: 18px;
+  overflow-y: auto;
+  border: var(--at-border-width) solid var(--at-border-default);
+  border-radius: var(--at-radius-lg);
+  background: var(--at-surface);
+  box-shadow: var(--at-shadow-overlay);
+  color: var(--at-text-secondary);
+}
+
+.external-sessions-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.external-sessions-header h2 {
+  margin: 4px 0 0;
+  color: var(--at-text-primary);
+  font-size: 18px;
+}
+
+.external-sessions-header-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.external-sessions-note,
+.external-sessions-state {
+  margin: 12px 0;
+  color: var(--at-text-tertiary);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.external-sessions-unavailable {
+  display: grid;
+  gap: 4px;
+  margin-top: 12px;
+  padding: 12px;
+  border: 1px solid var(--at-status-err);
+  border-radius: var(--at-radius-md);
+  color: var(--at-text-primary);
+}
+
+.external-sessions-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  margin: 10px 0 12px;
+  color: var(--at-text-tertiary);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.external-sessions-list {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.external-session-card {
+  padding: 12px;
+  border: 1px solid var(--at-border-subtle);
+  border-radius: var(--at-radius-md);
+  background: var(--at-surface-canvas);
+}
+
+.external-session-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  color: var(--at-text-primary);
+  font-size: 12px;
+}
+
+.external-session-source {
+  margin-left: auto;
+  color: var(--at-text-tertiary);
+  font-size: 11px;
+}
+
+.external-session-facts {
+  display: grid;
+  gap: 6px;
+  margin: 10px 0 0;
+  font-size: 12px;
+}
+
+.external-session-facts > div {
+  display: grid;
+  grid-template-columns: 152px minmax(0, 1fr);
+  gap: 10px;
+}
+
+.external-session-facts dt {
+  color: var(--at-text-tertiary);
+}
+
+.external-session-facts dd {
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+  color: var(--at-text-secondary);
+}
+
+.external-sessions-managed {
+  margin-top: 14px;
+  padding: 10px 12px;
+  border: 1px solid var(--at-border-subtle);
+  border-radius: var(--at-radius-md);
+  color: var(--at-text-secondary);
+  font-size: 12px;
+}
+
+.external-sessions-managed summary {
+  cursor: pointer;
+  color: var(--at-text-primary);
+}
+
+.external-sessions-managed ul {
+  display: grid;
+  gap: 6px;
+  margin: 10px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.external-sessions-managed li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  color: var(--at-text-tertiary);
+  font-size: 11px;
+}
+
+@media (max-width: 720px) {
+  .external-sessions-backdrop {
+    padding: 12px;
+  }
+
+  .external-sessions-dialog {
+    max-height: calc(100vh - 24px);
+    padding: 14px;
+  }
+
+  .external-sessions-header {
+    flex-direction: column;
+  }
+
+  .external-session-source {
+    margin-left: 0;
+  }
+
+  .external-session-facts > div {
+    grid-template-columns: 1fr;
+    gap: 2px;
+  }
+}
+
 .at-shell-workspace {
   display: grid;
   grid-template-rows:

@@ -1,16 +1,17 @@
 # AgentTerm 当前状态
 
-> 本文件是 2026-12-30 的项目级 NOW 入口。平台能力、已验证范围、限制和开放缺口只按本页下方 12-30 事实更新；单个任务细节以对应 handoff 为准。
-> 截至 2026-12-30，Windows x64 为可用测试版，macOS arm64 仍为构建预览且测试暂停。任务 65 的 [PR #248](https://github.com/SophiaData/AgentTerm/pull/248) 已合入 `main`（`cb1ee5d2bfeb340b0e2f440695c49f4440aad904`，主线 Project quality `52758745392` 通过）；任务 66 的 [PR #249](https://github.com/SophiaData/AgentTerm/pull/249) 已合入 `main`（最终 head `907017b092892db26f0462d8b42640bcb50be61c`，merge `73c39eb8ce7e796d332d04c868502f849670cffd`，主线 Project quality `52762415400` 通过）。任务 67 的 [PR #250](https://github.com/SophiaData/AgentTerm/pull/250) 已合入 `main`（最终 head `1586f28409d0b9d24150c813fbc30af24e1ded52`，merge `716e0641cf55f9afefcffff2cb84ffb10193db56`，主线 Project quality `52772695264` 通过）；任务 62 的 [PR #246](https://github.com/SophiaData/AgentTerm/pull/246) 已合入 `main`（最终 head `002afa0a214058feefccd4a3d4e834b91030ce3c`，merge `4e05ab7cbfcf5cff54850605b5bcef8e357c2131`；Project quality `52795011976` 与仅 Windows 的完整 Build packages `52795071996` 通过）。任务 69 的 [PR #252](https://github.com/SophiaData/AgentTerm/pull/252) 已合入 `main`（最终 head `d72f971c58f713fccac5d46d5c08d9cf45e77d32`，merge `fb7a58b53c60edaa1dce48a039360828dada736e`，Project quality `52803093440` 通过）。
+> 本文件是 2026-12-31 的项目级 NOW 入口。平台能力、已验证范围、限制和开放缺口只按本页下方 12-31 事实更新；单个任务细节以对应 handoff 为准。
+> 截至 2026-12-31，Windows x64 为可用测试版，macOS arm64 仍为构建预览且测试暂停。任务 75 的 [PR #258](https://github.com/SophiaData/AgentTerm/pull/258) 与任务 76 的 [PR #259](https://github.com/SophiaData/AgentTerm/pull/259) 已合入当前 `origin/main` 基线 `f29d7a8d84263088cae8da128f70d7c835ee6e7`；任务 65 的 [PR #248](https://github.com/SophiaData/AgentTerm/pull/248)、任务 66 的 [PR #249](https://github.com/SophiaData/AgentTerm/pull/249)、任务 67 的 [PR #250](https://github.com/SophiaData/AgentTerm/pull/250)、任务 62 的 [PR #246](https://github.com/SophiaData/AgentTerm/pull/246) 与任务 69 的 [PR #252](https://github.com/SophiaData/AgentTerm/pull/252) 已合入 `main`（各自精确 head 与 Project quality 证据见对应 handoff）。
 > Hologres 是可选数据源通道，因数据库级只读硬门未满足而保持关闭，不构成 AgentTerm 核心交付或开发开工阻塞。2026-12-04 状态入口、任务 1–48 开发流水与 12-28 总目标旧快照已迁入 [历史归档](context/history/task-status-snapshot-before-20261230.md)，历史索引见 [历史目录](context/history/README.md)。
 
-## 当前能力表（2026-12-30）
+## 当前能力表（2026-12-31）
 
 | 领域                 | 当前状态                      | 可观察结果与当前证据                                                                                                                                                                                                   |
 | -------------------- | ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Windows x64 桌面版   | 可用测试版                    | NSIS 安装态、更新检查、多 CLI 会话、项目文件、定时任务、任务工作台、数据工作台和资源采样已由 GitHub Actions 覆盖；当前发布页仅提供 Windows x64 安装资产。                                                              |
 | macOS arm64          | 构建预览                      | 测试按当前安排暂停；原生真机交互、签名和公证尚未完成。                                                                                                                                                                 |
 | 手动 CLI 会话        | 已支持                        | Claude Code、Codex、Agy 独立 PTY；WebView 重载后恢复标签并管理存活进程。任务 65 为 Claude Code / Codex 新建会话提供本次模型参数；任务 66 可把已就绪来源会话的说明追加到同项目或同工作树就绪 ACP 目标草稿，不自动发送。 |
+| 外部会话发现         | 已支持（只读）                | 侧栏与命令面板可在任意项目/会话状态下打开只读面板，展示本机外部 Claude Code / Codex 进程、cwd、父进程关系、启动时间、命令行显式给出的会话 ID 和受管排除摘要；不 attach、不输入、不 resume、不停止，历史记录不作存活证据。 |
 | 项目文件             | 已支持                        | 按需目录树、只读文本预览、刷新和系统资源管理器入口；不提供应用内编辑、删除或重命名。                                                                                                                                   |
 | 定时任务             | 已支持                        | Agent 在会话内创建，工作台查看、暂停、启用、立即运行、停止和删除；Windows 只直接启动 `.exe`。                                                                                                                          |
 | Playbook 与来源绑定  | 已支持                        | 自动化空间可保存不可变 Playbook，按精确版本与参数生成后端预览，再创建默认停用定时任务；任务与运行记录保留来源快照，旧任务兼容。Playbook 不改工具、数据、网络或审批权限，拒绝明显凭据样式但不保证识别全部凭据。         |
@@ -20,12 +21,12 @@
 | 自动团队             | 已支持（Claude Code / Codex） | 任务绑定同项目运行中会话后可按所选 CLI 自动拆解、补充回复、有序分工与最终审查；角色用只读会话，未知或损坏失败关闭。任务 62 的 Windows 安装态已用官方 Claude Code/Codex 验证误报阻塞、补证重试、人工确认和历史回看。    |
 | 移动审批             | 已支持（本机配对 HTTPS）      | 桌面生成配对链接，移动页只从地址片段读取连接信息；允许/拒绝按原始非零 revision 单次提交，失联或畸形回执保留待核实且不自动重发。真实打包页已用 390×844 无头 Chromium 验收；真实手机设备未验证。                         |
 
-## 当前已验证与未验证边界（2026-12-30）
+## 当前已验证与未验证边界（2026-12-31）
 
 - Windows 安装态已验证：真实 CLI 隔离回环、审批/拒绝、重启续接、跨会话隔离、长时活跃任务核实、来源导入、MaxCompute 查询/续查、建模草稿、排障报告、自动团队的诊断误报阻塞与补证重试及人工完成回看、移动审批页面均由 GitHub Actions 执行；这些证据不等同于真实在线模型、真实账号或真实业务数据验收。
 - 真实 CLI 验证使用隔离配置和本地回环模型；真实在线模型/账号结果如后续取得则补脱敏证据，不作为继续开发前置。
 - 当前受控只读查询开放 MaxCompute。Hologres 是可选数据源通道，因缺少数据库级只读事务或可验证只读身份而保持关闭；其关闭不阻塞 AgentTerm 其他能力和开发。实际业务数据、外部业务回执/写入和实际移动设备仍待按各自范围验收。
-- macOS arm64 测试保持暂停，签名、公证和原生真机交互未完成。完整应用进程退出后不能恢复已消失 PTY，外部 Windows Terminal 中既有会话接管仍未开放。
+- macOS arm64 测试保持暂停，签名、公证和原生真机交互未完成。完整应用进程退出后不能恢复已消失 PTY；外部 Windows Terminal 中既有 Claude Code / Codex 会话现已支持只读发现，接管与输入仍未开放。
 - 当前跨项目 `max_active_main_tasks = 1` 不放宽；并行组只作为同一已占用主任务下的受控子执行尝试，并按 Worktree 租约、版本和证据门禁验收。
 
 ## 当前下一步与开放缺口
@@ -35,7 +36,7 @@
 - 没有可靠工时基线，不承诺完成日期；每轮按 GitHub Actions 精确 head 和主线结果更新本页。
 - 任务 69 的 [PR #252](https://github.com/SophiaData/AgentTerm/pull/252)（Playbook 版本选择测试时序修复）已合入 `main`（最终 head `d72f971c58f713fccac5d46d5c08d9cf45e77d32`，merge `fb7a58b53c60edaa1dce48a039360828dada736e`，Project quality `52803093440` 通过）；该项只修复测试异步时序，不改变产品能力。
 
-## 当前任务记录（49–76）
+## 当前任务记录（49–77）
 
 以下保留当前台账编号记录；任务 1–48 与 2026-12-04 旧状态已迁入 [历史归档](context/history/task-status-snapshot-before-20261230.md)。
 
@@ -95,3 +96,5 @@
     - Codex 标题夹具：`988a53c4d82d4b05059561f4e684a2f0cf7a5a0c` 仅在可信 `x-codex-turn-metadata` 的 `thread_source=thread_title`、无工具、严格 `codex_output_schema` title schema、所有消息均为 user 且命中标题提示词时返回最小标题 SSE；缺失可信元数据、错误来源、带工具、非严格 schema 或普通请求继续拒绝，引用断言未放宽，其他额外 `/v1/responses` 仍失败。新增 `tests/test_native_codex_fixture.py` 正负向契约并由 `scripts/run_contract_tests.py` 加载。`988a53c` 的 Windows `Build packages` run `52870785489` 在标题夹具、引用和审批通过后，`windows-codex-reference --desktop-codex-recovery` 因探针未显式关闭 daemon、仍硬断言强杀桌面后旧 Codex 退出而确定性失败；默认 daemon 保留后台会话是任务 75 设计，旧断言不改。该 legacy recovery 探针仅在自身子进程 env 显式设置 `AGENTTERM_DESKTOP_DAEMON_PTY=0`，仍严格验证 opt-out 路径。`89caf96` 的 `Build packages` run `52872992896` 是已知 Claude timeout，不作为通过证据；本次修复提交后的精确 head CI 尚未运行。
 
 76. **daemon 会话定时任务能力生命周期一致性（[PR #259](https://github.com/SophiaData/AgentTerm/pull/259) 进行中）**。后台 PTY 启用时 daemon 新增独立 `pty/scheduleToken` 能力并随 `pty/direct` 一起发布，关闭时两者均隐藏；桌面对带令牌启动在 `pty/start` 前核对该能力，缺失时直接失败并撤销刚签发令牌，无令牌旧式启动仍只要求 `pty/direct`。`start_session` 的 daemon 路径对 Claude Code、Codex、Agy 在调用 daemon 前签发既有 `ScheduleMcp` 会话能力并复用 `SessionBridge::command_args`；Claude/Codex 参数只引用 `AGENTTERM_SCHEDULE_TOKEN`，Agy 沿用共享配置与按会话引用计数。`pty/start` 增加向后兼容的可选 `scheduleToken`，只接受严格 64 位十六进制，缺失为 `None`、非法值返回 `INVALID_PARAMS`；daemon 拒绝任意环境变量映射，只清除继承值后把该字段注入子进程固定环境变量，令牌不进入响应、`SessionInfo`、checkpoint、错误日志或文档示例。`SessionInfo.scheduleTaskAvailable` 对当前进程内成功签发的 live daemon 会话为 `true`，未签发、启动失败、停止未确认、`StopFailed`、`Unknown`、`Exited` 及桌面重启重附着为 `false`。会话持有的幂等撤销守卫在启动失败/清理、显式停止与 `stop_all`（即使后端未确认）、自然退出、daemon 报告退出、流失败、`forget` 与线程结束立即撤销令牌；确认停止前不提前正常移除，多 Agy 会话只在最后一路撤销时清理共享配置。停止未确认而保留的会话仍可列表、后续停止/移除并保留失败提示。令牌不持久化、不迁移进 checkpoint，重附着会话需新建会话才能重新获得定时任务能力。本地 PTY/ACP、Scheduler 派发、远程/移动白名单和 ACP 审批语义不变。新增协议能力双向、真实 daemon env/argv 与能力一致、桌面签发、缺 `pty/scheduleToken` 前置失败且令牌立即撤销、不可拆分绑定、各生命周期撤销、checkpoint 无令牌、重附着不可用、多 Agy 引用计数和前端文案回归；本机未运行测试、构建、lint、格式、检查、安装或打包（含 `git diff --check`），完整验证只走 GitHub Actions，macOS 保持暂停，精确 head 结果待回填。见[任务 76 交接](handoffs/task-76.md)。
+
+77. **外部会话只读发现（待创建独立 PR）**。侧栏「外部会话」与命令面板在已有项目和运行会话状态下仍可打开只读面板；Tauri `list_external_sessions` 只读取本机进程/OS API，不读取 CLI 历史或 rollout 元数据，不启动任何外部命令，不 attach、不输入、不 resume、不停止或修改外部状态。Windows 优先使用 ToolHelp/进程时间与只读 PEB 信息，Linux 为 `/proc` best-effort，macOS 明确返回平台不支持。结果包含 PID、可执行文件、cwd、父进程 PID/启动时间/可验证关系、终端窗口或会话、启动时间、命令行显式给出的 session 标识与来源分类；受管排除仅对 PID 与启动时间精确一致的本地 PTY、ACP、daemon 根生效，且后代每一级都必须有父/子启动时间并不倒退，时间缺失或 PID 复用时不隐藏进程。历史记录保留在独立历史入口，不猜作当前存活会话；刷新无旧 PID 残留且结果稳定排序。新增后端注入式快照分类回归、前端只读/刷新入口回归与文档验证记录；本机未运行测试、构建、lint、格式、检查、安装或打包（含 `git diff --check`），完整验证只走 GitHub Actions，macOS 保持暂停，精确 head 结果待回填。见[任务 77 交接](handoffs/task-77.md)。
