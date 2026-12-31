@@ -1288,6 +1288,7 @@ mod tests {
     fn ticket() -> Ticket {
         Ticket {
             task_id: "task-1".into(),
+            project_id: "/project".into(),
             owner_id: "owner".into(),
             generation: 3,
             revision: 9,

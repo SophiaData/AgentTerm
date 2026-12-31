@@ -1165,50 +1165,20 @@ describe("BoardPanel", () => {
       expected: "前置任务尚未完成人工终审。",
     },
     {
-      label: "受管工作流占用",
-      task: teambitionTask,
-      tasks: null,
-      snapshot: {
-        workflowAdmission: {
-          managedOccupied: true,
-          parallelOccupied: false,
-          queuePending: false,
-        },
-      },
-      expected: "已有受管工作流占用主任务槽。",
-    },
-    {
-      label: "并行工作流占用",
-      task: teambitionTask,
-      tasks: null,
-      snapshot: {
-        workflowAdmission: {
-          managedOccupied: false,
-          parallelOccupied: true,
-          queuePending: false,
-        },
-      },
-      expected: "已有并行工作流占用主任务槽。",
-    },
-    {
-      label: "工作流排队",
-      task: teambitionTask,
-      tasks: null,
-      snapshot: {
-        workflowAdmission: {
-          managedOccupied: false,
-          parallelOccupied: false,
-          queuePending: true,
-        },
-      },
-      expected: "已有排队工作流，请先处理或取消排队。",
-    },
-    {
       label: "工作流状态未知",
       task: teambitionTask,
       tasks: null,
       snapshot: { workflowAdmission: null },
       expected: "尚未核实工作流占用状态，请刷新看板后再试。",
+    },
+    {
+      label: "当前任务已有并行工作流",
+      task: teambitionTask,
+      tasks: null,
+      snapshot: {
+        parallelGroups: [{ taskId: "tb-1", released: false }],
+      },
+      expected: "已有并行工作流占用当前主任务槽。",
     },
   ])("disables the Teambition plan entry for $label", async (item) => {
     const drawer = await openTeambitionTask({
@@ -1221,6 +1191,22 @@ describe("BoardPanel", () => {
     });
     expect((start as HTMLButtonElement).disabled).toBe(true);
     expect(within(drawer).getByText(item.expected)).toBeTruthy();
+  });
+
+  it.each([
+    ["受管工作流", { managedOccupied: true, parallelOccupied: false, queuePending: false }],
+    ["并行工作流", { managedOccupied: false, parallelOccupied: true, queuePending: false }],
+    ["排队工作流", { managedOccupied: false, parallelOccupied: false, queuePending: true }],
+  ])("does not globally block Teambition entry for unrelated %s occupancy", async (_label, workflowAdmission) => {
+    const drawer = await openTeambitionTask({
+      tasks: [teambitionTask],
+      snapshot: { workflowAdmission },
+      onStartTeambitionPlan: () => {},
+    });
+    const start = within(drawer).getByRole("button", {
+      name: "进入工作台排障计划",
+    }) as HTMLButtonElement;
+    expect(start.disabled).toBe(false);
   });
 
   it("recovers the Teambition entry after refreshing an unknown workflow admission", async () => {

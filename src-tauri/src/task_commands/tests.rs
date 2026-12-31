@@ -235,12 +235,16 @@ fn diagnostic_report_checks_owner_revisions_busy_state_and_supports_readonly_rev
         pending_items: vec!["复核结算口径".into()],
     };
 
-    *state.runtime.lock_active() = Some(ActiveDispatch {
-        token: 7,
-        task_id: task_id.clone(),
-        generation: 1,
-        control: crate::task_process::ProcessControl::new(),
-    });
+    state.runtime.lock_active().insert(
+        task_id.clone(),
+        ActiveDispatch {
+            token: 7,
+            task_id: task_id.clone(),
+            project_id: project.clone(),
+            generation: 1,
+            control: crate::task_process::ProcessControl::new(),
+        },
+    );
     assert!(
         state
             .generate_diagnostic_report(&task_id, 1, 1, completed.revision, &request,)
@@ -248,7 +252,7 @@ fn diagnostic_report_checks_owner_revisions_busy_state_and_supports_readonly_rev
             .contains("受控执行")
     );
     assert_eq!(store.snapshot().unwrap().revision, completed.revision);
-    *state.runtime.lock_active() = None;
+    state.runtime.lock_active().remove(&task_id);
 
     assert!(
         state
@@ -1428,28 +1432,6 @@ fn manual_end_retries_after_ledger_lock_contention_without_decision() {
 }
 
 #[test]
-fn external_turn_send_requires_a_free_dispatch_slot() {
-    let (_workdir, state, projects, project) = configured();
-    assert_eq!(state.with_free_dispatch_slot(|| Ok(1)).unwrap(), 1);
-    state.claim(&projects, "active", &project).unwrap();
-    assert!(
-        state
-            .with_free_dispatch_slot::<()>(|| panic!("occupied"))
-            .is_err()
-    );
-
-    let (_workdir, state, projects, project) = configured();
-    state
-        .enqueue(&projects, "queued", &project, "request-1", "queued")
-        .unwrap();
-    assert!(
-        state
-            .with_free_dispatch_slot::<()>(|| panic!("queued"))
-            .is_err()
-    );
-}
-
-#[test]
 fn queued_plan_attach_allows_explicit_promotion_without_starting_cli() {
     let (_workdir, state, projects, project) = configured();
     let task_id = "queued-task";
@@ -1478,6 +1460,32 @@ fn queued_prepare_rejects_stale_revision_without_creating_document() {
             .is_err()
     );
     assert!(!state.document_store("queued-task", 1).unwrap().exists());
+    assert_eq!(state.ledger().unwrap().queue_snapshot().unwrap(), before);
+}
+
+#[test]
+fn queued_workflow_projection_must_be_promoted_by_the_workflow_entry() {
+    let (_workdir, state, projects, project) = configured();
+    state
+        .ledger()
+        .unwrap()
+        .enqueue_with_source(
+            "workflow-task",
+            &project,
+            "workflow-request",
+            "workflow:issue-1",
+            None,
+        )
+        .unwrap();
+    let before = state.ledger().unwrap().queue_snapshot().unwrap();
+    for error in [
+        state
+            .prepare_and_promote(&projects, before.revision, input(project.clone()))
+            .unwrap_err(),
+        state.promote_next(before.revision).unwrap_err(),
+    ] {
+        assert!(error.contains("工作流入口"), "{error}");
+    }
     assert_eq!(state.ledger().unwrap().queue_snapshot().unwrap(), before);
 }
 
@@ -2323,18 +2331,22 @@ fn idle_dispatch_exposes_and_recovers_same_owner_interruption() {
             .unwrap();
 
         // An active relay must not be mistaken for an interrupted one.
-        *state.runtime.active.lock().unwrap() = Some(ActiveDispatch {
-            token: 1,
-            task_id: task.clone(),
-            generation: 1,
-            control: crate::task_process::ProcessControl::new(),
-        });
+        state.runtime.active.lock().unwrap().insert(
+            task.clone(),
+            ActiveDispatch {
+                token: 1,
+                task_id: task.clone(),
+                project_id: project.clone(),
+                generation: 1,
+                control: crate::task_process::ProcessControl::new(),
+            },
+        );
         let running = state.workbench().unwrap();
         assert!(running.dispatch_active);
         assert!(!running.ledger.active.unwrap().recovery_required);
         assert!(running.recovery.is_none());
         assert!(state.resume_after_recovery(&task, 1, 2).is_err());
-        *state.runtime.active.lock().unwrap() = None;
+        state.runtime.active.lock().unwrap().remove(&task);
 
         let before = ledger.snapshot().unwrap();
         let interrupted = state.workbench().unwrap();
@@ -2808,6 +2820,7 @@ fn controlled_dispatch_precheck_and_activation_reject_diagnostic_documents() {
 
     let ticket = Ticket {
         task_id: task_id.clone(),
+        project_id: project.clone(),
         owner_id: state.owner_id.clone(),
         generation: 1,
         revision: ledger_revision,
@@ -2824,7 +2837,7 @@ fn controlled_dispatch_precheck_and_activation_reject_diagnostic_documents() {
         .start_controlled_dispatch_holding_runtime(runtime, ticket, plan, store)
         .unwrap_err();
     assert!(activation.contains("自动拆解并派发"), "{activation}");
-    assert!(state.runtime.lock_active().is_none());
+    assert!(state.runtime.lock_active().is_empty());
 }
 
 #[test]
@@ -3303,12 +3316,16 @@ fn manual_reconciliation_checks_runtime_versions_input_and_notifies_only_on_writ
 
     {
         let mut runtime = state.runtime.lock_active();
-        *runtime = Some(ActiveDispatch {
-            token: 1,
-            task_id: task_id.clone(),
-            generation: 1,
-            control: crate::task_process::ProcessControl::new(),
-        });
+        runtime.insert(
+            task_id.clone(),
+            ActiveDispatch {
+                token: 1,
+                task_id: task_id.clone(),
+                project_id: project.clone(),
+                generation: 1,
+                control: crate::task_process::ProcessControl::new(),
+            },
+        );
     }
     let runtime_view = state.workbench().unwrap();
     assert!(!runtime_view.external_receipt_reconciliation[0].eligible);
@@ -3341,7 +3358,7 @@ fn manual_reconciliation_checks_runtime_versions_input_and_notifies_only_on_writ
             .is_err()
     );
     assert_eq!(store.snapshot().unwrap(), before_document);
-    *state.runtime.lock_active() = None;
+    state.runtime.lock_active().remove(&task_id);
 
     assert!(
         state
@@ -4323,12 +4340,16 @@ fn cancel_and_external_operation_reject_running_or_dispatched_tasks_without_muta
     let (_workdir, state, projects, project) = configured();
     let (task_id, store, input, document_revision, binding, ledger_revision) =
         external_operation_setup(&state, &projects, project, None);
-    *state.runtime.lock_active() = Some(ActiveDispatch {
-        token: 1,
-        task_id: task_id.clone(),
-        generation: 1,
-        control: crate::task_process::ProcessControl::new(),
-    });
+    state.runtime.lock_active().insert(
+        task_id.clone(),
+        ActiveDispatch {
+            token: 1,
+            task_id: task_id.clone(),
+            project_id: project.clone(),
+            generation: 1,
+            control: crate::task_process::ProcessControl::new(),
+        },
+    );
     let before = store.snapshot().unwrap();
     assert!(
         state
@@ -4361,7 +4382,7 @@ fn cancel_and_external_operation_reject_running_or_dispatched_tasks_without_muta
             .contains("受控执行正在运行")
     );
     assert_eq!(store.snapshot().unwrap(), before);
-    *state.runtime.lock_active() = None;
+    state.runtime.lock_active().remove(&task_id);
 
     store
         .record(AttemptEvent {
@@ -4420,12 +4441,16 @@ fn release_and_resume_after_recovery_reject_active_dispatch_without_mutation() {
         .set_phase(&state.owner_id, &task_id, 1, 1, Phase::RecoveryRequired)
         .unwrap();
     let document = store.snapshot().unwrap();
-    *state.runtime.lock_active() = Some(ActiveDispatch {
-        token: 1,
-        task_id: task_id.clone(),
-        generation: 1,
-        control: crate::task_process::ProcessControl::new(),
-    });
+    state.runtime.lock_active().insert(
+        task_id.clone(),
+        ActiveDispatch {
+            token: 1,
+            task_id: task_id.clone(),
+            project_id: project.clone(),
+            generation: 1,
+            control: crate::task_process::ProcessControl::new(),
+        },
+    );
     for error in [
         state
             .manual_end(&task_id, 1, recovery.revision, document.revision)
@@ -4444,7 +4469,7 @@ fn release_and_resume_after_recovery_reject_active_dispatch_without_mutation() {
     );
     assert_eq!(state.ledger().unwrap().snapshot().unwrap(), recovery);
     assert_eq!(store.snapshot().unwrap(), document);
-    *state.runtime.lock_active() = None;
+    state.runtime.lock_active().remove(&task_id);
 }
 
 #[test]
@@ -4510,4 +4535,169 @@ fn manual_external_receipt_runs_under_lock_and_rejects_stale_or_cancelled_tasks(
         .unwrap_err();
     assert!(error.contains("代次或版本"), "{error}");
     assert_eq!(store.snapshot().unwrap(), before);
+}
+
+#[test]
+fn workbench_selected_returns_exact_task_details_for_multiple_active_slots() {
+    let (fixture, state, projects, project) = configured();
+    let second_project_dir = fixture.0.with_file_name(format!(
+        "{}-second",
+        fixture.0.file_name().unwrap().to_string_lossy()
+    ));
+    std::fs::create_dir(&second_project_dir).unwrap();
+    let _second_project_guard = WorkbenchFixture(second_project_dir.clone());
+    let second_project = projects
+        .add(&second_project_dir.to_string_lossy())
+        .unwrap()
+        .id;
+    let first = state.create_task(&projects, input(project.clone())).unwrap();
+    let first_task = first.ledger.active.unwrap().task_id;
+    state
+        .ledger()
+        .unwrap()
+        .set_max_active_main_tasks(1, 2)
+        .unwrap();
+    let second = state
+        .create_task(&projects, input(second_project.clone()))
+        .unwrap();
+    let second_task = second.ledger.active.unwrap().task_id;
+
+    let first_view = state.workbench_selected(Some(&first_task)).unwrap();
+    assert_eq!(first_view.ledger.capacity, 2);
+    assert_eq!(first_view.ledger.active_count, 2);
+    assert_eq!(first_view.selected_task_id.as_deref(), Some(first_task.as_str()));
+    assert_eq!(first_view.ledger.active.as_ref().unwrap().task_id, first_task);
+    assert_eq!(
+        first_view.document.as_ref().unwrap().plan.task_id,
+        first_task
+    );
+    assert_eq!(
+        first_view.document.as_ref().unwrap().plan.project_id,
+        project
+    );
+    assert_eq!(first_view.ledger.active_tasks.len(), 2);
+
+    let second_view = state.workbench_selected(Some(&second_task)).unwrap();
+    assert_eq!(second_view.selected_task_id.as_deref(), Some(second_task.as_str()));
+    assert_eq!(
+        second_view.document.as_ref().unwrap().plan.task_id,
+        second_task
+    );
+    assert_eq!(
+        second_view.document.as_ref().unwrap().plan.project_id,
+        second_project
+    );
+}
+
+#[test]
+fn dispatch_runtime_allows_different_projects_and_keeps_documents_independent() {
+    let (fixture, state, projects, project) = configured();
+    let second_project_dir = fixture.0.with_file_name(format!(
+        "{}-second",
+        fixture.0.file_name().unwrap().to_string_lossy()
+    ));
+    std::fs::create_dir(&second_project_dir).unwrap();
+    let _second_project_guard = WorkbenchFixture(second_project_dir.clone());
+    let second_project = projects
+        .add(&second_project_dir.to_string_lossy())
+        .unwrap()
+        .id;
+    let first = state.create_task(&projects, input(project.clone())).unwrap();
+    let first_task = first.ledger.active.unwrap().task_id;
+    state
+        .ledger()
+        .unwrap()
+        .set_max_active_main_tasks(1, 2)
+        .unwrap();
+    let second = state
+        .create_task(&projects, input(second_project.clone()))
+        .unwrap();
+    let second_task = second.ledger.active.unwrap().task_id;
+
+    let runtime = DispatchRuntime::default();
+    runtime
+        .activate(ActiveDispatch {
+            token: 1,
+            task_id: first_task.clone(),
+            project_id: project.clone(),
+            generation: 1,
+            control: crate::task_process::ProcessControl::new(),
+        })
+        .unwrap();
+    runtime
+        .activate(ActiveDispatch {
+            token: 2,
+            task_id: second_task.clone(),
+            project_id: second_project.clone(),
+            generation: 1,
+            control: crate::task_process::ProcessControl::new(),
+        })
+        .unwrap();
+    assert_eq!(runtime.lock_active().len(), 2);
+    let first_view = state.workbench_selected(Some(&first_task)).unwrap();
+    let second_view = state.workbench_selected(Some(&second_task)).unwrap();
+    assert!(first_view.dispatch_active);
+    assert!(second_view.dispatch_active);
+    assert!(first_view
+        .ledger
+        .active_tasks
+        .iter()
+        .all(|task| task.dispatch_active));
+    assert!(second_view
+        .ledger
+        .active_tasks
+        .iter()
+        .all(|task| task.dispatch_active));
+    let first_store = state.document_store(&first_task, 1).unwrap();
+    let second_store = state.document_store(&second_task, 1).unwrap();
+    let second_before = second_store.snapshot().unwrap();
+    first_store
+        .record(AttemptEvent {
+            id: "1:2:0:start".into(),
+            sequence: 4,
+            attempt_id: "1:2:0".into(),
+            step_id: "worker".into(),
+            state: AttemptState::Running,
+            summary: "第一项目独立推进".into(),
+            process_identity: None,
+            stop: None,
+            team: None,
+        })
+        .unwrap();
+    assert_eq!(second_store.snapshot().unwrap(), second_before);
+    assert_eq!(
+        first_store.snapshot().unwrap().plan.project_id,
+        project
+    );
+    assert_eq!(
+        second_store.snapshot().unwrap().plan.project_id,
+        second_project
+    );
+    assert!(runtime
+        .activate(ActiveDispatch {
+            token: 3,
+            task_id: first_task.clone(),
+            project_id: String::new(),
+            generation: 1,
+            control: crate::task_process::ProcessControl::new(),
+        })
+        .is_err());
+
+    let first_control = runtime
+        .lock_active()
+        .get(&first_task)
+        .unwrap()
+        .control
+        .clone();
+    let second_control = runtime
+        .lock_active()
+        .get(&second_task)
+        .unwrap()
+        .control
+        .clone();
+    first_control.request_stop();
+    assert!(!first_control.request_stop());
+    assert!(second_control.request_stop());
+    runtime.lock_active().remove(&first_task);
+    assert!(runtime.lock_active().contains_key(&second_task));
 }

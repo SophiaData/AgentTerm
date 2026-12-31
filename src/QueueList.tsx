@@ -4,6 +4,16 @@ import { queueStateLabel, type QueueItem } from "./workbenchState";
 /** Stable empty fallback: `queue ?? []` would re-run the reset effect every render. */
 const EMPTY_QUEUE: QueueItem[] = [];
 
+function externalQueueOwner(item: QueueItem): string | null {
+  if (item.taskId.startsWith("teambition-plan:")) {
+    return "来源任务需从看板来源入口处理后再预留。";
+  }
+  if (item.summary?.trim().startsWith("workflow:")) {
+    return "工作流队列项需在工作流入口显式晋升。";
+  }
+  return null;
+}
+
 function QueueListView({
   queue,
   busy = false,
@@ -85,7 +95,9 @@ function QueueListView({
     <section className="task-section" aria-labelledby="queue-title">
       <div className="section-heading">
         <h2 id="queue-title">排队任务</h2>
-        <span className="section-caption">FIFO · 当前任务之后</span>
+        <span className="section-caption">
+          FIFO · 按提交顺序等待空闲主任务槽
+        </span>
       </div>
       {items.length === 0 ? (
         <p className="tool-detail">当前没有排队任务。</p>
@@ -95,8 +107,12 @@ function QueueListView({
             const pending = pendingKey === queueKey(item);
             const promoting = promotingKey === queueKey(item);
             const cancellable = item.state === "queued" && !!onCancel;
+            const externalOwner = externalQueueOwner(item);
             const promotable =
-              item.position === 1 && item.state === "queued" && !!onPromote;
+              item.position === 1 &&
+              item.state === "queued" &&
+              !!onPromote &&
+              externalOwner === null;
             const displayedState = pending ? "cancelling" : item.state;
             return (
               <li key={`${item.position}-${item.taskId}-${item.requestId}`}>
@@ -139,6 +155,9 @@ function QueueListView({
                       >
                         {promoting ? "正在预留…" : "补全计划并预留"}
                       </button>
+                    ) : null}
+                    {externalOwner ? (
+                      <p className="tool-detail">{externalOwner}</p>
                     ) : null}
                   </div>
                   <p className="task-id">任务 {item.taskId}</p>

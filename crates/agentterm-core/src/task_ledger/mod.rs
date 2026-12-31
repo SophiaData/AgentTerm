@@ -944,16 +944,18 @@ impl Ledger {
                 return Err(LedgerError::Stale);
             }
             let index = state.active_slot_index(project_id, task_id, generation)?;
-            let task = &mut state.active[index].task;
-            if task.owner_id == new_owner {
-                if task.phase != Phase::RecoveryRequired {
+            let old_owner = state.active[index].task.owner_id.clone();
+            if old_owner == new_owner {
+                if state.active[index].task.phase != Phase::RecoveryRequired {
                     return Err(LedgerError::Stale);
                 }
-            } else if !owner_has_exited(&task.owner_id) || task.phase == Phase::Reserved {
+            } else if !owner_has_exited(&old_owner) || state.active[index].task.phase == Phase::Reserved
+            {
                 // An exited worker does not prove its coordinator cannot hand
                 // off to the next step. Check the old owner under the CAS lock.
                 return Err(LedgerError::RecoveryRequired);
             }
+            let task = &mut state.active[index].task;
             task.owner_id = new_owner.into();
             task.phase = Phase::RecoveredReserved;
             state.revision = next(state.revision)?;

@@ -70,6 +70,9 @@ pub fn capabilities_for(daemon_id: String, background_pty: bool) -> Capabilities
         protocol::RUNTIME_CHANGED.to_string(),
         protocol::RUNTIME_REPORT_RATE_LIMIT.to_string(),
         protocol::RUNTIME_CLEAR_RATE_LIMIT.to_string(),
+        protocol::MAIN_TASK_CAPACITY.to_string(),
+        protocol::MAIN_TASK_SET_CAPACITY.to_string(),
+        protocol::FEATURE_MAIN_TASK_CAPACITY.to_string(),
         protocol::THREAD_HANDOFF.to_string(),
         protocol::THREAD_HANDOFF_LIST.to_string(),
         protocol::ORCHESTRATOR_PLAN.to_string(),
@@ -310,6 +313,7 @@ fn handle_with_board_inner(
                     )
                 },
             )?;
+            service.reconcile_workflow_task_slot(&params.task_id)?;
             service.snapshot().map(RpcResult::Board)
         }),
         protocol::WORKFLOW_QUEUE => board_result(board, |service| {
@@ -423,6 +427,17 @@ fn handle_with_board_inner(
                 .clear_provider_rate_limit(params.provider)
                 .map(RpcResult::RateLimitCleared)
         }),
+        protocol::MAIN_TASK_CAPACITY => board_result(board, |service| {
+            service
+                .main_task_capacity_snapshot()
+                .map(RpcResult::MainTaskCapacity)
+        }),
+        protocol::MAIN_TASK_SET_CAPACITY => board_result(board, |service| {
+            let params: MainTaskCapacityParams = parse_params(&request.params)?;
+            service
+                .set_main_task_capacity(params.expected_revision, params.capacity)
+                .map(RpcResult::MainTaskCapacity)
+        }),
         protocol::THREAD_HANDOFF => board_result(board, |service| {
             let request: ThreadHandoffRequest = parse_params(&request.params)?;
             service
@@ -510,6 +525,13 @@ pub(super) fn repository_error(error: RepositoryError) -> RpcError {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ProviderNameParams {
     provider: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct MainTaskCapacityParams {
+    expected_revision: u64,
+    capacity: u8,
 }
 
 pub(super) fn parse_params<T: for<'de> Deserialize<'de>>(

@@ -157,6 +157,20 @@ function Wait-TextContaining($window, [string] $text, [int] $seconds = 30) {
   throw "UIA text containing '$text' not found"
 }
 
+function Wait-ButtonsContaining($window, [string] $text, [int] $count, [int] $seconds = 60) {
+  $type = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)
+  $deadline = (Get-Date).AddSeconds($seconds)
+  do {
+    $buttons = $window.FindAll([System.Windows.Automation.TreeScope]::Descendants, $type)
+    $matched = @($buttons | Where-Object { $_.Current.Name -and $_.Current.Name.Contains($text) })
+    if ($matched.Count -ge $count) { return $matched }
+    Start-Sleep -Milliseconds 250
+  } while ((Get-Date) -lt $deadline)
+  $names = @($buttons | ForEach-Object { $_.Current.Name } | Where-Object { $_ })
+  Write-Host ("UIA button names while looking for {0} containing '{1}': {2}" -f $count, $text, ($names -join ' | '))
+  throw "UIA buttons containing '$text' were fewer than $count"
+}
+
 function Invoke-DataButton($window, [string] $name) {
   $deadline = (Get-Date).AddSeconds(30)
   do {
@@ -311,9 +325,14 @@ function Get-ComboBoxSelection($combo) {
   return (($values | Where-Object { $_ }) -join ',')
 }
 
-function Select-ComboBoxOption($window, [string] $nameContains, [string] $expectedContains, [int] $optionIndex = 1) {
+function Test-ComboBoxSelection($selection, [string] $expected, [bool] $exact) {
+  if (-not $exact) { return $selection.Contains($expected) }
+  return (@($selection -split ',' | Where-Object { $_.Trim() -eq $expected }).Count -gt 0)
+}
+
+function Select-ComboBoxOption($window, [string] $nameContains, [string] $expectedContains, [int] $optionIndex = 1, [bool] $exact = $false) {
   $combo = Find-ComboBox $window $nameContains
-  if ((Get-ComboBoxSelection $combo).Contains($expectedContains)) { return }
+  if (Test-ComboBoxSelection (Get-ComboBoxSelection $combo) $expectedContains $exact) { return }
   if ([ProbeWindow]::GetForegroundWindow() -ne $desktop.MainWindowHandle) {
     [void] [ProbeWindow]::SetForegroundWindow($desktop.MainWindowHandle)
     Start-Sleep -Milliseconds 250
@@ -333,7 +352,10 @@ function Select-ComboBoxOption($window, [string] $nameContains, [string] $expect
   if ($candidates.Count -eq 0) {
     $candidates = @($window.FindAll([System.Windows.Automation.TreeScope]::Descendants, $itemType))
   }
-  $option = $candidates | Where-Object { $_.Current.Name.Contains($expectedContains) } | Select-Object -First 1
+  $option = $candidates | Where-Object {
+    if ($exact) { $_.Current.Name -eq $expectedContains }
+    else { $_.Current.Name.Contains($expectedContains) }
+  } | Select-Object -First 1
   if ($option) {
     $selection = $null
     if ($option.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$selection)) {
@@ -342,7 +364,7 @@ function Select-ComboBoxOption($window, [string] $nameContains, [string] $expect
   }
   Start-Sleep -Milliseconds 300
   $combo = Find-ComboBox $window $nameContains
-  if (-not (Get-ComboBoxSelection $combo).Contains($expectedContains)) {
+  if (-not (Test-ComboBoxSelection (Get-ComboBoxSelection $combo) $expectedContains $exact)) {
     [void] [ProbeWindow]::SetForegroundWindow($desktop.MainWindowHandle)
     [System.Windows.Forms.SendKeys]::SendWait('{HOME}')
     for ($index = 0; $index -lt $optionIndex; $index++) {
@@ -353,19 +375,19 @@ function Select-ComboBoxOption($window, [string] $nameContains, [string] $expect
   $deadline = (Get-Date).AddSeconds(10)
   do {
     $combo = Find-ComboBox $window $nameContains
-    if ((Get-ComboBoxSelection $combo).Contains($expectedContains)) { return }
+    if (Test-ComboBoxSelection (Get-ComboBoxSelection $combo) $expectedContains $exact) { return }
     Start-Sleep -Milliseconds 200
   } while ((Get-Date) -lt $deadline)
   throw "Combo box '$nameContains' did not select '$expectedContains'. Current: '$(Get-ComboBoxSelection $combo)'"
 }
 
-function Assert-ComboBoxSelection($window, [string] $nameContains, [string] $expectedContains, [bool] $enabled) {
+function Assert-ComboBoxSelection($window, [string] $nameContains, [string] $expectedContains, [bool] $enabled, [bool] $exact = $false) {
   $combo = Find-ComboBox $window $nameContains
   if ($combo.Current.IsEnabled -ne $enabled) {
     throw "Combo box '$nameContains' enabled state was $($combo.Current.IsEnabled), expected $enabled"
   }
   $selected = Get-ComboBoxSelection $combo
-  if (-not $selected.Contains($expectedContains)) {
+  if (-not (Test-ComboBoxSelection $selected $expectedContains $exact)) {
     throw "Combo box '$nameContains' selected '$selected', expected '$expectedContains'"
   }
 }
@@ -491,8 +513,152 @@ function Ensure-ReportFormOpen($window) {
   [void] (Find-FormField $window '人工排查结论' 20)
 }
 
+function Get-LedgerTailField {
+  param(
+    [string] $LedgerPath,
+    [int] $Index
+  )
+  $tail = [string] (Get-Content -LiteralPath $LedgerPath -Tail 1)
+  $fields = $tail -split "`t"
+  if ($fields.Count -le $Index) {
+    throw "Task ledger tail did not have field index $Index"
+  }
+  return $fields[$Index]
+}
+
+function Get-LedgerCapacity($LedgerPath) {
+  $lines = @(Get-Content -LiteralPath $LedgerPath)
+  if ($lines.Count -le 1) { return 1 }
+  $fields = ([string] $lines[-1]) -split "`t"
+  if ($fields.Count -gt 3 -and $fields[0] -eq 'v3') {
+    return [int] $fields[3]
+  }
+  return 1
+}
+
+function ConvertFrom-LedgerField([string] $Value) {
+  $bytes = New-Object byte[] ($Value.Length / 2)
+  for ($index = 0; $index -lt $bytes.Length; $index++) {
+    $bytes[$index] = [Convert]::ToByte($Value.Substring($index * 2, 2), 16)
+  }
+  return [System.Text.Encoding]::UTF8.GetString($bytes)
+}
+
+function Get-ActiveSlots($LedgerPath) {
+  $lines = @(Get-Content -LiteralPath $LedgerPath)
+  if ($lines.Count -le 1) { return @() }
+  $fields = ([string] $lines[-1]) -split "`t"
+  if ($fields.Count -ne 7 -or $fields[0] -ne 'v3' -or [string]::IsNullOrEmpty($fields[4])) {
+    return @()
+  }
+  $slots = @()
+  foreach ($rawSlot in ($fields[4] -split ',')) {
+    if ([string]::IsNullOrEmpty($rawSlot)) { continue }
+    $parts = $rawSlot -split '\.'
+    if ($parts.Count -ne 5) {
+      throw "Active task ledger slot had unexpected shape: $rawSlot"
+    }
+    $slots += [pscustomobject]@{
+      Phase = $parts[0]
+      TaskId = ConvertFrom-LedgerField $parts[1]
+      ProjectId = ConvertFrom-LedgerField $parts[2]
+      OwnerId = ConvertFrom-LedgerField $parts[3]
+      Generation = [long] $parts[4]
+    }
+  }
+  return $slots
+}
+
+function Normalize-ProjectPath([string] $Path) {
+  return $Path.Replace('\\?\', '')
+}
+
+function Get-ActiveTaskIdForProject($LedgerPath, [string] $ProjectPath) {
+  $expected = Normalize-ProjectPath (Resolve-Path -LiteralPath $ProjectPath).Path
+  $found = @(Get-ActiveSlots $LedgerPath | Where-Object {
+    [string]::Equals(
+      (Normalize-ProjectPath $_.ProjectId),
+      $expected,
+      [System.StringComparison]::OrdinalIgnoreCase
+    )
+  })
+  if ($found.Count -eq 0) {
+    throw "No active task was found for project: $ProjectPath"
+  }
+  return $found[0].TaskId
+}
+
+function Select-ActiveSlot($window, [string] $TaskId, [string] $Goal) {
+  $deadline = (Get-Date).AddSeconds(60)
+  do {
+    $goalCondition = New-Object System.Windows.Automation.PropertyCondition(
+      [System.Windows.Automation.AutomationElement]::NameProperty,
+      $Goal
+    )
+    if ($window.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $goalCondition)) {
+      return
+    }
+    $button = Find-Button $window "$TaskId · " $true
+    if ($button) {
+      Invoke-Button $button
+      Start-Sleep -Milliseconds 300
+      continue
+    }
+    Start-Sleep -Milliseconds 250
+  } while ((Get-Date) -lt $deadline)
+  throw "Active task slot '$TaskId' did not display goal '$Goal'"
+}
+
+function Wait-ActiveSlotPhase($LedgerPath, [string] $TaskId, [string] $Phase, [int] $Seconds = 120) {
+  $deadline = (Get-Date).AddSeconds($Seconds)
+  do {
+    $slot = @(Get-ActiveSlots $LedgerPath | Where-Object { $_.TaskId -eq $TaskId }) | Select-Object -First 1
+    if ($slot -and $slot.Phase -eq $Phase) { return }
+    Start-Sleep -Milliseconds 200
+  } while ((Get-Date) -lt $deadline)
+  $last = @(Get-ActiveSlots $LedgerPath | Where-Object { $_.TaskId -eq $TaskId }) | Select-Object -First 1
+  $actual = if ($last) { $last.Phase } else { 'missing' }
+  throw "Active task '$TaskId' did not reach phase '$Phase'; current phase was '$actual'"
+}
+
+function Test-CapacityControl($window, [string] $LedgerPath) {
+  $capacityInput = Find-FormField $window '容量（1–64）' 30
+  $expectedInitial = Get-LedgerCapacity $LedgerPath
+  $initialCapacityText = $capacityInput.GetCurrentPattern(
+    [System.Windows.Automation.ValuePattern]::Pattern
+  ).Current.Value
+  if ([int] $initialCapacityText -ne $expectedInitial) {
+    throw 'Capacity input did not match the ledger capacity before change'
+  }
+  [void] (Wait-Button $window '保存容量' 30)
+  Set-FormText $window '容量（1–64）' '0'
+  Invoke-DataButton $window '保存容量'
+  Wait-TextContaining $window '容量须为 1 至 64 的整数' 15
+  if ((Get-LedgerCapacity $LedgerPath) -ne $expectedInitial) {
+    throw 'Capacity 0 changed the task ledger'
+  }
+  Set-FormText $window '容量（1–64）' '65'
+  Invoke-DataButton $window '保存容量'
+  Wait-TextContaining $window '容量须为 1 至 64 的整数' 15
+  if ((Get-LedgerCapacity $LedgerPath) -ne $expectedInitial) {
+    throw 'Capacity 65 changed the task ledger'
+  }
+  Set-FormText $window '容量（1–64）' '2'
+  Invoke-DataButton $window '保存容量'
+  Wait-TextContaining $window '主任务容量已设为 2' 30
+  $deadline = (Get-Date).AddSeconds(15)
+  do {
+    $capacity = Get-LedgerCapacity $LedgerPath
+    if ($capacity -eq 2) { break }
+    Start-Sleep -Milliseconds 200
+  } while ((Get-Date) -lt $deadline)
+  if ($capacity -ne 2) { throw "Capacity was not persisted as 2: $capacity" }
+  Write-Output 'Windows data workbench set main-task capacity to 2 without project or session dependency'
+}
+
 function Test-DataWorkbench($window) {
   $cliLauncher = if ($CliTool -eq 'codex') { 'Codex' } else { 'Claude Code' }
+  $ledgerPath = Join-Path $data 'agentterm-main-task-ledger.log'
   Invoke-Button (Wait-Button $window $cliLauncher 45 $true)
   [void] (Wait-SessionTabs $window 1)
   Write-Output "Windows team acceptance launched official $cliLauncher session"
@@ -514,6 +680,7 @@ function Test-DataWorkbench($window) {
   if (-not (Test-Path -LiteralPath (Join-Path $data 'agentterm-main-task-ledger.log'))) { throw 'Task ledger initialization did not produce the ledger file' }
   [void] (Wait-Button $window '保存任务计划' 30)
   Write-Output 'Windows data task plan form is ready'
+  Test-CapacityControl $window $ledgerPath
   Set-FormText $window '任务目标' 'Verify manual read-only task plan'
   Set-FormText $window '工作范围' 'Constant expression through isolated local gateway'
   Invoke-DataButton $window '保存任务计划'
@@ -538,7 +705,7 @@ function Test-DataWorkbench($window) {
   $openBoard = Find-Button $window '打开看板' $false
   if ($openBoard) { Invoke-DataButton $window '打开看板' }
   Invoke-DataButton $window '导入外部任务'
-  Select-ComboBoxOption $window '本地项目' 'project' 1
+  Select-ComboBoxOption $window '本地项目' 'project' 1 $true
   Set-FormText $window 'Teambition 项目 ID' 'tbProject01'
   Invoke-DataButton $window '查询未完成任务'
   Wait-TextContaining $window 'AgentTerm Teambition Fixture' 30
@@ -551,7 +718,7 @@ function Test-DataWorkbench($window) {
   Wait-TextContaining $window 'tbOrg01/tbProject01/tbTask01' 20
   Wait-TextContaining $window 'AT-TEAMBITION-SOURCE-TITLE' 20
   Wait-TextContaining $window 'AT-TEAMBITION-SOURCE-NOTE' 20
-  Assert-ComboBoxSelection $window '所属项目' 'project' $false
+  Assert-ComboBoxSelection $window '所属项目' 'project' $false $true
   if ((Get-FormText $window '本地任务目标（可修改）') -ne 'AT-TEAMBITION-SOURCE-TITLE') {
     throw 'Source plan did not prefill the local goal from the source title'
   }
@@ -567,11 +734,7 @@ function Test-DataWorkbench($window) {
       (Get-FormText $window '工作范围') -match 'AT-TEAMBITION-SOURCE-NOTE') {
     throw 'Source note was copied into the local plan fields'
   }
-  $ledgerPath = Join-Path $data 'agentterm-main-task-ledger.log'
   $ledgerSize = (Get-Item -LiteralPath $ledgerPath).Length
-  if (Find-Button $window '确认并预留排障计划' $false) {
-    throw 'Source plan reservation was enabled before manual confirmation'
-  }
   if ((Get-Item -LiteralPath $ledgerPath).Length -ne $ledgerSize) {
     throw 'Source plan wrote to the task ledger before manual confirmation'
   }
@@ -583,10 +746,82 @@ function Test-DataWorkbench($window) {
   Invoke-DataButton $window '确认并预留排障计划'
   Wait-Text $window '已按来源任务预留本地排障计划；尚未派发、未写回看板。' 45
   [void] (Wait-Button $window '生成只读排障草稿' 30)
+  Set-FormText $window '容量（1–64）' '1'
+  Invoke-DataButton $window '保存容量'
+  Wait-TextContaining $window '新容量低于当前活动主任务数' 20
+  if ((Get-LedgerCapacity $ledgerPath) -ne 2) {
+    throw 'Capacity below active count changed the task ledger'
+  }
+  Invoke-Button (Wait-Button $window '刷新状态' 30)
+  Start-Sleep -Milliseconds 500
   Invoke-DataButton $window '关联当前会话'
   Wait-TextContaining $window '当前 CLI 会话已关联到任务记录。' 20
   Wait-TextContaining $window '已关联 CLI 会话' 20
+  $sourceTaskId = Get-ActiveTaskIdForProject $ledgerPath (Join-Path $data 'project')
   Write-Output 'Windows Teambition source was imported, reviewed, explicitly confirmed, and reserved as one local task'
+
+  Invoke-DataButton $window '安排新任务'
+  [void] (Wait-Button $window '保存任务计划' 30)
+  Select-ComboBoxOption $window '所属项目' 'project-two' 1 $true
+  Set-FormText $window '任务目标' 'Verify second project active task'
+  Set-FormText $window '工作范围' 'Second project independent reserved work'
+  Invoke-DataButton $window '保存任务计划'
+  Wait-TextContaining $window '当前 2/2 占用 · 0 项排队' 30
+  $secondTaskId = Get-ActiveTaskIdForProject $ledgerPath (Join-Path $data 'project-two')
+  Write-Output 'Windows data workbench occupied two main slots for two different projects'
+
+  Invoke-DataButton $window '加入排队'
+  [void] (Wait-Button $window '保存任务计划' 30)
+  Select-ComboBoxOption $window '所属项目' 'project-two' 1 $true
+  Set-FormText $window '任务目标' 'Verify FIFO queued task one'
+  Set-FormText $window '工作范围' 'Queued behind two active slots'
+  Invoke-DataButton $window '保存任务计划'
+  Wait-TextContaining $window '当前 2/2 占用 · 1 项排队' 30
+  Invoke-DataButton $window '加入排队'
+  [void] (Wait-Button $window '保存任务计划' 30)
+  Select-ComboBoxOption $window '所属项目' 'project-two' 1 $true
+  Set-FormText $window '任务目标' 'Verify FIFO queued task two'
+  Set-FormText $window '工作范围' 'Second queued FIFO task'
+  Invoke-DataButton $window '保存任务计划'
+  Wait-TextContaining $window '当前 2/2 占用 · 2 项排队' 30
+  Write-Output 'Windows data workbench retained two queued tasks in FIFO order while both slots were occupied'
+
+  Set-FormText $window '容量（1–64）' '3'
+  Invoke-DataButton $window '保存容量'
+  Wait-TextContaining $window '主任务容量已设为 3，当前 2 项运行、2 项排队。' 30
+  Wait-TextContaining $window '当前 2/3 占用 · 2 项排队' 20
+  Set-FormText $window '容量（1–64）' '2'
+  Invoke-DataButton $window '保存容量'
+  Wait-TextContaining $window '主任务容量已设为 2，当前 2 项运行、2 项排队。' 30
+  Wait-TextContaining $window '当前 2/2 占用 · 2 项排队' 20
+  Write-Output 'Windows data workbench increasing capacity did not auto-promote the FIFO queue'
+
+  Invoke-DataButton $window '会话：会话与 Worktree'
+  [void] (Wait-SessionTabs $window 1)
+  Invoke-Button (Wait-Button $window 'project-two' 30)
+  Wait-TextContaining $window '在 project-two 中打开 Agent' 20
+  Invoke-Button (Wait-Button $window $cliLauncher 45 $true)
+  [void] (Wait-SessionTabs $window 2)
+  [void] (Wait-SelectedSessionTab $window 1 2)
+  Invoke-DataButton $window '看板：多 Worktree 看板'
+  Wait-Text $window '任务工作台' 30
+  Select-ActiveSlot $window $secondTaskId 'Verify second project active task'
+  Invoke-DataButton $window '关联当前会话'
+  Wait-TextContaining $window '当前 CLI 会话已关联到任务记录。' 20
+  Wait-TextContaining $window '已关联 CLI 会话' 20
+  Click-DataButtonOnce $window '自动拆解并派发'
+  Wait-TextContaining $window '自动拆解请求已提交，仅表示已受理' 30
+  [void] (Wait-ButtonsContaining $window '派发中' 1 30)
+  Write-Output 'Windows second project task was dispatched through its own CLI session'
+
+  Invoke-DataButton $window '会话：会话与 Worktree'
+  $sessionTabs = @(Wait-SessionTabs $window 2)
+  Select-SessionTab $sessionTabs[0]
+  [void] (Wait-SelectedSessionTab $window 0 2)
+  Invoke-DataButton $window '看板：多 Worktree 看板'
+  Wait-Text $window '任务工作台' 30
+  Select-ActiveSlot $window $sourceTaskId 'Verify Teambition read-only query evidence'
+  Wait-TextContaining $window '当前 2/2 占用 · 2 项排队' 20
 
   Set-FormText $window '查询范围' 'Constant expression'
   Set-FormText $window '只读 SQL' 'SELECT 1'
@@ -686,9 +921,32 @@ function Test-DataWorkbench($window) {
     Write-Output ('Windows data workbench dispatch feedback timeout: ' + ($feedback -join ' | '))
     throw 'Data workbench did not report automatic team dispatch acceptance or an error'
   }
+  [void] (Wait-ButtonsContaining $window '派发中' 2 60)
+  $barrierReachedPath = Join-Path $data 'team-planner-barrier-reached'
+  $barrierDeadline = (Get-Date).AddSeconds(180)
+  while (-not (Test-Path -LiteralPath $barrierReachedPath)) {
+    if ((Get-Date) -ge $barrierDeadline) {
+      throw 'Two project-scoped planners did not reach the team fixture barrier together'
+    }
+    Start-Sleep -Milliseconds 200
+  }
+  $barrierSlots = @(Get-ActiveSlots $ledgerPath)
+  $barrierTaskIds = @($barrierSlots | ForEach-Object { $_.TaskId })
+  if ($barrierSlots.Count -ne 2 -or
+      -not ($barrierTaskIds -contains $sourceTaskId) -or
+      -not ($barrierTaskIds -contains $secondTaskId)) {
+    throw 'Concurrent team barrier did not cover both active project tasks'
+  }
+  if (@($barrierSlots | Where-Object { @('running', 'verifying') -notcontains $_.Phase }).Count -gt 0) {
+    throw 'Concurrent team barrier found an active task that was not running'
+  }
+  [void] (Wait-ButtonsContaining $window '派发中' 2 30)
+  New-Item -ItemType File -Path (Join-Path $data 'release-team-planner-barrier') | Out-Null
+  Write-Output 'Windows two different project tasks held simultaneous dispatch-active runtimes and advanced independently'
   Wait-TextContaining $window '后端诊断材料门禁未通过' 180
   Wait-Text $window '回复当前步骤' 30
   Wait-TextContaining $window '最新尝试等待你的补充' 20
+  Wait-ActiveSlotPhase $ledgerPath $secondTaskId 'waitingInput' 120
   Write-Output "Windows $CliTool automatic team was dispatched with the pending report and the CLI misreport was blocked by the backend"
 
   Ensure-ReportFormOpen $window
@@ -718,7 +976,7 @@ function Test-DataWorkbench($window) {
     } catch {
       throw 'Final review ledger v3 counters were invalid'
     }
-    if ($ledgerRevision -le 0 -or $ledgerCapacity -ne 1) {
+    if ($ledgerRevision -le 0 -or $ledgerCapacity -lt 1 -or $ledgerCapacity -gt 64) {
       throw "Final review ledger v3 counters were unexpected: revision=$ledgerRevision capacity=$ledgerCapacity"
     }
     $activeSlots = [string] $ledgerTailFields[4]
@@ -726,35 +984,39 @@ function Test-DataWorkbench($window) {
       throw 'Final review ledger v3 had no active slot while waiting for manual confirmation'
     }
     $slots = $activeSlots -split ','
-    if ($slots.Count -ne 1) {
-      throw "Final review ledger v3 expected exactly one active slot, found $($slots.Count)"
+    if ($slots.Count -gt $ledgerCapacity) {
+      throw "Final review ledger v3 active slots exceeded capacity: found $($slots.Count), capacity $ledgerCapacity"
     }
-    $slotFields = $slots[0] -split '\.'
-    $emptySlotField = @($slotFields | Where-Object { [string]::IsNullOrEmpty($_) }).Count -gt 0
-    if ($slotFields.Count -ne 5 -or $emptySlotField) {
-      throw "Final review ledger v3 active slot shape was unexpected: $($slots[0])"
+    foreach ($slot in $slots) {
+      $slotFields = $slot -split '\.'
+      $emptySlotField = @($slotFields | Where-Object { [string]::IsNullOrEmpty($_) }).Count -gt 0
+      if ($slotFields.Count -ne 5 -or $emptySlotField) {
+        throw "Final review ledger v3 active slot shape was unexpected: $slot"
+      }
+      if ($slotFields[1] -notmatch '^[0-9a-f]+$' -or
+          $slotFields[2] -notmatch '^[0-9a-f]+$' -or
+          $slotFields[3] -notmatch '^[0-9a-f]+$') {
+        throw 'Final review ledger v3 active slot encoding was unexpected'
+      }
+      try {
+        $slotGeneration = [long] $slotFields[4]
+      } catch {
+        throw "Final review ledger v3 active slot generation was invalid: $($slotFields[4])"
+      }
+      if ($slotGeneration -le 0) {
+        throw "Final review ledger v3 active slot generation was invalid: $slotGeneration"
+      }
+      if ($slotFields[0] -eq 'waitingInput') {
+        $ledgerPhase = $slotFields[0]
+      }
     }
-    if ($slotFields[1] -notmatch '^[0-9a-f]+$' -or
-        $slotFields[2] -notmatch '^[0-9a-f]+$' -or
-        $slotFields[3] -notmatch '^[0-9a-f]+$') {
-      throw 'Final review ledger v3 active slot encoding was unexpected'
-    }
-    try {
-      $slotGeneration = [long] $slotFields[4]
-    } catch {
-      throw "Final review ledger v3 active slot generation was invalid: $($slotFields[4])"
-    }
-    if ($slotGeneration -le 0) {
-      throw "Final review ledger v3 active slot generation was invalid: $slotGeneration"
-    }
-    $ledgerPhase = $slotFields[0]
   } elseif ($ledgerTailFields.Count -ge 3 -and $ledgerTailFields[0] -match '^\d+$') {
     $ledgerPhase = $ledgerTailFields[2]
   } else {
     throw "Final review ledger record version or shape was unexpected: $($ledgerTailFields[0])"
   }
   if ($ledgerPhase -ne 'waitingInput') {
-    throw "Final review did not keep the task occupied in waitingInput: actual phase '$ledgerPhase'"
+    throw 'Final review did not keep the task occupied in waitingInput'
   }
   Write-Output "Windows $CliTool retried only the independent final reviewer and kept the task occupied"
 
@@ -764,6 +1026,38 @@ function Test-DataWorkbench($window) {
   Wait-Text $window '任务已确认完成并释放，可以安排下一项任务。' 30
   Write-Output "Windows $CliTool recorded manual completion and released the task"
 
+  Wait-TextContaining $window '当前 1/2 占用 · 2 项排队' 30
+  Select-ActiveSlot $window $secondTaskId 'Verify second project active task'
+  [void] (Wait-Button $window '人工结束并释放任务' 180)
+  Invoke-DataButton $window '人工结束并释放任务'
+  [void] (Wait-Button $window '确认人工结束并释放' 20)
+  Invoke-DataButton $window '确认人工结束并释放'
+  Wait-TextContaining $window '已人工结束并释放任务；这不代表步骤或任务验收通过' 30
+  Wait-TextContaining $window '当前 0/2 占用 · 2 项排队' 30
+  Start-Sleep -Milliseconds 1500
+  Wait-TextContaining $window '当前 0/2 占用 · 2 项排队' 10
+  Write-Output 'Windows data workbench released both active project slots without auto-promoting the FIFO queue'
+
+  Invoke-DataButton $window '补全计划并预留'
+  [void] (Wait-Button $window '补全并预留队首' 30)
+  Set-FormText $window '工作范围' 'Queue promotion explicit'
+  Invoke-DataButton $window '补全并预留队首'
+  Wait-Text $window '队首计划已核对并预留，尚未启动 CLI。' 45
+  Wait-TextContaining $window '当前 1/2 占用 · 1 项排队' 30
+  Write-Output 'Windows data workbench explicitly promoted exactly one FIFO item'
+
+  Invoke-DataButton $window '取消这项任务'
+  [void] (Wait-Button $window '确认取消任务' 20)
+  Invoke-DataButton $window '确认取消任务'
+  Wait-Text $window '任务已取消，计划和文件记录已保留。' 30
+  Wait-TextContaining $window '当前 0/2 占用 · 1 项排队' 30
+  Write-Output 'Windows data workbench cancelled the promoted task without auto-promoting the remaining FIFO item'
+  Invoke-DataButton $window '取消排队'
+  [void] (Wait-Button $window '确认取消排队' 20)
+  Invoke-DataButton $window '确认取消排队'
+  Wait-TextContaining $window '当前 0/2 占用 · 0 项排队' 30
+  Wait-Text $window '当前没有排队任务。' 20
+
   Invoke-DataButton $window '查看历史'
   $historyButton = Wait-Button $window '查看任务 teambition-plan:' 30 $true
   Invoke-Button $historyButton
@@ -772,6 +1066,23 @@ function Test-DataWorkbench($window) {
   Wait-TextContaining $window '人工确认完成' 20
   Wait-Text $window '证据已核验' 30
   Write-Output "Windows $CliTool task history exposed the recorded manual completion and verified evidence"
+}
+
+function Verify-CapacityAfterRestart($desktop, $window) {
+  $ledgerPath = Join-Path $data 'agentterm-main-task-ledger.log'
+  $capacityInput = Find-FormField $window '容量（1–64）' 30
+  $capacityText = $capacityInput.GetCurrentPattern(
+    [System.Windows.Automation.ValuePattern]::Pattern
+  ).Current.Value
+  if ([int] $capacityText -ne 2) {
+    throw "Restarted desktop did not show persisted capacity 2: $capacityText"
+  }
+  if ((Get-LedgerCapacity $ledgerPath) -ne 2) {
+    throw 'Restarted desktop ledger capacity was not 2'
+  }
+  Wait-TextContaining $window '当前 0/2 占用 · 0 项排队' 20
+  Wait-Text $window '可以安排新任务' 20
+  Write-Output 'Windows installed desktop kept main-task capacity 2 after restart'
 }
 
 function Assert-TerminalFocus($desktop) {
@@ -1394,6 +1705,13 @@ try {
   }
   if ($DataOnly) {
     Test-DataWorkbench $window
+    Close-Desktop $desktop
+    $desktop = Start-Process -FilePath $exe -WorkingDirectory (Split-Path $exe) -WindowStyle Normal -PassThru
+    $window = Wait-DesktopWindow $desktop
+    [void] (Wait-Button $window $launcher 45 $true)
+    Invoke-DataButton $window '看板：多 Worktree 看板'
+    Wait-Text $window '任务工作台' 30
+    Verify-CapacityAfterRestart $desktop $window
     Close-Desktop $desktop
     return
   }

@@ -80,13 +80,29 @@ function blockedTeamView(): WorkbenchView {
     ledger: {
       revision: 5,
       generation: 1,
+      capacity: 1,
+      activeCount: 1,
+      queueCount: 0,
       active: {
         taskId: "task-1",
         projectId: "/project",
+        generation: 1,
         phase: "waitingInput",
         recoveryRequired: false,
+        dispatchActive: false,
       },
+      activeTasks: [
+        {
+          taskId: "task-1",
+          projectId: "/project",
+          generation: 1,
+          phase: "waitingInput",
+          recoveryRequired: false,
+          dispatchActive: false,
+        },
+      ],
     },
+    selectedTaskId: "task-1",
     document: {
       revision: 4,
       plan: {

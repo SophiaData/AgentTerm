@@ -9,7 +9,9 @@ use std::time::Duration;
 
 use super::model::{Plan, RelayError, ReportStatus, Ticket};
 use super::protocol::stop_evidence;
-use super::recovery::{ledger_error, phase, phase_from_current, recover_after_failure};
+use super::recovery::{
+    active_snapshot_for_ticket, ledger_error, phase, phase_from_current, recover_after_failure,
+};
 use super::runner::{ensure_stop_request, validate_plan};
 
 /// Runs the automatic planner → ordered agents → final reviewer flow. Each
@@ -59,7 +61,7 @@ pub(super) fn finish_failed_team_run(
     result: Result<(), RelayError>,
 ) -> Result<(), RelayError> {
     if result.is_err() {
-        match ledger.snapshot() {
+        match active_snapshot_for_ticket(ledger, ticket) {
             Ok(current) => {
                 if let Err(error) = recover_after_failure(ledger, ticket, &current) {
                     eprintln!("AgentTerm team recovery failed: {error}");
@@ -81,7 +83,7 @@ pub(super) fn recover_failed_team_start(
     ticket: &Ticket,
     error: String,
 ) -> RelayError {
-    match ledger.snapshot() {
+    match active_snapshot_for_ticket(ledger, ticket) {
         Ok(latest) => {
             if phase(ledger, ticket, &latest, Phase::RecoveryRequired).is_err() {
                 eprintln!("AgentTerm team start failed to record recovery phase");
@@ -149,7 +151,7 @@ pub(super) fn run_team_with_binary(
     initial_reply: Option<String>,
     mut execute: impl FnMut(ProcessSpec, Duration, &str) -> Result<Vec<u8>, RelayError>,
 ) -> Result<(), RelayError> {
-    let before = ledger.snapshot().map_err(ledger_error)?;
+    let before = active_snapshot_for_ticket(ledger, ticket)?;
     let active = before.active.as_ref().ok_or(RelayError::Stale)?;
     let cwd = plan
         .project_dir
@@ -281,7 +283,7 @@ pub(super) fn run_team_with_binary(
                 return Ok(());
             }
             Err(error) => {
-                let snapshot = ledger.snapshot().map_err(ledger_error)?;
+                let snapshot = active_snapshot_for_ticket(ledger, ticket)?;
                 let _ = phase(ledger, ticket, &snapshot, Phase::RecoveryRequired)?;
                 store
                     .record(AttemptEvent {
@@ -371,7 +373,7 @@ pub(super) fn run_team_with_binary(
             store.record(result_event).map_err(RelayError::Document)?;
         }
         reply = None;
-        let latest = ledger.snapshot().map_err(ledger_error)?;
+        let latest = active_snapshot_for_ticket(ledger, ticket)?;
         if rejected_review
             || latest
                 .active

@@ -23,12 +23,14 @@ import {
   actionsBlocked,
   emptyPlan,
   latestAttempts,
+  mainTaskCapacityProblem,
   phaseMessages,
   requestOrder,
   planProblem,
   replyProblem,
   teamReplyRounds,
   selectedProject,
+  workflowAdmissionBlocker,
   type AttemptEvent,
   type WorkbenchView,
 } from "./workbenchState";
@@ -38,13 +40,29 @@ function view(): WorkbenchView {
     ledger: {
       revision: 5,
       generation: 1,
+      capacity: 1,
+      activeCount: 1,
+      queueCount: 0,
       active: {
         taskId: "task-1",
         projectId: "/project",
+        generation: 1,
         phase: "waitingInput",
         recoveryRequired: false,
+        dispatchActive: false,
       },
+      activeTasks: [
+        {
+          taskId: "task-1",
+          projectId: "/project",
+          generation: 1,
+          phase: "waitingInput",
+          recoveryRequired: false,
+          dispatchActive: false,
+        },
+      ],
     },
+    selectedTaskId: "task-1",
     document: {
       revision: 4,
       plan: {
@@ -135,6 +153,7 @@ const linkedSession = {
 function linkedReserved(): WorkbenchView {
   const current = view();
   current.ledger.active!.phase = "reserved";
+  current.ledger.activeTasks[0].phase = "reserved";
   current.document!.sessionLink = { ...linkedSession };
   return current;
 }
@@ -180,6 +199,7 @@ const teamAgentBlocked: AttemptEvent = {
 function blockedTeamView(): WorkbenchView {
   const current = linkedReserved();
   current.ledger.active!.phase = "waitingInput";
+  current.ledger.activeTasks[0].phase = "waitingInput";
   current.document!.events = [
     teamPlannerStart,
     teamPlannerReported,
@@ -623,19 +643,22 @@ describe("task workbench", () => {
         position: 1,
         state: "queued",
         taskId: "queued-ipc",
+        projectId: "/project",
         requestId: "request-ipc",
         summary: "等待补全计划",
       },
     ];
-    const plan = emptyPlan();
-    invoke
-      .mockResolvedValueOnce(queued)
-      .mockResolvedValueOnce(queued)
-      .mockResolvedValueOnce(queued);
+    const plan = {
+      ...emptyPlan(),
+      projectId: "/project",
+      goal: "等待补全计划",
+      scope: "只读核对队列任务",
+    };
+    invoke.mockResolvedValue(queued);
     await act(async () => {
       render(
         <TaskWorkbench
-          projects={[]}
+          projects={[{ id: "/project", name: "project", path: "/project" }]}
           projectBusy={false}
           projectError={null}
           draft={plan}
@@ -649,6 +672,12 @@ describe("task workbench", () => {
     });
     await act(async () => {
       screen.getByRole("button", { name: "补全计划并预留" }).click();
+    });
+    expect(
+      screen.getByRole("button", { name: "补全并预留队首" }),
+    ).toBeTruthy();
+    await act(async () => {
+      screen.getByRole("button", { name: "补全并预留队首" }).click();
     });
     expect(invoke).toHaveBeenCalledWith(
       "prepare_and_promote_next_queued_workbench_task",
@@ -1366,6 +1395,192 @@ describe("task workbench", () => {
     expect(html).not.toContain("初始化本机任务账本");
     expect(html).not.toContain("预留一个主任务");
   });
+  it("validates capacity bounds and ignores unrelated workflow occupancy blockers", () => {
+    expect(mainTaskCapacityProblem(1)).toBeNull();
+    expect(mainTaskCapacityProblem(64)).toBeNull();
+    expect(mainTaskCapacityProblem(0)).toContain("1 至 64");
+    expect(mainTaskCapacityProblem(65)).toContain("1 至 64");
+    expect(mainTaskCapacityProblem(2.5)).toContain("整数");
+    expect(
+      workflowAdmissionBlocker({
+        managedOccupied: true,
+        parallelOccupied: true,
+        queuePending: true,
+      }),
+    ).toBeNull();
+    expect(workflowAdmissionBlocker(null)).toContain("尚未核实");
+  });
+  it("switches the selected active task and lists every active slot", async () => {
+    const first = view();
+    const secondTask = {
+      ...first.ledger.active!,
+      taskId: "task-2",
+      projectId: "/project-two",
+      generation: 2,
+    };
+    const both: WorkbenchView = {
+      ...first,
+      ledger: {
+        ...first.ledger,
+        revision: 6,
+        generation: 2,
+        capacity: 2,
+        activeCount: 2,
+        activeTasks: [first.ledger.active!, secondTask],
+      },
+      selectedTaskId: "task-1",
+    };
+    const second: WorkbenchView = {
+      ...both,
+      ledger: { ...both.ledger, active: secondTask },
+      selectedTaskId: "task-2",
+      document: {
+        ...both.document!,
+        plan: {
+          ...both.document!.plan,
+          taskId: "task-2",
+          generation: 2,
+          projectId: "/project-two",
+          goal: "第二项并行任务",
+        },
+      },
+    };
+    invoke.mockImplementation(
+      async (command: string, args?: Record<string, unknown>) => {
+        if (
+          command === "workbench_snapshot" &&
+          args?.selectedTaskId === "task-2"
+        ) {
+          return second;
+        }
+        if (command === "workbench_snapshot") return both;
+        return {};
+      },
+    );
+    await act(async () => {
+      render(workbenchElement());
+    });
+    expect(await screen.findByText("2 项当前任务")).toBeTruthy();
+    expect(screen.getByText("当前 2/2 占用 · 0 项排队 · revision 6")).toBeTruthy();
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /task-2/ }));
+    });
+    await waitFor(() =>
+      expect(invoke).toHaveBeenLastCalledWith("workbench_snapshot", {
+        selectedTaskId: "task-2",
+      }),
+    );
+    expect(await screen.findByText("第二项并行任务")).toBeTruthy();
+  });
+  it("submits capacity without project or session and backfills failures from the server", async () => {
+    const initial = view();
+    const updated: WorkbenchView = {
+      ...initial,
+      ledger: { ...initial.ledger, revision: 6, capacity: 2 },
+    };
+    let snapshots = 0;
+    invoke.mockImplementation(async (command: string) => {
+      if (command === "workbench_snapshot") {
+        snapshots += 1;
+        return snapshots === 1 ? initial : updated;
+      }
+      if (command === "set_main_task_capacity") {
+        return {
+          revision: 6,
+          capacity: 2,
+          activeCount: 1,
+          queueCount: 0,
+        };
+      }
+      return {};
+    });
+    await act(async () => {
+      render(workbenchElement());
+    });
+    const input = screen.getByLabelText("容量（1–64）") as HTMLInputElement;
+    expect(input.value).toBe("1");
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "2" } });
+      fireEvent.click(screen.getByRole("button", { name: "保存容量" }));
+    });
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("set_main_task_capacity", {
+        expectedRevision: 5,
+        capacity: 2,
+      }),
+    );
+    expect(
+      await screen.findByText("主任务容量已设为 2，当前 1 项运行、0 项排队。"),
+    ).toBeTruthy();
+  });
+  it("opens a new plan and queues behind two occupied slots", async () => {
+    const current = view();
+    const secondTask = {
+      ...current.ledger.active!,
+      taskId: "task-2",
+      projectId: "/project-two",
+      generation: 2,
+    };
+    const full: WorkbenchView = {
+      ...current,
+      ledger: {
+        ...current.ledger,
+        revision: 9,
+        generation: 2,
+        capacity: 2,
+        activeCount: 2,
+        activeTasks: [current.ledger.active!, secondTask],
+      },
+    };
+    invoke.mockImplementation(async (command: string) => {
+      if (command === "workbench_snapshot") return full;
+      if (command === "enqueue_workbench_task") return full;
+      return {};
+    });
+    await act(async () => {
+      render(
+        <TaskWorkbench
+          projects={[
+            { id: "/project", name: "project", path: "/project" },
+            {
+              id: "/project-two",
+              name: "project-two",
+              path: "/project-two",
+            },
+          ]}
+          projectBusy={false}
+          projectError={null}
+          draft={{
+            ...emptyPlan(),
+            projectId: "/project-two",
+            goal: "第三项排队任务",
+            scope: "只读核对排队入口",
+          }}
+          onDraftChange={() => {}}
+          onAddProject={() => {}}
+          onRefreshProjects={() => {}}
+          currentSession={null}
+          onOpenWorktreeReview={() => {}}
+        />,
+      );
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "加入排队" }));
+    });
+    expect(
+      screen.getByRole("button", { name: "保存任务计划" }),
+    ).toBeTruthy();
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "保存任务计划" }));
+    });
+    expect(invoke).toHaveBeenCalledWith(
+      "enqueue_workbench_task",
+      expect.objectContaining({
+        projectId: "/project-two",
+        summary: "第三项排队任务",
+      }),
+    );
+  });
   it("labels failed worker attempts without misreporting a review failure", () => {
     const current = view();
     current.document!.events = [
@@ -1930,7 +2145,16 @@ describe("task workbench", () => {
     });
     const initial = view();
     const ended: WorkbenchView = {
-      ledger: { revision: 6, generation: 1, active: null },
+      ledger: {
+        revision: 6,
+        generation: 1,
+        capacity: 1,
+        activeCount: 0,
+        queueCount: 0,
+        active: null,
+        activeTasks: [],
+      },
+      selectedTaskId: null,
       document: null,
       dispatchActive: false,
       queue: [],
@@ -2016,7 +2240,16 @@ describe("task workbench", () => {
       return vi.fn();
     });
     const queued = view();
-    queued.ledger = { revision: 7, generation: 0, active: null };
+    queued.ledger = {
+      revision: 7,
+      generation: 0,
+      capacity: 1,
+      activeCount: 0,
+      queueCount: 1,
+      active: null,
+      activeTasks: [],
+    };
+    queued.selectedTaskId = null;
     queued.document = null;
     queued.queue = [
       {
@@ -2041,7 +2274,7 @@ describe("task workbench", () => {
             ? silent
             : Promise.resolve(queued);
       }
-      if (command === "prepare_and_promote_next_queued_workbench_task") {
+      if (command === "cancel_queued_workbench_task") {
         return Promise.resolve(queued);
       }
       return Promise.resolve(undefined);
@@ -2054,13 +2287,20 @@ describe("task workbench", () => {
       await act(async () => vi.advanceTimersByTimeAsync(120));
       expect(snapshots).toBe(2);
       await act(async () => {
-        fireEvent.click(screen.getByRole("button", { name: "补全计划并预留" }));
+        fireEvent.click(screen.getByRole("button", { name: "取消排队" }));
+      });
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "确认取消排队" }));
         await Promise.resolve();
         await Promise.resolve();
       });
       expect(invoke).toHaveBeenCalledWith(
-        "prepare_and_promote_next_queued_workbench_task",
-        { expectedRevision: 7, input: emptyPlan() },
+        "cancel_queued_workbench_task",
+        {
+          taskId: "queued-ipc",
+          requestId: "request-ipc",
+          expectedRevision: 7,
+        },
       );
       expect(snapshots).toBe(3);
       await act(async () => {
@@ -2169,11 +2409,23 @@ describe("task workbench", () => {
       ledger: {
         revision: 6,
         generation: 2,
+        capacity: 1,
+        activeCount: 1,
+        queueCount: 0,
         active: {
           ...initial.ledger.active!,
           taskId: "task-2",
+          generation: 2,
         },
+        activeTasks: [
+          {
+            ...initial.ledger.activeTasks[0],
+            taskId: "task-2",
+            generation: 2,
+          },
+        ],
       },
+      selectedTaskId: "task-2",
       document: {
         ...initial.document!,
         revision: 1,
@@ -3590,7 +3842,16 @@ describe("task workbench", () => {
       },
     };
     const idle: WorkbenchView = {
-      ledger: { revision: 4, generation: 0, active: null },
+      ledger: {
+        revision: 4,
+        generation: 0,
+        capacity: 1,
+        activeCount: 0,
+        queueCount: 0,
+        active: null,
+        activeTasks: [],
+      },
+      selectedTaskId: null,
       document: null,
       dispatchActive: false,
       queue: [],
@@ -3600,13 +3861,29 @@ describe("task workbench", () => {
       ledger: {
         revision: 5,
         generation: 1,
+        capacity: 1,
+        activeCount: 1,
+        queueCount: 0,
         active: {
           taskId,
           projectId: "/project",
+          generation: 1,
           phase: "reserved",
           recoveryRequired: false,
+          dispatchActive: false,
         },
+        activeTasks: [
+          {
+            taskId,
+            projectId: "/project",
+            generation: 1,
+            phase: "reserved",
+            recoveryRequired: false,
+            dispatchActive: false,
+          },
+        ],
       },
+      selectedTaskId: taskId,
       document: {
         revision: 1,
         plan: {
@@ -3756,7 +4033,16 @@ describe("task workbench", () => {
       },
     };
     const idle: WorkbenchView = {
-      ledger: { revision: 4, generation: 0, active: null },
+      ledger: {
+        revision: 4,
+        generation: 0,
+        capacity: 1,
+        activeCount: 0,
+        queueCount: 0,
+        active: null,
+        activeTasks: [],
+      },
+      selectedTaskId: null,
       document: null,
       dispatchActive: false,
       queue: [],

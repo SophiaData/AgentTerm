@@ -46,7 +46,7 @@ impl BoardService {
 
     pub fn runtime_status(&self) -> Result<RuntimeStatus, RpcError> {
         let slots = self.active_worker_slots();
-        let max_workers = u32::try_from(self.max_concurrent_workers).unwrap_or(u32::MAX);
+        let max_workers = u32::from(self.main_task_capacity_snapshot()?.capacity);
         let now = now_millis();
         let mut status = self.execute(
             None,

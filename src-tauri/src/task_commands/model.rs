@@ -3,13 +3,15 @@ use crate::task_document::{
 };
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ActiveTaskView {
     pub task_id: String,
     pub project_id: String,
+    pub generation: u64,
     pub phase: String,
     pub recovery_required: bool,
+    pub dispatch_active: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -17,7 +19,11 @@ pub struct ActiveTaskView {
 pub struct TaskLedgerView {
     pub revision: u64,
     pub generation: u64,
+    pub capacity: u8,
+    pub active_count: usize,
+    pub queue_count: usize,
     pub active: Option<ActiveTaskView>,
+    pub active_tasks: Vec<ActiveTaskView>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -119,6 +125,7 @@ pub struct QueueItemView {
     pub position: usize,
     pub state: &'static str,
     pub task_id: String,
+    pub project_id: String,
     pub request_id: String,
     pub request_source_session_id: Option<String>,
     pub owner: Option<String>,
@@ -129,6 +136,7 @@ pub struct QueueItemView {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct WorkbenchView {
     pub ledger: TaskLedgerView,
+    pub selected_task_id: Option<String>,
     pub document: Option<Document>,
     pub recovery: Option<RecoveryView>,
     pub dispatch_active: bool,

@@ -28,6 +28,9 @@ impl TaskLedgerState {
         if crate::task_document::is_teambition_plan_task_id(task_id) {
             return Err("来源任务标识由排障计划专用入口管理，不能普通排队".into());
         }
+        if summary.trim().starts_with("workflow:") {
+            return Err("工作流队列项需在工作流入口显式晋升".into());
+        }
         if !projects
             .list()?
             .iter()
@@ -38,7 +41,7 @@ impl TaskLedgerState {
         self.ledger()?
             .enqueue_with_source(task_id, project_id, request_id, summary, source_session_id)
             .map_err(|error| error.to_string())?;
-        self.workbench()
+        self.workbench_selected(Some(task_id))
     }
 
     pub(super) fn attach_queued_plan(
@@ -63,6 +66,9 @@ impl TaskLedgerState {
         if expected_item.project_id != input.project_id {
             return Err("排队任务与计划项目不匹配，不能补全计划".into());
         }
+        if expected_item.summary.trim().starts_with("workflow:") {
+            return Err("工作流队列项需在工作流入口显式晋升".into());
+        }
         let changed = ledger
             .with_queue_front(expected_revision, &expected_item, |item, generation| {
                 let plan = self
@@ -77,7 +83,7 @@ impl TaskLedgerState {
             })
             .map_err(|error| error.to_string())?;
         self.notify_workbench_change_if(changed);
-        self.workbench()
+        self.workbench_selected(Some(task_id))
     }
 
     pub(super) fn prepare_and_promote(
@@ -97,6 +103,9 @@ impl TaskLedgerState {
             .queue
             .first()
             .ok_or_else(|| "排队任务不存在或已被取消".to_string())?;
+        if item.summary.trim().starts_with("workflow:") {
+            return Err("工作流队列项需在工作流入口显式晋升".into());
+        }
         self.attach_queued_plan(
             projects,
             &item.task_id,
@@ -120,7 +129,7 @@ impl TaskLedgerState {
         self.ledger()?
             .cancel_queued(task_id, request_id, expected_revision)
             .map_err(|error| error.to_string())?;
-        self.workbench()
+        self.workbench_selected(Some(task_id))
     }
 
     pub(super) fn promote_next(&self, expected_revision: u64) -> Result<WorkbenchView, String> {
@@ -136,6 +145,9 @@ impl TaskLedgerState {
             .ok_or_else(|| "排队任务不存在或已被取消".to_string())?;
         if crate::task_document::is_teambition_plan_task_id(&expected_item.task_id) {
             return Err("来源任务标识不能通过普通队列晋升".into());
+        }
+        if expected_item.summary.trim().starts_with("workflow:") {
+            return Err("工作流队列项需在工作流入口显式晋升".into());
         }
         let document_directory = {
             let configured = self
@@ -154,7 +166,6 @@ impl TaskLedgerState {
                 expected_revision,
                 &expected_item,
                 |queued, generation| {
-                    self.check_workflow_slot()?;
                     let store = DocumentStore::at(&document_directory, &queued.task_id, generation)
                         .map_err(|_| LedgerError::DocumentGate)?;
                     let document = store.snapshot().map_err(|_| LedgerError::DocumentGate)?;
@@ -168,6 +179,6 @@ impl TaskLedgerState {
                 },
             )
             .map_err(|error| error.to_string())?;
-        self.workbench()
+        self.workbench_selected(Some(&expected_item.task_id))
     }
 }

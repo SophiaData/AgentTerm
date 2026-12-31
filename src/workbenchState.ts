@@ -3,8 +3,10 @@ import type { BinaryPreview } from "./files/DocumentPreview";
 export type MainTask = {
   taskId: string;
   projectId: string;
+  generation: number;
   phase: string;
   recoveryRequired: boolean;
+  dispatchActive: boolean;
 };
 export type Step = { id: string; title: string; assignee: string };
 export type TaskSourceIdentity = {
@@ -37,15 +39,6 @@ export function workflowAdmissionBlocker(
     typeof admission.queuePending !== "boolean"
   ) {
     return "尚未核实工作流占用状态，请刷新看板后再试。";
-  }
-  if (admission.queuePending) {
-    return "已有排队工作流，请先处理或取消排队。";
-  }
-  if (admission.parallelOccupied) {
-    return "已有并行工作流占用主任务槽。";
-  }
-  if (admission.managedOccupied) {
-    return "已有受管工作流占用主任务槽。";
   }
   return null;
 }
@@ -183,13 +176,23 @@ export type QueueItem = {
   position: number;
   state: string;
   taskId: string;
+  projectId?: string;
   requestId: string;
   requestSourceSessionId?: string | null;
   owner?: string | null;
   summary?: string | null;
 };
 export type WorkbenchView = {
-  ledger: { revision: number; generation: number; active: MainTask | null };
+  ledger: {
+    revision: number;
+    generation: number;
+    capacity: number;
+    activeCount: number;
+    queueCount: number;
+    active: MainTask | null;
+    activeTasks: MainTask[];
+  };
+  selectedTaskId?: string | null;
   document: TaskDocument | null;
   recovery?: RecoveryView | null;
   dispatchActive?: boolean;
@@ -509,8 +512,28 @@ export function latestAttempts(events: AttemptEvent[]): AttemptEvent[] {
 export const TEAM_MAX_REPLY_ROUNDS = 4;
 export const TEAM_REPLY_MAX_BYTES = 1024;
 export const MANUAL_RECONCILIATION_BASIS_MAX_BYTES = 4096;
+export const MAIN_TASK_CAPACITY_MIN = 1;
+export const MAIN_TASK_CAPACITY_MAX = 64;
 export const STATUS_POLL_INTERVAL_MS = 350;
 export const STATUS_POLL_LIMIT_MS = 1_900_000;
+
+export type MainTaskCapacity = {
+  revision: number;
+  capacity: number;
+  activeCount: number;
+  queueCount: number;
+};
+
+export function mainTaskCapacityProblem(value: number): string | null {
+  if (
+    !Number.isInteger(value) ||
+    value < MAIN_TASK_CAPACITY_MIN ||
+    value > MAIN_TASK_CAPACITY_MAX
+  ) {
+    return `容量须为 ${MAIN_TASK_CAPACITY_MIN} 至 ${MAIN_TASK_CAPACITY_MAX} 的整数。`;
+  }
+  return null;
+}
 
 export type BoundSessionLike =
   | {
@@ -714,13 +737,15 @@ export function teamDispatchBlocker(
   if (!isReservation(active.phase)) {
     return "只有尚未派发的预留任务才能自动拆解并派发。";
   }
-  if (view.dispatchActive) return "当前已有派发正在进行，请等待它结束。";
+  if (active.dispatchActive || view.dispatchActive) {
+    return "当前已有派发正在进行，请等待它结束。";
+  }
   if (document.events.length > 0) {
     return "任务已有执行记录，不会再次自动拆解或用旧入口重发。";
   }
   if (
     document.plan.taskId !== active.taskId ||
-    document.plan.generation !== view.ledger.generation ||
+    document.plan.generation !== active.generation ||
     document.plan.projectId !== active.projectId
   ) {
     return "任务计划与当前任务不匹配，请刷新后核对。";
@@ -754,7 +779,7 @@ export function teamReplyBlocker(
   }
   if (
     document.plan.taskId !== active.taskId ||
-    document.plan.generation !== view.ledger.generation ||
+    document.plan.generation !== active.generation ||
     document.plan.projectId !== active.projectId
   ) {
     return "任务计划与当前任务不匹配，请刷新后核对。";
@@ -765,7 +790,7 @@ export function teamReplyBlocker(
   if (active.recoveryRequired || active.phase === "recoveryRequired") {
     return "任务正在恢复核实中；请先核实并安全接回，再回复所问步骤。";
   }
-  if (view.dispatchActive) {
+  if (active.dispatchActive || view.dispatchActive) {
     return "当前派发仍在进行，请等待这一步结束后再回复。";
   }
   if (active.phase !== "waitingInput" && active.phase !== "recoveredReserved") {
@@ -821,7 +846,7 @@ export function teamContinueBlocker(
   }
   if (
     document.plan.taskId !== active.taskId ||
-    document.plan.generation !== view.ledger.generation ||
+    document.plan.generation !== active.generation ||
     document.plan.projectId !== active.projectId
   ) {
     return "任务计划与当前任务不匹配，请刷新后核对。";
@@ -835,7 +860,7 @@ export function teamContinueBlocker(
   if (hasUnresolvedExternalReceipt(document)) {
     return "任务仍有待核实外部回执；请先在原回执下登记人工核实，再继续自动协作。";
   }
-  if (view.dispatchActive) {
+  if (active.dispatchActive || view.dispatchActive) {
     return "当前已有派发正在进行，请等待它结束。";
   }
   if (!sameBoundTeamSession(view, currentSession)) {

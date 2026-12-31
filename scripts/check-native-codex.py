@@ -1598,11 +1598,16 @@ class WindowsTeamCodexFixture(ResponsesFixture):
 
 
 def check_team_fixture_calls(calls):
+    source_calls = [call for call in calls if call.get("goal") == SOURCE_PLAN_GOAL]
+    second_calls = [call for call in calls if call.get("goal") == SECOND_PROJECT_GOAL]
+    if len(source_calls) + len(second_calls) != len(calls):
+        goals = [call.get("goal") for call in calls]
+        raise RuntimeError(f"Unexpected team fixture goals: {goals!r}")
     expected_steps = ["planner", "agent-1", "team-reviewer", "team-reviewer"]
-    actual_steps = [call["stepId"] for call in calls]
+    actual_steps = [call["stepId"] for call in source_calls]
     if actual_steps != expected_steps:
         raise RuntimeError(f"Automatic team CLI calls differed from the expected retry-only review: {actual_steps!r}")
-    planner, agent, first_review, retry_review = calls
+    planner, agent, first_review, retry_review = source_calls
     if (
         planner["returnedStatus"] != "ready"
         or agent["returnedStatus"] != "ready"
@@ -1632,6 +1637,28 @@ def check_team_fixture_calls(calls):
         or retry_review["dispatchId"] == first_review["dispatchId"]
     ):
         raise RuntimeError(f"Retried reviewer fixture did not receive only the new complete report and reply: {retry_review!r}")
+    second_steps = [call["stepId"] for call in second_calls]
+    if second_steps != ["planner", "agent-1", "team-reviewer"]:
+        raise RuntimeError(
+            f"Second project team CLI calls differed from the expected independent flow: {second_steps!r}"
+        )
+    second_planner, second_agent, second_review = second_calls
+    if (
+        second_planner["returnedStatus"] != "ready"
+        or second_agent["returnedStatus"] != "ready"
+        or second_review["returnedStatus"] != "blocked"
+        or second_review["canPass"] is not None
+        or second_review["diagnosticRequired"] is not None
+        or second_review["pendingCount"] != 0
+        or second_review["blockerCount"] != 0
+        or second_review["latestReportIndex"] is not None
+        or second_review["historyCount"] != 0
+        or second_review["qaCount"] != 0
+        or second_review["replyCount"] != 0
+    ):
+        raise RuntimeError(
+            f"Second project team fixture did not remain independent of diagnostic review: {second_review!r}"
+        )
 
 
 def print_desktop_team_failure(root, cli_name, model):
@@ -1683,13 +1710,20 @@ def print_desktop_team_failure(root, cli_name, model):
             continue
 
 
-def register_desktop_fixture_project(root, project):
-    canonical = str(project)
-    prefix = "\\\\?\\"
-    if not canonical.startswith(prefix):
-        canonical = prefix + canonical
+def register_desktop_fixture_project(root, project, extra_projects=()):
+    projects = []
+    for candidate in (project, *extra_projects):
+        canonical = str(candidate)
+        prefix = "\\\\?\\"
+        if not canonical.startswith(prefix):
+            canonical = prefix + canonical
+        projects.append({
+            "id": canonical,
+            "path": canonical,
+            "name": candidate.name,
+        })
     (root / "agentterm-projects.json").write_text(json.dumps({
-        "schema": 1, "projects": [{"id": canonical, "path": canonical, "name": project.name}],
+        "schema": 1, "projects": projects,
     }), encoding="utf-8")
     (root / "agentterm-projects.json.lock").touch()
 
@@ -1745,6 +1779,11 @@ SOURCE_PLAN_SCOPE = "Constant expression through isolated local gateway"
 MANUAL_PLAN_GOAL = "Verify manual read-only task plan"
 MANUAL_PLAN_SCOPE = "Constant expression through isolated local gateway"
 SOURCE_PLAN_GOAL = "Verify Teambition read-only query evidence"
+SECOND_PROJECT_GOAL = "Verify second project active task"
+SECOND_PROJECT_SCOPE = "Second project independent reserved work"
+QUEUED_FIRST_GOAL = "Verify FIFO queued task one"
+QUEUED_SECOND_GOAL = "Verify FIFO queued task two"
+QUEUED_PROMOTION_SCOPE = "Queue promotion explicit"
 REPORT_CONCLUSION = "Synthetic manual conclusion based on the retained evidence"
 REPORT_LIMIT_ONE = "Synthetic limit one"
 REPORT_LIMIT_TWO = "Synthetic limit two"
@@ -1788,6 +1827,7 @@ def build_team_fixture_report(prompt, server):
         raise RuntimeError(f"Unexpected team contract: {contract!r}")
     report = dict(contract)
     report.pop("assignments", None)
+    goal = materials.get("goal")
     diagnostics = materials.get("diagnosticReview")
     latest_report = diagnostics.get("latestReport") if diagnostics else None
     pending_items = latest_report.get("pendingItems", []) if latest_report else []
@@ -1799,6 +1839,26 @@ def build_team_fixture_report(prompt, server):
     if step == "planner":
         if diagnostics is not None:
             raise RuntimeError("Planner prompt unexpectedly contained diagnosticReview")
+        if goal in (SOURCE_PLAN_GOAL, SECOND_PROJECT_GOAL):
+            try:
+                server.team_parallel_barrier.wait(240)
+            except BrokenBarrierError as error:
+                raise RuntimeError(
+                    "Team planner barrier was interrupted before both projects arrived"
+                ) from error
+            reached = getattr(server, "team_barrier_reached", None)
+            release = getattr(server, "team_release_path", None)
+            if reached is None or release is None:
+                raise RuntimeError("Team planner barrier paths were unavailable")
+            reached.touch(exist_ok=True)
+            deadline = time.monotonic() + 120
+            while not release.exists():
+                if time.monotonic() >= deadline:
+                    raise RuntimeError(
+                        "Team planner barrier was not released by the installed probe"
+                    )
+                time.sleep(0.1)
+            server.team_parallel_released.set()
         report["status"] = "ready"
         report["assignments"] = [{
             "title": "核对最新排障报告与原生查询证据",
@@ -1812,24 +1872,33 @@ def build_team_fixture_report(prompt, server):
         report["status"] = "ready"
         report["summary"] = "已完成排障报告与原生查询证据核对，等待独立最终审查。"
     else:
-        if not diagnostics or diagnostic_required is not True or not isinstance(can_pass, bool):
-            raise RuntimeError("Final reviewer prompt lacked diagnosticReview backendGate")
-        reply_answers = [
-            item for item in qa_history
-            if item.get("stepId") == "team-reviewer" and item.get("answer") == TEAM_REVIEW_REPLY
-        ]
-        if can_pass is False:
-            if not pending_items or not blockers or reply_answers:
-                raise RuntimeError("Initial reviewer fixture did not receive the pending report gate")
-            # Deliberately misreport pass; the backend must force this to blocked.
-            report["status"] = "pass"
-            report["summary"] = "CLI 误报通过：忽略尚未清理的待核实事项与后端门禁。"
+        if goal == SECOND_PROJECT_GOAL:
+            if diagnostics is not None or diagnostic_required is not None or can_pass is not None:
+                raise RuntimeError(
+                    "Second project reviewer unexpectedly contained a diagnostic gate"
+                )
+            report["status"] = "blocked"
+            report["summary"] = "第二项目独立团队审查等待补充验收材料。"
         else:
-            if pending_items or blockers or len(reply_answers) != 1:
-                raise RuntimeError("Retried reviewer fixture did not receive the complete report and reply")
-            report["status"] = "pass"
-            report["summary"] = TEAM_REVIEW_PASS_SUMMARY
+            if not diagnostics or diagnostic_required is not True or not isinstance(can_pass, bool):
+                raise RuntimeError("Final reviewer prompt lacked diagnosticReview backendGate")
+            reply_answers = [
+                item for item in qa_history
+                if item.get("stepId") == "team-reviewer" and item.get("answer") == TEAM_REVIEW_REPLY
+            ]
+            if can_pass is False:
+                if not pending_items or not blockers or reply_answers:
+                    raise RuntimeError("Initial reviewer fixture did not receive the pending report gate")
+                # Deliberately misreport pass; the backend must force this to blocked.
+                report["status"] = "pass"
+                report["summary"] = "CLI 误报通过：忽略尚未清理的待核实事项与后端门禁。"
+            else:
+                if pending_items or blockers or len(reply_answers) != 1:
+                    raise RuntimeError("Retried reviewer fixture did not receive the complete report and reply")
+                report["status"] = "pass"
+                report["summary"] = TEAM_REVIEW_PASS_SUMMARY
     server.team_calls.append({
+        "goal": goal,
         "stepId": step,
         "dispatchId": contract["dispatch_id"],
         "returnedStatus": report["status"],
@@ -1936,6 +2005,26 @@ def decode_ledger_field(value):
     return raw.decode("utf-8")
 
 
+def decode_ledger_queue(value):
+    if not value:
+        return []
+    queue = []
+    for entry in value.split(","):
+        fields = entry.split(".")
+        if len(fields) not in (4, 5):
+            raise RuntimeError("Task ledger queue entry shape was unexpected")
+        try:
+            queue.append({
+                "taskId": decode_ledger_field(fields[0]),
+                "projectId": decode_ledger_field(fields[1]),
+                "requestId": decode_ledger_field(fields[2]),
+                "summary": decode_ledger_field(fields[3]),
+            })
+        except ValueError as error:
+            raise RuntimeError("Task ledger queue entry was invalid") from error
+    return queue
+
+
 LEDGER_PHASES = {
     "reserved",
     "recoveredReserved",
@@ -1975,39 +2064,90 @@ def parse_ledger_record(fields, header_version):
             )
         active = fields[4]
         if not active:
-            return {"revision": revision, "phase": "idle", "task": None}
+            return {
+                "revision": revision,
+                "capacity": capacity,
+                "active": [],
+                "queue": decode_ledger_queue(fields[5]),
+                "phase": "idle",
+                "task": None,
+            }
         slots = active.split(",")
-        if len(slots) != 1:
+        if not slots or len(slots) > capacity:
             raise RuntimeError(
-                f"Task ledger v3 record expected exactly one active slot, found {len(slots)}"
+                f"Task ledger v3 record active slots exceeded capacity {capacity}: found {len(slots)}"
             )
-        slot = slots[0].split(".")
-        if len(slot) != 5:
-            raise RuntimeError("Task ledger v3 active slot shape was unexpected")
-        if slot[0] not in LEDGER_PHASES:
-            raise RuntimeError(f"Task ledger v3 active slot phase was unexpected: {slot[0]!r}")
-        try:
-            generation = int(slot[4])
-            task = decode_ledger_field(slot[1])
-        except ValueError as error:
-            raise RuntimeError("Task ledger v3 active slot was invalid") from error
-        if generation <= 0:
-            raise RuntimeError("Task ledger v3 active slot generation was invalid")
-        if not task:
-            raise RuntimeError("Task ledger v3 active slot task id was invalid")
-        return {"revision": revision, "phase": slot[0], "task": task}
+        parsed_slots = []
+        for raw_slot in slots:
+            slot = raw_slot.split(".")
+            if len(slot) != 5:
+                raise RuntimeError("Task ledger v3 active slot shape was unexpected")
+            if slot[0] not in LEDGER_PHASES:
+                raise RuntimeError(f"Task ledger v3 active slot phase was unexpected: {slot[0]!r}")
+            try:
+                generation = int(slot[4])
+                task = decode_ledger_field(slot[1])
+            except ValueError as error:
+                raise RuntimeError("Task ledger v3 active slot was invalid") from error
+            if generation <= 0:
+                raise RuntimeError("Task ledger v3 active slot generation was invalid")
+            if not task:
+                raise RuntimeError("Task ledger v3 active slot task id was invalid")
+            parsed_slots.append({
+                "phase": slot[0],
+                "task": task,
+                "projectId": decode_ledger_field(slot[2]),
+                "ownerId": decode_ledger_field(slot[3]),
+                "generation": generation,
+            })
+        return {
+            "revision": revision,
+            "capacity": capacity,
+            "active": parsed_slots,
+            "queue": decode_ledger_queue(fields[5]),
+            "phase": parsed_slots[0]["phase"],
+            "task": parsed_slots[0]["task"],
+        }
     if len(fields) != 8 or fields[0] == "v3" or not fields[0].isdigit():
         raise RuntimeError("Task ledger legacy record shape was unexpected")
     if fields[2] != "idle" and fields[2] not in LEDGER_PHASES:
         raise RuntimeError(f"Task ledger legacy record phase was unexpected: {fields[2]!r}")
     return {
         "revision": int(fields[0]),
+        "capacity": 1,
+        "active": (
+            [{
+                "phase": fields[2],
+                "task": decode_ledger_field(fields[3]) if fields[2] != "idle" else None,
+                "projectId": decode_ledger_field(fields[4]) if fields[2] != "idle" else None,
+                "ownerId": decode_ledger_field(fields[5]) if fields[2] != "idle" else None,
+                "generation": int(fields[1]),
+            }]
+            if fields[2] != "idle"
+            else []
+        ),
+        "queue": decode_ledger_queue(fields[6]),
         "phase": fields[2],
         "task": decode_ledger_field(fields[3]) if fields[2] != "idle" else None,
     }
 
 
-def check_task_documents(root, project, cli_name):
+def ledger_slot(record, task_id):
+    return next(
+        (slot for slot in record["active"] if slot["task"] == task_id),
+        None,
+    )
+
+
+def ledger_active_ids(record):
+    return {slot["task"] for slot in record["active"]}
+
+
+def ledger_queue_ids(record):
+    return [item["taskId"] for item in record["queue"]]
+
+
+def check_task_documents(root, project, second_project, cli_name):
     ledger_path = root / "agentterm-main-task-ledger.log"
     ledger_lines = ledger_path.read_text(encoding="utf-8").splitlines()
     if not ledger_lines:
@@ -2018,28 +2158,290 @@ def check_task_documents(root, project, cli_name):
         if not line:
             continue
         ledger_records.append(parse_ledger_record(line.split("\t"), header_version))
-    if [record["phase"] for record in ledger_records[:3]] != ["reserved", "idle", "reserved"]:
-        raise RuntimeError("Task ledger did not record manual, cancelled, and source reservations")
-    if not ledger_records[0]["task"] or ledger_records[0]["task"].startswith("teambition-plan:"):
-        raise RuntimeError("Existing manual plan entry was not reserved through the ordinary path")
-    if not ledger_records[2]["task"] or not ledger_records[2]["task"].startswith("teambition-plan:"):
-        raise RuntimeError("Source plan was not reserved with the dedicated task identity")
-    if any(record["phase"] == "idle" for record in ledger_records[3:-1]):
-        raise RuntimeError("Automatic team flow released the source task before manual confirmation")
-    if ledger_records[-1]["phase"] != "idle" or ledger_records[-1]["task"] is not None:
-        raise RuntimeError("Manual completion did not release the source task exactly once")
-    if ledger_records[-2]["phase"] != "waitingInput":
-        raise RuntimeError("Automatic team flow did not stop in waitingInput before manual confirmation")
-    if ledger_records[-1]["revision"] != ledger_records[-2]["revision"] + 1:
-        raise RuntimeError("Manual completion did not release from the final waiting ledger revision")
-    if any(
-        record["task"] != ledger_records[2]["task"]
-        for record in ledger_records[2:-1]
+    if not ledger_records:
+        raise RuntimeError("Task ledger had no state records")
+    registered = json.loads(
+        (root / "agentterm-projects.json").read_text(encoding="utf-8")
+    )
+    registered_by_name = {
+        item["name"]: item["id"] for item in registered["projects"]
+    }
+    project_id = registered_by_name[project.name]
+    second_project_id = registered_by_name[second_project.name]
+    if Path(project_id.removeprefix("\\\\?\\")).resolve() != project.resolve():
+        raise RuntimeError("First project registration did not bind the expected directory")
+    if (
+        Path(second_project_id.removeprefix("\\\\?\\")).resolve()
+        != second_project.resolve()
     ):
-        raise RuntimeError("Automatic team flow changed the active task identity")
-    source_phases = {record["phase"] for record in ledger_records[3:-1]}
+        raise RuntimeError("Second project registration did not bind the expected directory")
+    if any(
+        record["revision"] != index + 1
+        for index, record in enumerate(ledger_records)
+    ):
+        raise RuntimeError("Task ledger revisions were not contiguous")
+
+    manual_index = next(
+        (
+            index
+            for index, record in enumerate(ledger_records)
+            if len(record["active"]) == 1
+            and not record["active"][0]["task"].startswith("teambition-plan:")
+        ),
+        None,
+    )
+    if manual_index is None:
+        raise RuntimeError("Existing manual plan entry was not reserved through the ordinary path")
+    manual_record = ledger_records[manual_index]
+    manual_slot = manual_record["active"][0]
+    manual_task = manual_slot["task"]
+    if manual_slot["phase"] != "reserved":
+        raise RuntimeError("Manual plan entry did not start from a reserved phase")
+    if manual_slot["projectId"] != project_id:
+        raise RuntimeError("Manual plan entry did not bind the first project")
+    manual_cancel_index = next(
+        (
+            index
+            for index in range(manual_index + 1, len(ledger_records))
+            if not ledger_records[index]["active"]
+        ),
+        None,
+    )
+    if manual_cancel_index is None:
+        raise RuntimeError("Manual reservation was not cancelled through the ordinary path")
+
+    source_index = next(
+        (
+            index
+            for index, record in enumerate(ledger_records)
+            if any(
+                slot["task"].startswith("teambition-plan:")
+                for slot in record["active"]
+            )
+        ),
+        None,
+    )
+    if source_index is None:
+        raise RuntimeError("Source plan was not reserved with the dedicated task identity")
+    source_record = ledger_records[source_index]
+    source_slot = next(
+        slot
+        for slot in source_record["active"]
+        if slot["task"].startswith("teambition-plan:")
+    )
+    source_task = source_slot["task"]
+    if source_slot["phase"] != "reserved":
+        raise RuntimeError("Source plan did not start from a reserved phase")
+    if source_slot["projectId"] != project_id:
+        raise RuntimeError("Source plan did not bind the first project")
+
+    second_index, second_slot = next(
+        (
+            (index, slot)
+            for index in range(source_index + 1, len(ledger_records))
+            for slot in ledger_records[index]["active"]
+            if slot["projectId"] == second_project_id
+        ),
+        (None, None),
+    )
+    if second_index is None or second_slot is None:
+        raise RuntimeError("Second project did not occupy a second active slot")
+    second_task = second_slot["task"]
+    if len(ledger_records[second_index]["active"]) != 2:
+        raise RuntimeError("Second project task did not coexist with the source task")
+
+    queue_two_index = next(
+        (
+            index
+            for index in range(second_index + 1, len(ledger_records))
+            if len(ledger_records[index]["queue"]) >= 2
+        ),
+        None,
+    )
+    if queue_two_index is None:
+        raise RuntimeError("Two queued tasks were not retained in FIFO order")
+    queued_first, queued_second = ledger_records[queue_two_index]["queue"][:2]
+    if (
+        queued_first["projectId"] != second_project_id
+        or queued_second["projectId"] != second_project_id
+        or queued_first["summary"] != QUEUED_FIRST_GOAL
+        or queued_second["summary"] != QUEUED_SECOND_GOAL
+    ):
+        raise RuntimeError("FIFO queue identity, summary, or project was not preserved")
+
+    capacity_three_index = next(
+        (
+            index
+            for index in range(queue_two_index + 1, len(ledger_records))
+            if ledger_records[index]["capacity"] == 3
+        ),
+        None,
+    )
+    if capacity_three_index is None:
+        raise RuntimeError("Capacity did not increase while two tasks remained active")
+    capacity_three = ledger_records[capacity_three_index]
+    if (
+        len(capacity_three["active"]) != 2
+        or ledger_queue_ids(capacity_three)
+        != [queued_first["taskId"], queued_second["taskId"]]
+    ):
+        raise RuntimeError("Capacity increase automatically promoted a queued task")
+    capacity_restored_index = next(
+        (
+            index
+            for index in range(capacity_three_index + 1, len(ledger_records))
+            if ledger_records[index]["capacity"] == 2
+        ),
+        None,
+    )
+    if capacity_restored_index is None:
+        raise RuntimeError("Capacity did not return to 2 after the probe")
+    if len(ledger_records[capacity_restored_index]["queue"]) != 2:
+        raise RuntimeError("Capacity restoration changed FIFO queue order")
+
+    source_release_index = next(
+        (
+            index
+            for index in range(second_index + 1, len(ledger_records))
+            if ledger_slot(ledger_records[index], source_task) is None
+        ),
+        None,
+    )
+    if source_release_index is None:
+        raise RuntimeError("Automatic team flow did not release the source task on manual confirmation")
+    source_release = ledger_records[source_release_index]
+    if (
+        not ledger_slot(source_release, second_task)
+        or ledger_queue_ids(source_release)
+        != [queued_first["taskId"], queued_second["taskId"]]
+    ):
+        raise RuntimeError("Releasing one slot disturbed the other task or FIFO queue")
+
+    if not any(
+        ledger_slot(record, source_task) is not None
+        and ledger_slot(record, source_task)["phase"] in ("running", "verifying")
+        and ledger_slot(record, second_task) is not None
+        and ledger_slot(record, second_task)["phase"] in ("running", "verifying")
+        for record in ledger_records[second_index:source_release_index]
+    ):
+        raise RuntimeError(
+            "Two different project tasks were never concurrently running in the shared ledger"
+        )
+
+    source_phase_records = [
+        ledger_records[index]
+        for index in range(source_index, source_release_index)
+        if ledger_slot(ledger_records[index], source_task) is not None
+    ]
+    source_phases = {
+        ledger_slot(record, source_task)["phase"]
+        for record in source_phase_records
+    }
     if not {"running", "verifying", "waitingInput"}.issubset(source_phases):
         raise RuntimeError(f"Automatic team ledger phases were incomplete: {source_phases!r}")
+    source_waiting_index = max(
+        index
+        for index in range(source_index, source_release_index)
+        if ledger_slot(ledger_records[index], source_task)
+        and ledger_slot(ledger_records[index], source_task)["phase"] == "waitingInput"
+    )
+    source_waiting_revision = ledger_records[source_waiting_index]["revision"]
+    if ledger_slot(ledger_records[source_waiting_index], second_task) is None:
+        raise RuntimeError("Source team progress disturbed the second project task")
+    if source_release["revision"] != source_waiting_revision + 1:
+        raise RuntimeError("Manual completion did not release from the final waiting revision")
+
+    second_release_index = next(
+        (
+            index
+            for index in range(source_release_index + 1, len(ledger_records))
+            if ledger_slot(ledger_records[index], second_task) is None
+        ),
+        None,
+    )
+    if second_release_index is None:
+        raise RuntimeError("Second project task was not manually ended after the source release")
+    second_release = ledger_records[second_release_index]
+    if (
+        second_release["active"]
+        or ledger_queue_ids(second_release)
+        != [queued_first["taskId"], queued_second["taskId"]]
+    ):
+        raise RuntimeError("Releasing the second active slot auto-promoted or disturbed the queue")
+    second_phase_records = [
+        ledger_records[index]
+        for index in range(second_index, second_release_index)
+        if ledger_slot(ledger_records[index], second_task) is not None
+    ]
+    second_phases = {
+        ledger_slot(record, second_task)["phase"]
+        for record in second_phase_records
+    }
+    if not {"running", "verifying", "waitingInput"}.issubset(second_phases):
+        raise RuntimeError(
+            f"Second project team ledger phases were incomplete: {second_phases!r}"
+        )
+    second_waiting_index = max(
+        index
+        for index in range(second_index, second_release_index)
+        if ledger_slot(ledger_records[index], second_task)
+        and ledger_slot(ledger_records[index], second_task)["phase"] == "waitingInput"
+    )
+    second_waiting_revision = ledger_records[second_waiting_index]["revision"]
+    if second_release["revision"] != second_waiting_revision + 1:
+        raise RuntimeError("Manual end did not release from the second task's final waiting revision")
+
+    first_queue_shrink_index = next(
+        (
+            index
+            for index in range(second_release_index + 1, len(ledger_records))
+            if len(ledger_records[index]["queue"]) < 2
+        ),
+        None,
+    )
+    if first_queue_shrink_index is None:
+        raise RuntimeError("Explicit FIFO promotion did not consume the first queued task")
+    promoted_record = ledger_records[first_queue_shrink_index]
+    if (
+        not ledger_slot(promoted_record, queued_first["taskId"])
+        or ledger_queue_ids(promoted_record) != [queued_second["taskId"]]
+    ):
+        raise RuntimeError("Explicit promotion skipped FIFO or consumed more than one item")
+    if len(promoted_record["active"]) != 1:
+        raise RuntimeError("Explicit promotion did not fill exactly one released slot")
+
+    promoted_cancel_index = next(
+        (
+            index
+            for index in range(first_queue_shrink_index + 1, len(ledger_records))
+            if ledger_slot(ledger_records[index], queued_first["taskId"]) is None
+        ),
+        None,
+    )
+    if promoted_cancel_index is None:
+        raise RuntimeError("Promoted queued task was not cancelled after acceptance")
+    if (
+        ledger_records[promoted_cancel_index]["active"]
+        or ledger_queue_ids(ledger_records[promoted_cancel_index])
+        != [queued_second["taskId"]]
+    ):
+        raise RuntimeError("Cancelling the promoted task disturbed the remaining FIFO item")
+    final_index = next(
+        (
+            index
+            for index in range(promoted_cancel_index + 1, len(ledger_records))
+            if not ledger_records[index]["active"]
+            and not ledger_records[index]["queue"]
+        ),
+        None,
+    )
+    if final_index is None:
+        raise RuntimeError("Remaining queued task was not cancelled through the queue entry")
+    final_record = ledger_records[final_index]
+    if final_record["capacity"] != 2:
+        raise RuntimeError("Installed desktop did not keep main-task capacity 2 after restart")
+    if final_record["phase"] != "idle" or final_record["task"] is not None:
+        raise RuntimeError("Final task ledger state was not idle")
 
     documents = []
     for path in root.glob("agentterm-task-*.log"):
@@ -2054,8 +2456,10 @@ def check_task_documents(root, project, cli_name):
             current = record["document"]
         if current is not None:
             documents.append((path, current))
-    if len(documents) != 2:
-        raise RuntimeError(f"Expected one manual and one source task document, found {len(documents)}")
+    if len(documents) != 4:
+        raise RuntimeError(
+            f"Expected manual, source, second-project, and promoted documents, found {len(documents)}"
+        )
     manual_documents = [
         (path, document) for path, document in documents
         if document.get("source") is None
@@ -2065,23 +2469,122 @@ def check_task_documents(root, project, cli_name):
     if len(manual_documents) != 1 or manual_documents[0][1]["artifacts"]:
         raise RuntimeError("Manual plan entry document was not retained without data artifacts")
     manual_path, manual_document = manual_documents[0]
-    if manual_document["plan"]["taskId"] != ledger_records[0]["task"]:
+    if manual_document["plan"]["taskId"] != manual_task:
         raise RuntimeError("Manual plan entry document did not match the ordinary task ledger identity")
     if manual_document.get("manualDecisions"):
         raise RuntimeError("Cancelled manual reservation unexpectedly recorded a manual release decision")
     expected_manual_name = (
-        f"agentterm-task-{sha256(ledger_records[0]['task'].encode('utf-8')).hexdigest()}-"
+        f"agentterm-task-{sha256(manual_task.encode('utf-8')).hexdigest()}-"
         f"{manual_document['plan']['generation']}.log"
     )
     if manual_path.name != expected_manual_name:
         raise RuntimeError("Manual plan document filename did not bind its task and generation")
+    second_project_documents = [
+        (path, document) for path, document in documents
+        if document["plan"]["goal"] == SECOND_PROJECT_GOAL
+    ]
+    if len(second_project_documents) != 1:
+        raise RuntimeError("Second project active task document was missing or duplicated")
+    _, second_document = second_project_documents[0]
+    if (
+        second_document["plan"]["taskId"] != second_task
+        or second_document["plan"]["projectId"] != second_project_id
+        or second_document["plan"]["scope"] != SECOND_PROJECT_SCOPE
+        or second_document["artifacts"]
+        or second_document.get("evidence") is not None
+    ):
+        raise RuntimeError("Second project task document was not independent of data artifacts")
+    second_team_events = [
+        event for event in second_document.get("events", [])
+        if event.get("team") is not None
+    ]
+    expected_second_team_events = [
+        ("planner", "running"),
+        ("planner", "reported"),
+        ("agent-1", "running"),
+        ("agent-1", "reported"),
+        ("team-reviewer", "running"),
+        ("team-reviewer", "blocked"),
+    ]
+    if [
+        (event.get("stepId"), event.get("state"))
+        for event in second_team_events
+    ] != expected_second_team_events:
+        raise RuntimeError(
+            "Second project team event chain was unexpected: "
+            f"{[(event.get('stepId'), event.get('state')) for event in second_team_events]!r}"
+        )
+    if len(second_team_events[1]["team"].get("assignments", [])) != 1:
+        raise RuntimeError("Second project planner did not persist its single ordered assignment")
+    second_session_hashes = []
+    for event in (second_team_events[1], second_team_events[3], second_team_events[5]):
+        session_hash = event["team"].get("sessionHash", "")
+        if len(session_hash) != 64 or any(ch not in "0123456789abcdef" for ch in session_hash):
+            raise RuntimeError("Second project team result retained an invalid session identity")
+        second_session_hashes.append(session_hash)
+    if len(set(second_session_hashes)) != 3:
+        raise RuntimeError("Second project team roles did not use fresh isolated sessions")
+    second_decisions = second_document.get("manualDecisions", [])
+    if len(second_decisions) != 1:
+        raise RuntimeError(
+            f"Expected one second-project manual end decision, found {len(second_decisions)}"
+        )
+    second_decision = second_decisions[0]
+    second_decision_identity = {
+        "taskId": second_decision.get("taskId"),
+        "generation": second_decision.get("generation"),
+        "projectId": second_decision.get("projectId"),
+        "kind": second_decision.get("kind"),
+        "documentRevision": second_decision.get("documentRevision"),
+        "ledgerRevision": second_decision.get("ledgerRevision"),
+        "decidedAtMs": second_decision.get("decidedAtMs"),
+        "evidence": None,
+        "artifactBinding": None,
+    }
+    expected_second_decision_id = sha256(
+        json.dumps(
+            second_decision_identity,
+            ensure_ascii=False,
+            separators=(",", ":"),
+        ).encode("utf-8")
+    ).hexdigest()
+    if (
+        second_decision.get("kind") != "manualEnd"
+        or second_decision.get("taskId") != second_task
+        or second_decision.get("generation") != second_document["plan"]["generation"]
+        or second_decision.get("projectId") != second_project_id
+        or second_decision.get("documentRevision") != second_document["revision"] - 1
+        or second_decision.get("ledgerRevision") != second_waiting_revision
+        or not isinstance(second_decision.get("decidedAtMs"), int)
+        or second_decision["decidedAtMs"] <= 0
+        or second_decision.get("evidence") is not None
+        or second_decision.get("artifactBinding") is not None
+        or second_decision.get("decisionId") != expected_second_decision_id
+    ):
+        raise RuntimeError(
+            "Second project manual end decision did not bind its task, project, and ledger revision"
+        )
+    promoted_documents = [
+        (path, document) for path, document in documents
+        if document["plan"]["goal"] == QUEUED_FIRST_GOAL
+    ]
+    if len(promoted_documents) != 1:
+        raise RuntimeError("Promoted FIFO task document was missing or duplicated")
+    _, promoted_document = promoted_documents[0]
+    if (
+        promoted_document["plan"]["taskId"] != queued_first["taskId"]
+        or promoted_document["plan"]["projectId"] != second_project_id
+        or promoted_document["plan"]["scope"] != QUEUED_PROMOTION_SCOPE
+        or promoted_document["artifacts"]
+        or promoted_document["events"]
+        or promoted_document.get("manualDecisions")
+    ):
+        raise RuntimeError("Promoted FIFO document did not bind the explicit user plan")
     source_documents = [(path, document) for path, document in documents if document.get("source")]
     if len(source_documents) != 1:
         raise RuntimeError(f"Expected one source-bound task document, found {len(source_documents)}")
     document_path, document = source_documents[0]
     source = document["source"]
-    registered = json.loads((root / "agentterm-projects.json").read_text(encoding="utf-8"))
-    project_id = registered["projects"][0]["id"]
     if (
         source["sourceSystem"],
         source["sourceOrganizationId"],
@@ -2115,7 +2618,7 @@ def check_task_documents(root, project, cli_name):
     expected_task_id = "teambition-plan:" + sha256(
         f"teambition-plan\0{source['boardTaskId']}".encode("utf-8")
     ).hexdigest()
-    if ledger_records[2]["task"] != expected_task_id or plan["taskId"] != expected_task_id:
+    if source_task != expected_task_id or plan["taskId"] != expected_task_id:
         raise RuntimeError("Source reservation task identity did not bind the imported board task")
     expected_source_name = (
         f"agentterm-task-{sha256(expected_task_id.encode('utf-8')).hexdigest()}-"
@@ -2368,7 +2871,7 @@ def check_task_documents(root, project, cli_name):
         or decision.get("generation") != plan["generation"]
         or decision.get("projectId") != project_id
         or decision.get("documentRevision") != document["revision"] - 1
-        or decision.get("ledgerRevision") != ledger_records[-2]["revision"]
+        or decision.get("ledgerRevision") != source_waiting_revision
         or not isinstance(decision.get("decidedAtMs"), int)
         or decision["decidedAtMs"] <= 0
         or len(decision_id) != 64
@@ -2404,7 +2907,9 @@ def desktop_team_binaries():
     return tuple(paths)
 
 
-def prepare_desktop_team_env(root, project, fixture_dir, cli_name, claude_bin, codex_bin, port):
+def prepare_desktop_team_env(
+    root, project, fixture_dir, cli_name, claude_bin, codex_bin, port, extra_projects=()
+):
     env = {
         key: value for key, value in os.environ.items()
         if not key.startswith(("ANTHROPIC_", "CLAUDE_CODE_", "OPENAI_", "CODEX_"))
@@ -2433,12 +2938,17 @@ def prepare_desktop_team_env(root, project, fixture_dir, cli_name, claude_bin, c
         config = root / "claude-config"
         config.mkdir()
         fixture_key = "agentterm-loopback-fixture"
-        project_path = project.resolve().as_posix().removeprefix("//?/")
+        trusted_projects = {
+            candidate.resolve().as_posix().removeprefix("//?/"): {
+                "hasTrustDialogAccepted": True,
+            }
+            for candidate in (project, *extra_projects)
+        }
         onboarding = json.dumps({
             "hasCompletedOnboarding": True,
             "theme": "dark",
             "customApiKeyResponses": {"approved": [fixture_key[-20:]], "rejected": []},
-            "projects": {project_path: {"hasTrustDialogAccepted": True}},
+            "projects": trusted_projects,
         })
         for directory in (home, config):
             (directory / ".claude.json").write_text(onboarding, encoding="utf-8")
@@ -2455,7 +2965,9 @@ def prepare_desktop_team_env(root, project, fixture_dir, cli_name, claude_bin, c
     elif cli_name == "codex":
         codex_home = root / "codex-home"
         codex_home.mkdir()
-        write_desktop_codex_config(codex_home, project, port)
+        write_desktop_codex_config(
+            codex_home, project, port, extra_projects=extra_projects
+        )
         env.update(
             CODEX_HOME=str(codex_home),
             CODEX_APP_SERVER_DISABLE_MANAGED_CONFIG="1",
@@ -2468,17 +2980,31 @@ def prepare_desktop_team_env(root, project, fixture_dir, cli_name, claude_bin, c
 def check_desktop_data_for_cli(base_root, cli_name, claude_bin, codex_bin, gateway):
     root = base_root / cli_name
     project = root / "project"
+    second_project = root / "project-two"
     root.mkdir()
     project.mkdir()
+    second_project.mkdir()
     if cli_name == "codex":
         subprocess.run(["git", "init", "--quiet", str(project)], check=True)
-    register_desktop_fixture_project(root, project)
+        subprocess.run(["git", "init", "--quiet", str(second_project)], check=True)
+    register_desktop_fixture_project(root, project, (second_project,))
     fixture_dir, fixture_calls = build_teambition_fixture(root)
     fixture_type = WindowsTeamClaudeFixture if cli_name == "claude" else WindowsTeamCodexFixture
     with ThreadingHTTPServer(("127.0.0.1", 0), fixture_type) as model:
         model.team_calls, model.team_errors = [], []
+        model.team_parallel_barrier = Barrier(2)
+        model.team_parallel_released = Event()
+        model.team_barrier_reached = root / "team-planner-barrier-reached"
+        model.team_release_path = root / "release-team-planner-barrier"
         env = prepare_desktop_team_env(
-            root, project, fixture_dir, cli_name, claude_bin, codex_bin, model.server_port
+            root,
+            project,
+            fixture_dir,
+            cli_name,
+            claude_bin,
+            codex_bin,
+            model.server_port,
+            extra_projects=(second_project,),
         )
         model_thread = Thread(target=model.serve_forever)
         model_thread.start()
@@ -2488,7 +3014,7 @@ def check_desktop_data_for_cli(base_root, cli_name, claude_bin, codex_bin, gatew
                     [*desktop_probe_script(root), "-DataOnly", "-CliTool", cli_name],
                     env=env,
                     check=True,
-                    timeout=300,
+                    timeout=600,
                 )
             except subprocess.CalledProcessError as error:
                 print_desktop_team_failure(root, cli_name, model)
@@ -2516,8 +3042,12 @@ def check_desktop_data_for_cli(base_root, cli_name, claude_bin, codex_bin, gatew
             print(f"Windows {cli_name} data workbench generated six matching modeling artifacts", flush=True)
             if model.team_errors:
                 raise RuntimeError(f"Windows {cli_name} team model fixture errors: {model.team_errors!r}")
+            if not model.team_parallel_released.is_set():
+                raise RuntimeError(
+                    f"Windows {cli_name} did not run two project planners concurrently"
+                )
             check_team_fixture_calls(model.team_calls)
-            check_task_documents(root, project, cli_name)
+            check_task_documents(root, project, second_project, cli_name)
         finally:
             model.shutdown()
             model_thread.join()
@@ -2542,6 +3072,20 @@ def check_desktop_data():
             finally:
                 gateway.shutdown()
                 gateway_thread.join()
+        for cli_name in ("claude", "codex"):
+            ledger_path = base_root / cli_name / "agentterm-main-task-ledger.log"
+            lines = ledger_path.read_text(encoding="utf-8").splitlines()
+            header_version = parse_ledger_header(lines[0])
+            records = [
+                parse_ledger_record(line.split("\t"), header_version)
+                for line in lines[1:]
+                if line
+            ]
+            if not records or records[-1]["capacity"] != 2:
+                raise RuntimeError(
+                    f"Windows {cli_name} data workbench did not persist capacity 2 after restart"
+                )
+        print("Windows installed desktop verified multislot ledger parsing and persisted capacity 2", flush=True)
 
 
 def check_desktop_min_window():
@@ -2627,13 +3171,16 @@ def check_desktop_reference():
                 model_thread.join()
 
 
-def write_desktop_codex_config(codex_home, project, port):
-    project_path = str(project).removeprefix("\\\\?\\")
-    project_keys = [project_path]
-    if os.name == "nt":
-        verbatim = "\\\\?\\" + project_path
-        if verbatim != project_path:
-            project_keys.append(verbatim)
+def write_desktop_codex_config(codex_home, project, port, extra_projects=()):
+    project_keys = []
+    for candidate in (project, *extra_projects):
+        project_path = str(candidate).removeprefix("\\\\?\\")
+        if project_path not in project_keys:
+            project_keys.append(project_path)
+        if os.name == "nt":
+            verbatim = "\\\\?\\" + project_path
+            if verbatim not in project_keys:
+                project_keys.append(verbatim)
     lines = [
         'model = "agentterm-probe"',
         'model_provider = "agentterm_fixture"',

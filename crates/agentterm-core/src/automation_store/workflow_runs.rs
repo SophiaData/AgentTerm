@@ -11,7 +11,8 @@ use crate::automation::{
     BotComm, BotCommDeliveryStatus, BotCommEdgeType, LeaseOwnerRole, MAX_INITIAL_INSTRUCTION_CHARS,
     MAX_TURNS_HARD_LIMIT, MAX_WALL_SECS_HARD_LIMIT, ParallelWorkflowAssignment,
     ParallelWorkflowDispatch, ParallelWorkflowResult, WorkflowDispatch, WorkflowDispatchResult,
-    WorkflowRunStatus, WorkflowTransitionResult, WorktreeLeaseRequest,
+    WorkflowMainIntent, WorkflowMainSlot, WorkflowRunStatus, WorkflowTransitionResult,
+    WorktreeLeaseRequest, WORKFLOW_MAIN_INTENT_CLAIM, WORKFLOW_MAIN_INTENT_PROMOTE,
 };
 use crate::repository::{
     RepositoryError, SqliteBoardRepository, ensure_dependencies_done,
@@ -47,7 +48,17 @@ impl SqliteBoardRepository {
         request: &WorkflowDispatch,
         max_workers: usize,
     ) -> Result<WorkflowDispatchResult, RepositoryError> {
-        self.dispatch_admitted(request, max_workers, None)
+        self.dispatch_admitted(request, max_workers, None, false)
+    }
+
+    /// Dispatch after the cross-process main-task ledger already admitted the
+    /// slot. SQLite therefore keeps workflow state/idempotency only and never
+    /// applies a second global capacity or queue gate.
+    pub fn dispatch_workflow_with_main_ledger_admission(
+        &self,
+        request: &WorkflowDispatch,
+    ) -> Result<WorkflowDispatchResult, RepositoryError> {
+        self.dispatch_admitted(request, usize::MAX, None, true)
     }
 
     pub fn promote_workflow(
@@ -56,7 +67,19 @@ impl SqliteBoardRepository {
         max_workers: usize,
         sequence: i64,
     ) -> Result<WorkflowDispatchResult, RepositoryError> {
-        self.dispatch_admitted(request, max_workers, Some(sequence))
+        self.dispatch_admitted(request, max_workers, Some(sequence), false)
+    }
+
+    /// Promote the workflow projected by the main-ledger queue front. The
+    /// projection row is consumed separately with `consume_workflow_queue`
+    /// after the ledger promotion commits, so a failed ledger append cannot
+    /// leave "SQLite dequeued but ledger not promoted".
+    pub fn promote_workflow_with_main_ledger_admission(
+        &self,
+        request: &WorkflowDispatch,
+        sequence: i64,
+    ) -> Result<WorkflowDispatchResult, RepositoryError> {
+        self.dispatch_admitted(request, usize::MAX, Some(sequence), true)
     }
 
     /// Admit exactly two independent runs as one occupied main-task slot.
@@ -68,6 +91,38 @@ impl SqliteBoardRepository {
         max_workers: usize,
         daemon_instance_id: &str,
         now: u64,
+    ) -> Result<ParallelWorkflowResult, RepositoryError> {
+        self.dispatch_parallel_workflow_inner(
+            request,
+            max_workers,
+            daemon_instance_id,
+            now,
+            false,
+        )
+    }
+
+    pub fn dispatch_parallel_workflow_with_main_ledger_admission(
+        &self,
+        request: &ParallelWorkflowDispatch,
+        daemon_instance_id: &str,
+        now: u64,
+    ) -> Result<ParallelWorkflowResult, RepositoryError> {
+        self.dispatch_parallel_workflow_inner(
+            request,
+            usize::MAX,
+            daemon_instance_id,
+            now,
+            true,
+        )
+    }
+
+    fn dispatch_parallel_workflow_inner(
+        &self,
+        request: &ParallelWorkflowDispatch,
+        max_workers: usize,
+        daemon_instance_id: &str,
+        now: u64,
+        main_ledger_admitted: bool,
     ) -> Result<ParallelWorkflowResult, RepositoryError> {
         validate_nonempty(&request.group_id, "group_id")?;
         validate_nonempty(&request.task_id, "task_id")?;
@@ -127,16 +182,19 @@ impl SqliteBoardRepository {
                 "任务已有活跃运行或未释放租约".into(),
             ));
         }
-        let queue_waiting: bool =
-            tx.query_row("SELECT EXISTS(SELECT 1 FROM workflow_queue)", [], |row| {
-                row.get(0)
-            })?;
-        if queue_waiting {
-            return Err(RepositoryError::Conflict(
-                "已有排队工作流，请先派发队首".into(),
-            ));
+        if !main_ledger_admitted {
+            let queue_waiting: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM workflow_queue WHERE cancelled = 0)",
+                [],
+                |row| row.get(0),
+            )?;
+            if queue_waiting {
+                return Err(RepositoryError::Conflict(
+                    "已有排队工作流，请先派发队首".into(),
+                ));
+            }
+            ensure_capacity(&tx, max_workers)?;
         }
-        ensure_capacity(&tx, max_workers)?;
         ensure_dependencies_done(&tx, &request.task_id)?;
         ensure_not_required_by_active_tasks(&tx, &request.task_id)?;
         let create_assignment = |index, assignment: &ParallelWorkflowAssignment| {
@@ -210,6 +268,7 @@ impl SqliteBoardRepository {
         request: &WorkflowDispatch,
         max_workers: usize,
         queue_sequence: Option<i64>,
+        main_ledger_admitted: bool,
     ) -> Result<WorkflowDispatchResult, RepositoryError> {
         validate_nonempty(&request.issue_id, "issue_id")?;
         validate_nonempty(&request.task_id, "task_id")?;
@@ -221,7 +280,7 @@ impl SqliteBoardRepository {
         ensure_no_open_parallel_group(&tx, &request.task_id)?;
         let verification_json = serde_json::to_string(&request.verification_argv)?;
         if let Some(existing) = read_active_run_for_issue(&tx, &request.issue_id)? {
-            if queue_sequence.is_some() {
+            if queue_sequence.is_some() && !main_ledger_admitted {
                 return Err(RepositoryError::Conflict("任务已有活跃运行".into()));
             }
             if existing.task_id != request.task_id
@@ -270,39 +329,71 @@ impl SqliteBoardRepository {
                 comms: Vec::new(),
             });
         }
-        let queued: Option<(i64, String, String)> = tx
-            .query_row(
-                "SELECT sequence, task_id, dispatch_json FROM workflow_queue ORDER BY sequence LIMIT 1",
-                [],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-            )
-            .optional()?;
-        if let Some(expected_sequence) = queue_sequence {
-            let (sequence, task_id, json) =
-                queued.ok_or_else(|| RepositoryError::Conflict("工作流队首已变化".into()))?;
-            let mut stored: WorkflowDispatch = serde_json::from_str(&json)?;
-            if stored.worktree_id.is_empty() {
-                stored.worktree_id = request.worktree_id.clone();
-            }
-            if sequence != expected_sequence
-                || task_id != request.task_id
-                || stored != normalized_queued_dispatch(request)
-            {
-                return Err(RepositoryError::Conflict(
-                    "工作流队首或绑定参数已变化".into(),
-                ));
-            }
-        } else if queued.is_some() {
+        let task_busy: bool = tx.query_row(
+            "SELECT EXISTS(
+                SELECT 1 FROM workflow_runs
+                WHERE task_id = ?1 AND status IN ('QUEUED', 'RUNNING', 'WAITING_APPROVAL')
+             ) OR EXISTS(
+                SELECT 1 FROM worktree_leases lease
+                JOIN workflow_runs run ON run.id = lease.run_id
+                WHERE run.task_id = ?1
+             )",
+            params![request.task_id],
+            |row| row.get(0),
+        )?;
+        if task_busy {
             return Err(RepositoryError::Conflict(
-                "已有排队工作流，请先派发队首".into(),
+                "任务已有活跃工作流或未释放租约".into(),
             ));
         }
-        ensure_capacity(&tx, max_workers)?;
+        if let Some(expected_sequence) = queue_sequence {
+            let queued: Option<(i64, String, String, bool)> = tx
+                .query_row(
+                    "SELECT sequence, task_id, dispatch_json, cancelled
+                     FROM workflow_queue WHERE sequence = ?1",
+                    params![expected_sequence],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                )
+                .optional()?;
+            if let Some((sequence, task_id, json, cancelled)) = queued {
+                let mut stored: WorkflowDispatch = serde_json::from_str(&json)?;
+                if stored.worktree_id.is_empty() {
+                    stored.worktree_id = request.worktree_id.clone();
+                }
+                if sequence != expected_sequence
+                    || task_id != request.task_id
+                    || cancelled
+                    || stored != normalized_queued_dispatch(request)
+                {
+                    return Err(RepositoryError::Conflict(
+                        "工作流排队项或绑定参数已变化".into(),
+                    ));
+                }
+            } else if !main_ledger_admitted {
+                return Err(RepositoryError::Conflict("工作流排队项已变化".into()));
+            }
+        } else if !main_ledger_admitted {
+            let queued: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM workflow_queue WHERE cancelled = 0)",
+                [],
+                |row| row.get(0),
+            )?;
+            if queued {
+                return Err(RepositoryError::Conflict(
+                    "已有排队工作流，请先派发队首".into(),
+                ));
+            }
+        }
+        if !main_ledger_admitted {
+            ensure_capacity(&tx, max_workers)?;
+        }
         ensure_dependencies_done(&tx, &request.task_id)?;
         ensure_not_required_by_active_tasks(&tx, &request.task_id)?;
         let result = Self::create_workflow_run(&tx, request)?;
         update_dispatched_task(&tx, &request.task_id, result.run.status, request.now)?;
-        if let Some(sequence) = queue_sequence {
+        if let Some(sequence) = queue_sequence
+            && !main_ledger_admitted
+        {
             tx.execute(
                 "DELETE FROM workflow_queue WHERE sequence = ?1",
                 params![sequence],
@@ -334,11 +425,7 @@ impl SqliteBoardRepository {
             return Err(RepositoryError::Invalid("Worktree 与任务绑定不一致".into()));
         }
         let run_id = if request.run_id.trim().is_empty() {
-            format!(
-                "run-{:016x}-{:x}",
-                stable_hash(&request.issue_id),
-                request.now
-            )
+            crate::automation::workflow_default_run_id(&request.issue_id, request.now)
         } else {
             request.run_id.clone()
         };
@@ -445,6 +532,7 @@ impl SqliteBoardRepository {
         if json.len() > 32 * 1024 {
             return Err(RepositoryError::Limit("排队参数过长".into()));
         }
+        let request_id = crate::automation::workflow_queue_request_id(request)?;
         let mut connection = self.connection_guard()?;
         let tx = write_transaction(&mut connection)?;
         ensure_no_open_parallel_group(&tx, &request.task_id)?;
@@ -460,30 +548,47 @@ impl SqliteBoardRepository {
         if active {
             return Err(RepositoryError::Conflict("任务已有活跃运行".into()));
         }
-        let existing: Option<String> = tx
+        let existing: Option<(i64, String, bool)> = tx
             .query_row(
-                "SELECT dispatch_json FROM workflow_queue WHERE task_id = ?1 OR issue_id = ?2",
+                "SELECT sequence, dispatch_json, cancelled
+                 FROM workflow_queue WHERE task_id = ?1 OR issue_id = ?2",
                 params![request.task_id, request.issue_id],
-                |row| row.get(0),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .optional()?;
-        if let Some(existing) = existing {
-            if existing != json {
+        if let Some((sequence, existing_json, cancelled)) = existing {
+            if !cancelled && existing_json != json {
                 return Err(RepositoryError::Conflict(
                     "排队任务的派发参数已经绑定".into(),
                 ));
             }
-        } else {
+            if !cancelled {
+                let queue = read_workflow_queue(&tx)?;
+                tx.commit()?;
+                return Ok(queue);
+            }
+            tx.execute(
+                "DELETE FROM workflow_queue WHERE sequence = ?1",
+                params![sequence],
+            )?;
+        }
+        {
             ensure_dependencies_done(&tx, &request.task_id)?;
             ensure_not_required_by_active_tasks(&tx, &request.task_id)?;
             let count: i64 =
-                tx.query_row("SELECT COUNT(*) FROM workflow_queue", [], |row| row.get(0))?;
+                tx.query_row(
+                    "SELECT COUNT(*) FROM workflow_queue WHERE cancelled = 0",
+                    [],
+                    |row| row.get(0),
+                )?;
             if count >= 64 {
                 return Err(RepositoryError::Limit("工作流队列已满".into()));
             }
             tx.execute(
-                "INSERT INTO workflow_queue(task_id, issue_id, dispatch_json) VALUES (?1, ?2, ?3)",
-                params![request.task_id, request.issue_id, json],
+                "INSERT INTO workflow_queue
+                    (task_id, issue_id, dispatch_json, request_id, cancelled)
+                 VALUES (?1, ?2, ?3, ?4, 0)",
+                params![request.task_id, request.issue_id, json, request_id],
             )?;
             bump_revision(&tx)?;
         }
@@ -499,6 +604,64 @@ impl SqliteBoardRepository {
         read_workflow_queue(&connection)
     }
 
+    /// Raw payload projection rows, including cancelled tombstones. Queue
+    /// order is never derived from this list; it is only used to reconcile the
+    /// authoritative main-ledger FIFO.
+    pub fn workflow_queue_projections(
+        &self,
+    ) -> Result<
+        Vec<(
+            i64,
+            bool,
+            Option<String>,
+            crate::automation::QueuedWorkflow,
+        )>,
+        RepositoryError,
+    > {
+        let connection = self.connection_guard()?;
+        let mut statement = connection.prepare(
+            "SELECT sequence, dispatch_json, cancelled, request_id
+             FROM workflow_queue ORDER BY sequence",
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, i64>(2)? != 0,
+                row.get::<_, Option<String>>(3)?,
+            ))
+        })?;
+        let mut result = Vec::new();
+        for row in rows {
+            let (sequence, dispatch_json, cancelled, request_id) = row?;
+            result.push((
+                sequence,
+                cancelled,
+                request_id,
+                crate::automation::QueuedWorkflow {
+                    sequence,
+                    position: result.len() as u32 + 1,
+                    dispatch: serde_json::from_str(&dispatch_json)?,
+                },
+            ));
+        }
+        Ok(result)
+    }
+
+    pub fn set_workflow_queue_request_id(
+        &self,
+        sequence: i64,
+        request_id: &str,
+    ) -> Result<(), RepositoryError> {
+        let connection = self.connection_guard()?;
+        connection.execute(
+            "UPDATE workflow_queue SET request_id = ?2
+             WHERE sequence = ?1 AND (request_id IS NULL OR request_id = ?2)",
+            params![sequence, request_id],
+        )?;
+        Ok(())
+    }
+
     pub fn remote_workflow_state(
         &self,
         run_id: &str,
@@ -508,6 +671,53 @@ impl SqliteBoardRepository {
     }
 
     pub fn cancel_queued_workflow(
+        &self,
+        task_id: &str,
+        sequence: i64,
+    ) -> Result<Vec<crate::automation::QueuedWorkflow>, RepositoryError> {
+        let mut connection = self.connection_guard()?;
+        let tx = write_transaction(&mut connection)?;
+        let changed = tx.execute(
+            "DELETE FROM workflow_queue WHERE task_id = ?1 AND sequence = ?2",
+            params![task_id, sequence],
+        )?;
+        if changed == 0 {
+            return Err(RepositoryError::Conflict("排队任务已变化".into()));
+        }
+        bump_revision(&tx)?;
+        let queue = read_workflow_queue(&tx)?;
+        tx.commit()?;
+        Ok(queue)
+    }
+
+    /// Mark the workflow payload as cancelled before the authoritative ledger
+    /// queue entry is removed. A crash between the two writes leaves a dormant
+    /// tombstone that reconciliation can finish, never an executable duplicate.
+    pub fn mark_queued_workflow_cancelled(
+        &self,
+        task_id: &str,
+        sequence: i64,
+    ) -> Result<Vec<crate::automation::QueuedWorkflow>, RepositoryError> {
+        let mut connection = self.connection_guard()?;
+        let tx = write_transaction(&mut connection)?;
+        let changed = tx.execute(
+            "UPDATE workflow_queue SET cancelled = 1
+             WHERE task_id = ?1 AND sequence = ?2 AND cancelled = 0",
+            params![task_id, sequence],
+        )?;
+        if changed == 0 {
+            return Err(RepositoryError::Conflict("排队任务已变化".into()));
+        }
+        bump_revision(&tx)?;
+        let queue = read_workflow_queue(&tx)?;
+        tx.commit()?;
+        Ok(queue)
+    }
+
+    /// Remove a cancelled or already-promoted payload projection. Removing a
+    /// projection never changes FIFO order because the main ledger is the only
+    /// authority for queued task order.
+    pub fn remove_workflow_queue_projection(
         &self,
         task_id: &str,
         sequence: i64,
@@ -601,6 +811,32 @@ impl SqliteBoardRepository {
         now: u64,
         max_workers: usize,
     ) -> Result<WorkflowDispatchResult, RepositoryError> {
+        self.resume_workflow_inner(
+            run_id,
+            daemon_instance_id,
+            now,
+            max_workers,
+            false,
+        )
+    }
+
+    pub fn resume_workflow_with_main_ledger_admission(
+        &self,
+        run_id: &str,
+        daemon_instance_id: &str,
+        now: u64,
+    ) -> Result<WorkflowDispatchResult, RepositoryError> {
+        self.resume_workflow_inner(run_id, daemon_instance_id, now, usize::MAX, true)
+    }
+
+    fn resume_workflow_inner(
+        &self,
+        run_id: &str,
+        daemon_instance_id: &str,
+        now: u64,
+        max_workers: usize,
+        main_ledger_admitted: bool,
+    ) -> Result<WorkflowDispatchResult, RepositoryError> {
         validate_nonempty(run_id, "run_id")?;
         validate_nonempty(daemon_instance_id, "daemon_instance_id")?;
         let mut connection = self.connection_guard()?;
@@ -645,7 +881,9 @@ impl SqliteBoardRepository {
         if writer_busy {
             return Err(RepositoryError::LeaseConflict);
         }
-        ensure_capacity(&tx, max_workers)?;
+        if !main_ledger_admitted {
+            ensure_capacity(&tx, max_workers)?;
+        }
         let lease = upsert_lease(
             &tx,
             &WorktreeLeaseRequest {
@@ -959,10 +1197,605 @@ impl SqliteBoardRepository {
         let already_active = read_active_run_for_issue(&connection, issue_id)?.is_some();
         Ok((occupied, already_active))
     }
+
+    pub fn workflow_task_project_id(&self, task_id: &str) -> Result<String, RepositoryError> {
+        validate_nonempty(task_id, "task_id")?;
+        let connection = self.connection_guard()?;
+        connection
+            .query_row(
+                "SELECT project_id FROM tasks WHERE id = ?1",
+                params![task_id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .ok_or_else(|| RepositoryError::NotFound("任务不存在".into()))
+    }
+
+    pub fn workflow_run_task_id(&self, run_id: &str) -> Result<String, RepositoryError> {
+        validate_nonempty(run_id, "run_id")?;
+        let connection = self.connection_guard()?;
+        connection
+            .query_row(
+                "SELECT task_id FROM workflow_runs WHERE id = ?1",
+                params![run_id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .ok_or_else(|| RepositoryError::NotFound("工作流运行不存在".into()))
+    }
+
+    /// Whether this board task still owns a managed-workflow main slot.
+    /// Kept in lockstep with `occupied_workflows`, but scoped to one task.
+    pub fn workflow_task_occupied(&self, task_id: &str) -> Result<bool, RepositoryError> {
+        validate_nonempty(task_id, "task_id")?;
+        let connection = self.connection_guard()?;
+        workflow_task_occupied(&connection, task_id)
+    }
+
+    pub fn occupied_workflow_tasks(&self) -> Result<Vec<(String, String)>, RepositoryError> {
+        let connection = self.connection_guard()?;
+        let has_groups: bool = connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'workflow_parallel_groups')",
+            [],
+            |row| row.get(0),
+        )?;
+        let mut statement = if has_groups {
+            connection.prepare(
+                "SELECT DISTINCT task.id, task.project_id
+                 FROM tasks task
+                 WHERE EXISTS (
+                     SELECT 1 FROM workflow_parallel_groups group_row
+                     WHERE group_row.task_id = task.id AND group_row.released_at IS NULL
+                 ) OR EXISTS (
+                     SELECT 1 FROM workflow_runs run
+                     WHERE run.task_id = task.id
+                       AND (
+                         run.status IN ('QUEUED', 'RUNNING', 'WAITING_APPROVAL')
+                         OR EXISTS (SELECT 1 FROM worktree_leases lease WHERE lease.run_id = run.id)
+                       )
+                       AND NOT EXISTS (
+                         SELECT 1 FROM workflow_parallel_groups group_row
+                         WHERE group_row.released_at IS NULL
+                           AND run.id IN (group_row.first_run_id, group_row.second_run_id)
+                       )
+                 )
+                 ORDER BY task.id",
+            )?
+        } else {
+            connection.prepare(
+                "SELECT DISTINCT task.id, task.project_id
+                 FROM tasks task
+                 WHERE EXISTS (
+                     SELECT 1 FROM workflow_runs run
+                     WHERE run.task_id = task.id
+                       AND (
+                         run.status IN ('QUEUED', 'RUNNING', 'WAITING_APPROVAL')
+                         OR EXISTS (SELECT 1 FROM worktree_leases lease WHERE lease.run_id = run.id)
+                       )
+                 )
+                 ORDER BY task.id",
+            )?
+        };
+        let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+    }
+
+    pub fn workflow_parallel_group_exists(&self, group_id: &str) -> Result<bool, RepositoryError> {
+        validate_nonempty(group_id, "group_id")?;
+        let connection = self.connection_guard()?;
+        connection
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM workflow_parallel_groups WHERE id = ?1)",
+                params![group_id],
+                |row| row.get(0),
+            )
+            .map_err(Into::into)
+    }
+
+    pub fn workflow_main_slot(
+        &self,
+        task_id: &str,
+    ) -> Result<Option<crate::automation::WorkflowMainSlot>, RepositoryError> {
+        validate_nonempty(task_id, "task_id")?;
+        let connection = self.connection_guard()?;
+        connection
+            .query_row(
+                "SELECT task_id, project_id, owner_id, generation
+                 FROM workflow_main_slots WHERE task_id = ?1",
+                params![task_id],
+                |row| {
+                    Ok(crate::automation::WorkflowMainSlot {
+                        task_id: row.get(0)?,
+                        project_id: row.get(1)?,
+                        owner_id: row.get(2)?,
+                        generation: row.get(3)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(Into::into)
+    }
+
+    pub fn workflow_main_slots(
+        &self,
+    ) -> Result<Vec<crate::automation::WorkflowMainSlot>, RepositoryError> {
+        let connection = self.connection_guard()?;
+        let mut statement = connection.prepare(
+            "SELECT task_id, project_id, owner_id, generation
+             FROM workflow_main_slots ORDER BY task_id",
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok(crate::automation::WorkflowMainSlot {
+                task_id: row.get(0)?,
+                project_id: row.get(1)?,
+                owner_id: row.get(2)?,
+                generation: row.get(3)?,
+            })
+        })?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+    }
+
+    /// Persist the exact ledger ticket for one active workflow task. An
+    /// existing ticket is idempotent only for the same generation; replacing a
+    /// different generation requires an explicit exact delete first.
+    pub fn save_workflow_main_slot(
+        &self,
+        slot: &crate::automation::WorkflowMainSlot,
+        now: u64,
+    ) -> Result<(), RepositoryError> {
+        validate_nonempty(&slot.task_id, "task_id")?;
+        validate_nonempty(&slot.project_id, "project_id")?;
+        validate_nonempty(&slot.owner_id, "owner_id")?;
+        let mut connection = self.connection_guard()?;
+        let tx = write_transaction(&mut connection)?;
+        let existing: Option<(String, String, String, u64)> = tx
+            .query_row(
+                "SELECT task_id, project_id, owner_id, generation
+                 FROM workflow_main_slots WHERE task_id = ?1",
+                params![slot.task_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .optional()?;
+        if let Some(existing) = existing {
+            if existing
+                == (
+                    slot.task_id.clone(),
+                    slot.project_id.clone(),
+                    slot.owner_id.clone(),
+                    slot.generation,
+                )
+            {
+                tx.commit()?;
+                return Ok(());
+            }
+            return Err(RepositoryError::Conflict(
+                "任务已有另一个主账本槽票据".into(),
+            ));
+        }
+        tx.execute(
+            "INSERT INTO workflow_main_slots
+                (task_id, project_id, owner_id, generation, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                slot.task_id,
+                slot.project_id,
+                slot.owner_id,
+                slot.generation,
+                now
+            ],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn delete_workflow_main_slot(
+        &self,
+        task_id: &str,
+        generation: u64,
+    ) -> Result<bool, RepositoryError> {
+        validate_nonempty(task_id, "task_id")?;
+        let connection = self.connection_guard()?;
+        let changed = connection.execute(
+            "DELETE FROM workflow_main_slots
+             WHERE task_id = ?1 AND generation = ?2",
+            params![task_id, generation],
+        )?;
+        Ok(changed != 0)
+    }
+
+    /// Advance one exact persisted workflow ticket after the corresponding
+    /// main-ledger slot was proven to exist under the same generation.
+    pub fn replace_workflow_main_slot(
+        &self,
+        expected: &WorkflowMainSlot,
+        next: &WorkflowMainSlot,
+        now: u64,
+    ) -> Result<(), RepositoryError> {
+        validate_nonempty(&expected.task_id, "task_id")?;
+        validate_nonempty(&next.task_id, "task_id")?;
+        validate_nonempty(&next.project_id, "project_id")?;
+        validate_nonempty(&next.owner_id, "owner_id")?;
+        if expected.task_id != next.task_id {
+            return Err(RepositoryError::Invalid(
+                "主账本槽票据不能跨任务替换".into(),
+            ));
+        }
+        let mut connection = self.connection_guard()?;
+        let tx = write_transaction(&mut connection)?;
+        let existing: Option<WorkflowMainSlot> = tx
+            .query_row(
+                "SELECT task_id, project_id, owner_id, generation
+                 FROM workflow_main_slots WHERE task_id = ?1",
+                params![expected.task_id],
+                |row| {
+                    Ok(WorkflowMainSlot {
+                        task_id: row.get(0)?,
+                        project_id: row.get(1)?,
+                        owner_id: row.get(2)?,
+                        generation: row.get(3)?,
+                    })
+                },
+            )
+            .optional()?;
+        let Some(existing) = existing else {
+            return Err(RepositoryError::Conflict(
+                "主账本槽票据已不存在".into(),
+            ));
+        };
+        if &existing == next {
+            tx.commit()?;
+            return Ok(());
+        }
+        if &existing != expected {
+            return Err(RepositoryError::Conflict(
+                "主账本槽票据已经变化".into(),
+            ));
+        }
+        tx.execute(
+            "UPDATE workflow_main_slots
+             SET project_id = ?2, owner_id = ?3, generation = ?4, updated_at = ?5
+             WHERE task_id = ?1",
+            params![
+                next.task_id,
+                next.project_id,
+                next.owner_id,
+                next.generation,
+                now
+            ],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn workflow_main_intents(&self) -> Result<Vec<WorkflowMainIntent>, RepositoryError> {
+        let connection = self.connection_guard()?;
+        let mut statement = connection.prepare(
+            "SELECT task_id, kind, project_id, owner_id, min_generation,
+                    generation, request_id, sequence, dispatch_json
+             FROM workflow_main_intents ORDER BY task_id",
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok(WorkflowMainIntent {
+                task_id: row.get(0)?,
+                kind: row.get(1)?,
+                project_id: row.get(2)?,
+                owner_id: row.get(3)?,
+                min_generation: row.get(4)?,
+                generation: row.get(5)?,
+                request_id: row.get(6)?,
+                sequence: row.get(7)?,
+                dispatch_json: row.get(8)?,
+            })
+        })?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+    }
+
+    pub fn workflow_main_intent(
+        &self,
+        task_id: &str,
+    ) -> Result<Option<WorkflowMainIntent>, RepositoryError> {
+        validate_nonempty(task_id, "task_id")?;
+        let connection = self.connection_guard()?;
+        connection
+            .query_row(
+                "SELECT task_id, kind, project_id, owner_id, min_generation,
+                        generation, request_id, sequence, dispatch_json
+                 FROM workflow_main_intents WHERE task_id = ?1",
+                params![task_id],
+                |row| {
+                    Ok(WorkflowMainIntent {
+                        task_id: row.get(0)?,
+                        kind: row.get(1)?,
+                        project_id: row.get(2)?,
+                        owner_id: row.get(3)?,
+                        min_generation: row.get(4)?,
+                        generation: row.get(5)?,
+                        request_id: row.get(6)?,
+                        sequence: row.get(7)?,
+                        dispatch_json: row.get(8)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(Into::into)
+    }
+
+    /// Persist the intent before any main-ledger mutation. An exact replay is
+    /// idempotent; an existing different intent must be reconciled first.
+    pub fn save_workflow_main_intent(
+        &self,
+        intent: &WorkflowMainIntent,
+        now: u64,
+    ) -> Result<(), RepositoryError> {
+        validate_nonempty(&intent.task_id, "task_id")?;
+        validate_nonempty(&intent.project_id, "project_id")?;
+        validate_nonempty(&intent.owner_id, "owner_id")?;
+        if intent.kind != WORKFLOW_MAIN_INTENT_CLAIM
+            && intent.kind != WORKFLOW_MAIN_INTENT_PROMOTE
+        {
+            return Err(RepositoryError::Invalid(
+                "主任务意图类型无效".into(),
+            ));
+        }
+        let mut connection = self.connection_guard()?;
+        let tx = write_transaction(&mut connection)?;
+        let existing: Option<WorkflowMainIntent> = tx
+            .query_row(
+                "SELECT task_id, kind, project_id, owner_id, min_generation,
+                        generation, request_id, sequence, dispatch_json
+                 FROM workflow_main_intents WHERE task_id = ?1",
+                params![intent.task_id],
+                |row| {
+                    Ok(WorkflowMainIntent {
+                        task_id: row.get(0)?,
+                        kind: row.get(1)?,
+                        project_id: row.get(2)?,
+                        owner_id: row.get(3)?,
+                        min_generation: row.get(4)?,
+                        generation: row.get(5)?,
+                        request_id: row.get(6)?,
+                        sequence: row.get(7)?,
+                        dispatch_json: row.get(8)?,
+                    })
+                },
+            )
+            .optional()?;
+        if let Some(existing) = existing {
+            let same_operation = existing.task_id == intent.task_id
+                && existing.kind == intent.kind
+                && existing.project_id == intent.project_id
+                && existing.owner_id == intent.owner_id
+                && existing.min_generation == intent.min_generation
+                && existing.request_id == intent.request_id
+                && existing.sequence == intent.sequence
+                && existing.dispatch_json == intent.dispatch_json;
+            let generation_advance = same_operation
+                && (existing.generation == intent.generation
+                    || existing.generation.is_none());
+            if !generation_advance {
+                return Err(RepositoryError::Conflict(
+                    "任务已有另一个未完成的主账本意图".into(),
+                ));
+            }
+            tx.execute(
+                "UPDATE workflow_main_intents SET generation = ?2, updated_at = ?3
+                 WHERE task_id = ?1",
+                params![intent.task_id, intent.generation, now],
+            )?;
+            tx.commit()?;
+            return Ok(());
+        }
+        tx.execute(
+            "INSERT INTO workflow_main_intents
+                (task_id, kind, project_id, owner_id, min_generation, generation,
+                 request_id, sequence, dispatch_json, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![
+                intent.task_id,
+                intent.kind,
+                intent.project_id,
+                intent.owner_id,
+                intent.min_generation,
+                intent.generation,
+                intent.request_id,
+                intent.sequence,
+                intent.dispatch_json,
+                now
+            ],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn delete_workflow_main_intent(
+        &self,
+        intent: &WorkflowMainIntent,
+    ) -> Result<bool, RepositoryError> {
+        validate_nonempty(&intent.task_id, "task_id")?;
+        let connection = self.connection_guard()?;
+        let changed = connection.execute(
+            "DELETE FROM workflow_main_intents
+             WHERE task_id = ?1 AND kind = ?2 AND project_id = ?3 AND owner_id = ?4
+               AND min_generation = ?5 AND generation IS ?6
+               AND request_id IS ?7 AND sequence IS ?8",
+            params![
+                intent.task_id,
+                intent.kind,
+                intent.project_id,
+                intent.owner_id,
+                intent.min_generation,
+                intent.generation,
+                intent.request_id,
+                intent.sequence
+            ],
+        )?;
+        Ok(changed != 0)
+    }
+
+    /// Apply an exact intent transition such as persisting the normalized
+    /// promotion payload before SQLite creates the workflow run.
+    pub fn replace_workflow_main_intent(
+        &self,
+        expected: &WorkflowMainIntent,
+        next: &WorkflowMainIntent,
+        now: u64,
+    ) -> Result<(), RepositoryError> {
+        if expected.task_id != next.task_id {
+            return Err(RepositoryError::Invalid(
+                "主任务意图不能跨任务替换".into(),
+            ));
+        }
+        let mut connection = self.connection_guard()?;
+        let tx = write_transaction(&mut connection)?;
+        let existing: Option<WorkflowMainIntent> = tx
+            .query_row(
+                "SELECT task_id, kind, project_id, owner_id, min_generation,
+                        generation, request_id, sequence, dispatch_json
+                 FROM workflow_main_intents WHERE task_id = ?1",
+                params![expected.task_id],
+                |row| {
+                    Ok(WorkflowMainIntent {
+                        task_id: row.get(0)?,
+                        kind: row.get(1)?,
+                        project_id: row.get(2)?,
+                        owner_id: row.get(3)?,
+                        min_generation: row.get(4)?,
+                        generation: row.get(5)?,
+                        request_id: row.get(6)?,
+                        sequence: row.get(7)?,
+                        dispatch_json: row.get(8)?,
+                    })
+                },
+            )
+            .optional()?;
+        let Some(existing) = existing else {
+            return Err(RepositoryError::Conflict(
+                "主任务意图已不存在".into(),
+            ));
+        };
+        if &existing == next {
+            tx.commit()?;
+            return Ok(());
+        }
+        if &existing != expected {
+            return Err(RepositoryError::Conflict(
+                "主任务意图已经变化".into(),
+            ));
+        }
+        tx.execute(
+            "UPDATE workflow_main_intents
+             SET generation = ?2, dispatch_json = ?3, updated_at = ?4
+             WHERE task_id = ?1",
+            params![
+                next.task_id,
+                next.generation,
+                next.dispatch_json,
+                now
+            ],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn workflow_run_exists_for_issue(
+        &self,
+        issue_id: &str,
+    ) -> Result<bool, RepositoryError> {
+        validate_nonempty(issue_id, "issue_id")?;
+        let connection = self.connection_guard()?;
+        connection
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM workflow_runs WHERE issue_id = ?1)",
+                params![issue_id],
+                |row| row.get(0),
+            )
+            .map_err(Into::into)
+    }
+
+    pub fn workflow_run_exists(&self, run_id: &str) -> Result<bool, RepositoryError> {
+        validate_nonempty(run_id, "run_id")?;
+        let connection = self.connection_guard()?;
+        connection
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM workflow_runs WHERE id = ?1)",
+                params![run_id],
+                |row| row.get(0),
+            )
+            .map_err(Into::into)
+    }
+
+    pub fn remove_workflow_queue_projection_if_present(
+        &self,
+        task_id: &str,
+        sequence: i64,
+    ) -> Result<bool, RepositoryError> {
+        validate_nonempty(task_id, "task_id")?;
+        let mut connection = self.connection_guard()?;
+        let tx = write_transaction(&mut connection)?;
+        let changed = tx.execute(
+            "DELETE FROM workflow_queue WHERE task_id = ?1 AND sequence = ?2",
+            params![task_id, sequence],
+        )?;
+        if changed > 0 {
+            bump_revision(&tx)?;
+        }
+        tx.commit()?;
+        Ok(changed > 0)
+    }
 }
 
 fn has_occupied_workflow(connection: &Connection) -> Result<bool, RepositoryError> {
     Ok(occupied_runs(connection)? > 0)
+}
+
+fn workflow_task_occupied(
+    connection: &Connection,
+    task_id: &str,
+) -> Result<bool, RepositoryError> {
+    let has_groups: bool = connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'workflow_parallel_groups')",
+        [],
+        |row| row.get(0),
+    )?;
+    if has_groups {
+        connection
+            .query_row(
+                "SELECT EXISTS(
+                    SELECT 1 FROM workflow_parallel_groups
+                    WHERE task_id = ?1 AND released_at IS NULL
+                 ) OR EXISTS(
+                    SELECT 1 FROM workflow_runs run
+                    WHERE run.task_id = ?1
+                      AND (
+                        run.status IN ('QUEUED', 'RUNNING', 'WAITING_APPROVAL')
+                        OR EXISTS (SELECT 1 FROM worktree_leases lease WHERE lease.run_id = run.id)
+                      )
+                      AND NOT EXISTS (
+                        SELECT 1 FROM workflow_parallel_groups group_row
+                        WHERE group_row.released_at IS NULL
+                          AND run.id IN (group_row.first_run_id, group_row.second_run_id)
+                      )
+                 )",
+                params![task_id],
+                |row| row.get(0),
+            )
+            .map_err(Into::into)
+    } else {
+        connection
+            .query_row(
+                "SELECT EXISTS(
+                    SELECT 1 FROM workflow_runs run
+                    WHERE run.task_id = ?1
+                      AND (
+                        run.status IN ('QUEUED', 'RUNNING', 'WAITING_APPROVAL')
+                        OR EXISTS (SELECT 1 FROM worktree_leases lease WHERE lease.run_id = run.id)
+                      )
+                 )",
+                params![task_id],
+                |row| row.get(0),
+            )
+            .map_err(Into::into)
+    }
 }
 
 /// Derive the global managed-workflow admission state from one read-only
@@ -979,10 +1812,11 @@ pub(crate) fn workflow_admission(
     if !has_queue {
         return Err(RepositoryError::Invalid("工作流队列无法核实".into()));
     }
-    let queue_pending: bool =
-        connection.query_row("SELECT EXISTS(SELECT 1 FROM workflow_queue)", [], |row| {
-            row.get(0)
-        })?;
+    let queue_pending: bool = connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM workflow_queue WHERE cancelled = 0)",
+        [],
+        |row| row.get(0),
+    )?;
     Ok(crate::repository::WorkflowAdmissionView {
         managed_occupied: occupied.managed > 0,
         parallel_occupied: occupied.parallel > 0,
@@ -1088,7 +1922,10 @@ fn read_workflow_queue(
     connection: &Connection,
 ) -> Result<Vec<crate::automation::QueuedWorkflow>, RepositoryError> {
     let mut statement = connection
-        .prepare("SELECT sequence, dispatch_json FROM workflow_queue ORDER BY sequence")?;
+        .prepare(
+            "SELECT sequence, dispatch_json FROM workflow_queue
+             WHERE cancelled = 0 ORDER BY sequence",
+        )?;
     let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get::<_, String>(1)?)))?;
     let mut queue = Vec::new();
     for row in rows {

@@ -19,10 +19,12 @@ import {
   hasUnresolvedExternalReceipt,
   isTeambitionPlanTaskId,
   isReservation,
+  mainTaskCapacityProblem,
   parseTeambitionSourceId,
   requestOrder,
   STATUS_POLL_INTERVAL_MS,
   STATUS_POLL_LIMIT_MS,
+  type MainTaskCapacity,
   type PlanInput,
   type Preview,
   type QueueItem,
@@ -56,6 +58,15 @@ function message(error: unknown): string {
 function isTauriBridgeUnavailable(error: string): boolean {
   return /reading ['"]invoke['"]/.test(error);
 }
+
+function selectedTaskIdFromResponse(value: unknown): string | null {
+  if (!value || typeof value !== "object") return null;
+  const selectedTaskId = (value as { selectedTaskId?: unknown }).selectedTaskId;
+  return typeof selectedTaskId === "string" ? selectedTaskId : null;
+}
+
+const SOURCE_PLAN_CAPACITY_BLOCKER =
+  "当前没有可立即预留的主任务槽，或 FIFO 队列已有等待项；来源任务不能通过普通队列保留来源身份，请先释放槽位并处理队列后再试。";
 
 type PreviewBinding = {
   value: Preview;
@@ -92,6 +103,7 @@ export default function TaskWorkbench({
   onOpenWorktreeReview: (request: WorktreeReviewRequest) => void;
 }) {
   const [view, setView] = useState<WorkbenchView | null>(null);
+  const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [readError, setReadError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -104,6 +116,14 @@ export default function TaskWorkbench({
   const [preview, setPreview] = useState<PreviewBinding | null>(null);
   const [updated, setUpdated] = useState<string | null>(null);
   const [pollExpired, setPollExpired] = useState(false);
+  const [capacityDraft, setCapacityDraft] = useState("");
+  const [capacityBusy, setCapacityBusy] = useState(false);
+  const [capacityError, setCapacityError] = useState<string | null>(null);
+  const [capacityNotice, setCapacityNotice] = useState<string | null>(null);
+  const [newTaskOpen, setNewTaskOpen] = useState(false);
+  const [queuedPromotion, setQueuedPromotion] = useState<QueueItem | null>(
+    null,
+  );
   const [pushSubscribed, setPushSubscribed] = useState(false);
   const [subscriptionError, setSubscriptionError] = useState<string | null>(
     null,
@@ -119,6 +139,10 @@ export default function TaskWorkbench({
     | null
   >(null);
   const draftRef = useRef(draft);
+  const selectedTaskIdRef = useRef<string | null>(selectedTaskId);
+  useLayoutEffect(() => {
+    selectedTaskIdRef.current = selectedTaskId;
+  }, [selectedTaskId]);
   useLayoutEffect(() => {
     draftRef.current = draft;
   }, [draft]);
@@ -172,9 +196,17 @@ export default function TaskWorkbench({
         setLoading(true);
       }
       try {
-        const next = await invoke<WorkbenchView>("workbench_snapshot");
+        const requestedTaskId = selectedTaskIdRef.current;
+        const next = await invoke<WorkbenchView>(
+          "workbench_snapshot",
+          requestedTaskId ? { selectedTaskId: requestedTaskId } : undefined,
+        );
         if (!mounted.current || !order.current.current(request)) return false;
         setView((previous) => acceptSnapshot(previous, next));
+        const nextSelectedTaskId =
+          next.selectedTaskId ?? next.ledger.active?.taskId ?? null;
+        selectedTaskIdRef.current = nextSelectedTaskId;
+        setSelectedTaskId(nextSelectedTaskId);
         setReadError(null);
         if (!quiet && next.dispatchActive) setPollExpired(false);
         setUpdated(
@@ -220,9 +252,17 @@ export default function TaskWorkbench({
     const request = order.current.next();
     statusPollInFlight.current = true;
     try {
-      const next = await invoke<WorkbenchView>("workbench_snapshot");
+      const requestedTaskId = selectedTaskIdRef.current;
+      const next = await invoke<WorkbenchView>(
+        "workbench_snapshot",
+        requestedTaskId ? { selectedTaskId: requestedTaskId } : undefined,
+      );
       if (mounted.current && order.current.current(request)) {
         setView((previous) => acceptSnapshot(previous, next));
+        const nextSelectedTaskId =
+          next.selectedTaskId ?? next.ledger.active?.taskId ?? null;
+        selectedTaskIdRef.current = nextSelectedTaskId;
+        setSelectedTaskId(nextSelectedTaskId);
         setReadError(null);
       }
     } catch (cause) {
@@ -232,10 +272,15 @@ export default function TaskWorkbench({
       statusPollInFlight.current = false;
       flushQueuedRefresh();
     }
-  }, [flushQueuedRefresh]);
+  }, [flushQueuedRefresh, selectedTaskId]);
   const pollingTask =
-    view?.dispatchActive && view.ledger.active
-      ? `${view.ledger.active.taskId}:${view.ledger.generation}`
+    view?.ledger.activeTasks.some((task) => task.dispatchActive)
+      ? view.ledger.activeTasks
+          .filter((task) => task.dispatchActive)
+          .map((task) => `${task.taskId}:${task.generation}`)
+          .join("|")
+      : view?.dispatchActive && view.ledger.active
+        ? `${view.ledger.active.taskId}:${view.ledger.generation}`
       : undefined;
   useEffect(() => {
     setPollExpired(false);
@@ -304,8 +349,13 @@ export default function TaskWorkbench({
       }
       loadRequest.current = null;
       try {
-        await invoke(command, args);
+        const response = await invoke<unknown>(command, args);
         if (!mounted.current) return;
+        const responseSelectedTaskId = selectedTaskIdFromResponse(response);
+        if (responseSelectedTaskId) {
+          selectedTaskIdRef.current = responseSelectedTaskId;
+          setSelectedTaskId(responseSelectedTaskId);
+        }
         if (await load(false, true)) {
           setNotice(success);
           return true;
@@ -327,7 +377,7 @@ export default function TaskWorkbench({
     if (!view?.ledger.active) return {};
     return {
       taskId: view.ledger.active.taskId,
-      generation: view.ledger.generation,
+      generation: view.ledger.active.generation,
       expectedRevision: view?.ledger.revision,
     };
   }, [view]);
@@ -346,7 +396,7 @@ export default function TaskWorkbench({
       setBusy(true);
       const currentTicket = ticket();
       const activeTask = view?.ledger.active;
-      const generation = view?.ledger.generation;
+      const generation = view?.ledger.active?.generation;
       const artifactVersion = view?.document?.artifacts.find(
         (item) => item.id === id,
       )?.version;
@@ -383,12 +433,75 @@ export default function TaskWorkbench({
     [flushQueuedRefresh, load, ticket, view],
   );
   const active = view?.ledger.active;
+  const activeTasks = view?.ledger.activeTasks ?? (active ? [active] : []);
+  const activeCount = view?.ledger.activeCount ?? activeTasks.length;
+  const queueCount = view?.ledger.queueCount ?? view?.queue?.length ?? 0;
+  const capacity = capacityDraft || String(view?.ledger.capacity ?? 1);
+  useEffect(() => {
+    if (view) {
+      setCapacityDraft(String(view.ledger.capacity));
+      setCapacityError(null);
+    }
+  }, [view?.ledger.capacity]);
+  const selectTask = useCallback(
+    (taskId: string) => {
+      if (mutation.current || blockingRead.current) return;
+      if (taskId === selectedTaskIdRef.current) return;
+      selectedTaskIdRef.current = taskId;
+      setSelectedTaskId(taskId);
+      void load();
+    },
+    [load],
+  );
+  const submitCapacity = useCallback(async () => {
+    if (!view || mutation.current || capacityBusy) return;
+    const parsed = Number(capacityDraft);
+    const problem = mainTaskCapacityProblem(parsed);
+    if (problem) {
+      setCapacityError(problem);
+      setCapacityNotice(null);
+      return;
+    }
+    mutation.current = true;
+    setCapacityBusy(true);
+    setCapacityError(null);
+    setCapacityNotice(null);
+    setBusy(true);
+    order.current.next();
+    try {
+      const result = await invoke<MainTaskCapacity>("set_main_task_capacity", {
+        expectedRevision: view.ledger.revision,
+        capacity: parsed,
+      });
+      if (!mounted.current) return;
+      await load(false, true);
+      if (mounted.current) {
+        setCapacityNotice(
+          `主任务容量已设为 ${result.capacity}，当前 ${result.activeCount} 项运行、${result.queueCount} 项排队。`,
+        );
+      }
+    } catch (cause) {
+      if (!mounted.current) return;
+      await load(false, true);
+      if (mounted.current) {
+        setCapacityDraft(String(view.ledger.capacity));
+        setCapacityError(message(cause));
+      }
+    } finally {
+      mutation.current = false;
+      if (mounted.current) {
+        setBusy(false);
+        setCapacityBusy(false);
+      }
+      flushQueuedRefresh();
+    }
+  }, [capacityBusy, capacityDraft, flushQueuedRefresh, load, view]);
   const visiblePreview =
     preview &&
     active &&
     view &&
     preview.taskId === active.taskId &&
-    preview.generation === view.ledger.generation &&
+    preview.generation === active.generation &&
     view.document?.artifacts.some(
       (item) =>
         item.id === preview.value.id &&
@@ -401,12 +514,34 @@ export default function TaskWorkbench({
     if (preview && !visiblePreview) setPreview(null);
   }, [preview, visiblePreview]);
   const ledgerRevision = view?.ledger.revision;
-  const canPlan =
-    !!view &&
-    (!active ||
-      (!view.document &&
-        isReservation(active.phase) &&
-        !active.recoveryRequired));
+  const needsAttachPlan = Boolean(
+    view &&
+      active &&
+      selectedTaskId === active.taskId &&
+      !view.document &&
+      isReservation(active.phase) &&
+      !active.recoveryRequired,
+  );
+  const activePlanPending = Boolean(
+    view &&
+      ((view.queue?.length ?? 0) > 0 ||
+        activeTasks.length >= view.ledger.capacity),
+  );
+  const showNewPlanButton = Boolean(
+    view &&
+      !sourcePlan &&
+      !queuedPromotion &&
+      !needsAttachPlan &&
+      !newTaskOpen &&
+      (activeTasks.length > 0 || (view.queue?.length ?? 0) > 0),
+  );
+  const showPlanForm = Boolean(
+    sourcePlan ||
+      queuedPromotion ||
+      needsAttachPlan ||
+      newTaskOpen ||
+      (view && activeTasks.length === 0),
+  );
   const blocked = actionsBlocked(busy, loading, readError);
   const needsSetup = readError?.includes("尚未初始化");
   const syncMessage = loading
@@ -429,17 +564,22 @@ export default function TaskWorkbench({
           },
           "已取消排队，任务文档和历史记录仍然保留。",
         ),
-      onPromote: () =>
-        act(
-          "prepare_and_promote_next_queued_workbench_task",
-          {
-            expectedRevision: ledgerRevision,
-            input: draftRef.current,
-          },
-          "队首计划已核对并预留，尚未启动 CLI。",
-        ),
+      onPromote: (item: QueueItem) => {
+        const currentDraft = draftRef.current;
+        setSourcePlan(null);
+        setQueuedPromotion(item);
+        setNewTaskOpen(true);
+        onDraftChange({
+          ...currentDraft,
+          projectId: item.projectId ?? currentDraft.projectId,
+          goal: currentDraft.goal.trim() || (item.summary?.trim() ?? ""),
+        });
+        setActionError(null);
+        setNotice("请补全队首任务的计划范围，确认后才会显式预留一个槽位。");
+        return false;
+      },
     };
-  }, [ledgerRevision, act]);
+  }, [ledgerRevision, act, onDraftChange]);
 
   const cardActions = useMemo(() => {
     return {
@@ -627,21 +767,33 @@ export default function TaskWorkbench({
     isReservation(active.phase) &&
     isTeambitionPlanTaskId(active.taskId),
   );
+  const sourceTaskExists = activeTasks.some(
+    (task) =>
+      sourcePlan &&
+      task.projectId === sourcePlan.projectId &&
+      isTeambitionPlanTaskId(task.taskId),
+  );
   let sourcePlanBlocker: string | null = null;
   if (sourcePlan) {
     if (readError) {
       sourcePlanBlocker = "当前任务状态无法确认，请重新读取后再操作。";
     } else if (!view) {
       sourcePlanBlocker = "正在读取任务状态，请稍后再操作。";
-    } else if (active) {
+    } else if (sourceTaskExists) {
       sourcePlanBlocker =
-        !view.document &&
-        isReservation(active.phase) &&
-        isTeambitionPlanTaskId(active.taskId)
-          ? "来源计划预留已占用但尚未落档；请先在当前任务卡取消占用，再重新从看板进入。"
-          : "工作台已有当前任务，不能为新来源计划排队或覆盖。";
-    } else if ((view.queue?.length ?? 0) > 0) {
-      sourcePlanBlocker = "已有排队任务，不会自动排队；请先处理或取消排队。";
+        "来源任务已有活动占用；请先取消对应预留，再重新从看板进入。";
+    } else if (
+      (view.queue ?? []).some((item) =>
+        item.taskId.startsWith("teambition-plan:"),
+      )
+    ) {
+      sourcePlanBlocker =
+        "已有来源排障任务在排队，请先处理或取消后再进入新的来源计划。";
+    } else if (
+      activeTasks.length >= view.ledger.capacity ||
+      (view.queue?.length ?? 0) > 0
+    ) {
+      sourcePlanBlocker = SOURCE_PLAN_CAPACITY_BLOCKER;
     } else if (view.ledger.revision !== sourcePlan.ledgerRevision) {
       sourcePlanBlocker =
         "工作台状态已变化，请取消来源计划后重新从看板任务进入。";
@@ -682,22 +834,39 @@ export default function TaskWorkbench({
         setActionError("请先取消当前来源计划，再选择其他看板任务。");
         return;
       }
-      if (active) {
+      if (
+        activeTasks.some(
+          (item) =>
+            item.projectId === task.projectId &&
+            isTeambitionPlanTaskId(item.taskId),
+        )
+      ) {
+        setActionError("来源任务已有活动占用，请先取消对应预留后再重新进入。");
+        return;
+      }
+      if (
+        (view.queue ?? []).some((item) =>
+          item.taskId.startsWith("teambition-plan:"),
+        )
+      ) {
         setActionError(
-          !view.document && isTeambitionPlanTaskId(active.taskId)
-            ? "来源计划预留已占用但尚未落档；请先取消当前预留后再重新进入。"
-            : "工作台已有当前任务，不能为新来源计划排队或覆盖。",
+          "已有来源排障任务在排队，请先处理或取消后再进入新的来源计划。",
         );
         return;
       }
-      if ((view.queue?.length ?? 0) > 0) {
-        setActionError("已有排队任务，不会自动排队；请先处理或取消排队。");
+      if (
+        activeTasks.length >= view.ledger.capacity ||
+        (view.queue?.length ?? 0) > 0
+      ) {
+        setActionError(SOURCE_PLAN_CAPACITY_BLOCKER);
         return;
       }
       if (!projects.some((project) => project.id === task.projectId)) {
         setActionError("来源看板任务所属项目尚未在本机登记。");
         return;
       }
+      setQueuedPromotion(null);
+      setNewTaskOpen(false);
       setSourceDraft({
         ...emptyPlan(),
         projectId: task.projectId,
@@ -723,7 +892,7 @@ export default function TaskWorkbench({
         "来源资料已带入，请确认本地目标、工作范围、负责人和已有交付目录。",
       );
     },
-    [active, busy, loading, projects, readError, sourcePlan, view],
+    [activeTasks, busy, loading, projects, readError, sourcePlan, view],
   );
 
   const cancelSourcePlan = useCallback(() => {
@@ -734,42 +903,115 @@ export default function TaskWorkbench({
     setNotice(null);
   }, []);
 
+  useEffect(() => {
+    if (!queuedPromotion) return;
+    const stillQueued = view?.queue?.some(
+      (item) =>
+        item.taskId === queuedPromotion.taskId &&
+        item.requestId === queuedPromotion.requestId &&
+        item.state === "queued",
+    );
+    if (view && !stillQueued) {
+      setQueuedPromotion(null);
+      setNewTaskOpen(false);
+    }
+  }, [queuedPromotion, view]);
+
   const planSubmit = useCallback(
     (input: PlanInput) => {
       if (mutation.current || blockingRead.current) return;
+      if (queuedPromotion) {
+        if (!view) return;
+        void act(
+          "prepare_and_promote_next_queued_workbench_task",
+          {
+            expectedRevision: view.ledger.revision,
+            input,
+          },
+          "队首计划已核对并预留，尚未启动 CLI。",
+        ).then((saved) => {
+          if (saved && mounted.current) {
+            setQueuedPromotion(null);
+            setNewTaskOpen(false);
+            onDraftChange(emptyPlan());
+          }
+        });
+        return;
+      }
       if (sourcePlan) {
         if (planBlocker) {
           setActionError(planBlocker);
           return;
         }
         setSourceDraft({ ...input });
-        void act(
-          "reserve_teambition_plan",
-          {
-            boardTaskId: sourcePlan.boardTaskId,
-            expectedBoardRevision: sourcePlan.boardRevision,
-            expectedLedgerRevision: sourcePlan.ledgerRevision,
-            input,
-          },
-          "已按来源任务预留本地排障计划；尚未派发、未写回看板。",
-        ).then((saved) => {
+        void (async () => {
+          if (!view) return;
+          const saved = await act(
+            "reserve_teambition_plan",
+            {
+              boardTaskId: sourcePlan.boardTaskId,
+              expectedBoardRevision: sourcePlan.boardRevision,
+              expectedLedgerRevision: view.ledger.revision,
+              input,
+            },
+            "已按来源任务预留本地排障计划；尚未派发、未写回看板。",
+          );
           if (saved && mounted.current) {
             setSourcePlan(null);
             setSourceDraft(null);
           }
-        });
+        })();
         return;
       }
       onDraftChange({ ...input });
-      void act(
-        active ? "attach_task_plan" : "create_workbench_task",
-        { ...ticket(), input },
-        "任务计划已保存。自动执行尚未开放，可先添加交付文件。",
-      ).then((saved) => {
+      const submitPlan = needsAttachPlan
+        ? act(
+            "attach_task_plan",
+            { ...ticket(), input },
+            "任务计划已保存。自动执行尚未开放，可先添加交付文件。",
+          )
+        : view &&
+            (activeTasks.length >= view.ledger.capacity ||
+              (view.queue?.length ?? 0) > 0)
+          ? (() => {
+              const requestId =
+                typeof crypto !== "undefined" && "randomUUID" in crypto
+                  ? crypto.randomUUID()
+                  : `queue-${Date.now()}`;
+              const taskId = `queued-${requestId}`;
+              return act(
+                "enqueue_workbench_task",
+                {
+                  taskId,
+                  projectId: input.projectId,
+                  requestId,
+                  summary: input.goal,
+                  sourceSessionId: currentSession?.id ?? null,
+                },
+                "当前任务槽已满，任务已加入 FIFO 排队；不会自动预留或派发。",
+              );
+            })()
+          : act(
+              "create_workbench_task",
+              { input },
+              "任务计划已保存。自动执行尚未开放，可先添加交付文件。",
+            );
+      void submitPlan.then((saved) => {
         if (saved && mounted.current) onDraftChange(emptyPlan());
       });
     },
-    [act, active, onDraftChange, planBlocker, sourcePlan, ticket],
+    [
+      act,
+      activeTasks,
+      currentSession?.id,
+      needsAttachPlan,
+      onDraftChange,
+      planBlocker,
+      queuedPromotion,
+      sourcePlan,
+      ticket,
+      view,
+    ],
   );
   const planDraft = sourcePlan ? (sourceDraft ?? emptyPlan()) : draft;
   return (
@@ -785,11 +1027,11 @@ export default function TaskWorkbench({
         </div>
         <div className="workbench-toolbar">
           <span className="occupancy">
-            <span className={`status-dot ${active ? "occupied" : ""}`} />
+            <span className={`status-dot ${activeCount > 0 ? "occupied" : ""}`} />
             {readError || !view
               ? "状态待确认"
-              : active
-                ? "1 项当前任务"
+              : activeCount > 0
+                ? `${activeCount} 项当前任务`
                 : "可以安排新任务"}
           </span>
           <button
@@ -809,6 +1051,66 @@ export default function TaskWorkbench({
       <p className="sync-status" role="status">
         {syncMessage}
       </p>
+      {view && (
+        <section className="task-section capacity-panel" aria-label="主任务容量">
+          <div className="section-heading">
+            <h2>主任务容量</h2>
+            <span className="section-caption">
+              当前 {activeCount}/{view.ledger.capacity} 占用 ·{" "}
+              {view.ledger.queueCount} 项排队 · revision{" "}
+              {view.ledger.revision}
+            </span>
+          </div>
+          <form
+            className="capacity-form"
+            noValidate
+            onSubmit={(event) => {
+              event.preventDefault();
+              void submitCapacity();
+            }}
+          >
+            <label>
+              容量（1–64）
+              <input
+                name="main-task-capacity"
+                type="number"
+                min={1}
+                max={64}
+                step={1}
+                value={capacity}
+                disabled={busy || capacityBusy || Boolean(readError)}
+                onChange={(event) => {
+                  setCapacityDraft(event.target.value);
+                  setCapacityError(null);
+                  setCapacityNotice(null);
+                }}
+              />
+            </label>
+            <button
+              type="submit"
+              className="primary-button"
+              disabled={
+                busy ||
+                capacityBusy ||
+                Boolean(readError) ||
+                capacity.trim() === String(view.ledger.capacity)
+              }
+            >
+              {capacityBusy ? "正在保存…" : "保存容量"}
+            </button>
+          </form>
+          {capacityError && (
+            <p className="form-error" role="alert">
+              {capacityError}
+            </p>
+          )}
+          {capacityNotice && (
+            <p className="feedback feedback-success" role="status">
+              {capacityNotice}
+            </p>
+          )}
+        </section>
+      )}
       {subscriptionError && (
         <p className="feedback feedback-error" role="status">
           实时状态推送不可用；任务仍可只读核对，请手动刷新或返回窗口时重试。
@@ -821,8 +1123,7 @@ export default function TaskWorkbench({
           active &&
           isReservation(active.phase) &&
           !active.recoveryRequired &&
-          view &&
-          !view.dispatchActive &&
+          !view?.dispatchActive &&
           view?.document &&
           view.document.source == null &&
           view.document.events.length === 0 &&
@@ -941,9 +1242,40 @@ export default function TaskWorkbench({
       {view && !readError ? (
         <QueueList queue={view.queue} busy={blocked} {...queueActions} />
       ) : null}
-      {view && (
+      {view && activeTasks.length > 0 && (
+        <section
+          className="task-section active-slot-list"
+          aria-label="当前活动任务"
+        >
+          <div className="section-heading">
+            <h2>当前活动任务</h2>
+            <span className="section-caption">
+              {activeCount} 项占用主任务槽
+            </span>
+          </div>
+          <div className="action-row">
+            {activeTasks.map((task) => (
+              <button
+                key={`${task.taskId}:${task.generation}`}
+                type="button"
+                className={`ghost-button ${
+                  task.taskId === active?.taskId ? "is-selected" : ""
+                }`}
+                disabled={busy || task.taskId === active?.taskId}
+                aria-pressed={task.taskId === active?.taskId}
+                onClick={() => selectTask(task.taskId)}
+              >
+                {task.taskId} · {phaseLabels[task.phase] ?? task.phase}
+                {task.recoveryRequired ? " · 需要核实" : ""}
+                {task.dispatchActive ? " · 派发中" : ""}
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
+      {view && activeTasks.length > 0 && active && (
         <TaskCard
-          key={active ? `${active.taskId}:${view.ledger.generation}` : "idle"}
+          key={`${active.taskId}:${active.generation}`}
           view={view}
           busy={blocked}
           preview={visiblePreview}
@@ -959,7 +1291,7 @@ export default function TaskWorkbench({
           view && !readError && active
             ? {
                 taskId: active.taskId,
-                generation: view.ledger.generation,
+                generation: active.generation,
                 projectId: active.projectId,
               }
             : null
@@ -979,29 +1311,48 @@ export default function TaskWorkbench({
             </button>
           </div>
         )}
-      {canPlan && (
+      {showNewPlanButton && (
+        <button
+          type="button"
+          className="ghost-button"
+          disabled={blocked}
+          onClick={() => setNewTaskOpen(true)}
+        >
+          {activePlanPending ? "加入排队" : "安排新任务"}
+        </button>
+      )}
+      {showPlanForm ? (
         <PlanForm
           key={
             sourcePlan
               ? `${sourcePlan.boardTaskId}:${sourcePlan.boardRevision}:${sourcePlan.ledgerRevision}`
-              : "manual"
+              : queuedPromotion
+                ? `queued:${queuedPromotion.taskId}:${queuedPromotion.requestId}`
+                : `${selectedTaskId ?? "idle"}:${view?.ledger.revision ?? 0}`
           }
           projects={projects}
           busy={blocked}
           projectBusy={projectBusy}
-          activeProject={active?.projectId}
+          activeProject={
+            queuedPromotion?.projectId ??
+            (newTaskOpen ? undefined : active?.projectId)
+          }
           source={sourcePlan}
           blocker={planBlocker}
           draft={planDraft}
+          submitLabel={queuedPromotion ? "补全并预留队首" : undefined}
           onDraftChange={(input) => {
             if (sourcePlan) setSourceDraft({ ...input });
             else onDraftChange(input);
           }}
           onAddProject={onAddProject}
           onCancelSource={cancelSourcePlan}
-          onSubmit={planSubmit}
+          onSubmit={(input) => {
+            setNewTaskOpen(false);
+            planSubmit(input);
+          }}
         />
-      )}
+      ) : null}
     </section>
   );
 }

@@ -114,10 +114,10 @@ function BoardDetailDrawer({
     teambitionPlanBlocker = "来源任务已有执行占用或写者租约。";
   } else if (!prerequisitesReady) {
     teambitionPlanBlocker = "前置任务尚未完成人工终审。";
+  } else if (parallelActive) {
+    teambitionPlanBlocker = "已有并行工作流占用当前主任务槽。";
   } else if (workflowBlocker) {
     teambitionPlanBlocker = workflowBlocker;
-  } else if (parallelActive) {
-    teambitionPlanBlocker = "已有并行工作流占用主任务槽。";
   }
   const canStartTeambitionPlan = teambitionPlanBlocker === null;
   const teambitionPlanBound = boundTeambitionTaskId === task.id;

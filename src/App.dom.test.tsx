@@ -21,7 +21,16 @@ type LauncherStart = ReturnType<
   typeof launcherModule.createSessionStore
 >["start"];
 const emptyWorkbenchSnapshot = {
-  ledger: { revision: 0, generation: 0, active: null },
+  ledger: {
+    revision: 0,
+    generation: 0,
+    capacity: 1,
+    activeCount: 0,
+    queueCount: 0,
+    active: null,
+    activeTasks: [],
+  },
+  selectedTaskId: null,
   document: null,
   dispatchActive: false,
   queue: [],

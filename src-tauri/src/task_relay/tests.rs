@@ -31,6 +31,7 @@ fn fixture() -> (Ledger, Ticket, Plan, [PathBuf; 2]) {
     let state = ledger.claim(&id, &cwd.to_string_lossy(), "owner").unwrap();
     let ticket = Ticket {
         task_id: id,
+        project_id: cwd.to_string_lossy().into_owned(),
         owner_id: "owner".into(),
         generation: state.generation,
         revision: state.revision,
@@ -1428,6 +1429,7 @@ fn team_reviewer_pass_is_forced_blocked_then_retried_after_report_backfill() {
 
     let retry_ticket = Ticket {
         task_id: task_id.clone(),
+        project_id: ticket.project_id.clone(),
         owner_id: ticket.owner_id.clone(),
         generation,
         revision: snapshot.revision,
@@ -1785,6 +1787,7 @@ fn team_unverified_result_keeps_occupancy_without_replay() {
     assert!(team_next_step(&document, None).is_err());
     let next = Ticket {
         task_id: task_id.clone(),
+        project_id: ticket.project_id.clone(),
         owner_id: ticket.owner_id.clone(),
         generation,
         revision: snapshot.revision,
@@ -1818,6 +1821,7 @@ fn team_reply_rounds_are_bounded_to_four_and_retry_only_the_blocked_step() {
     let generation = ticket.generation;
     let ticket_for = |revision: u64| Ticket {
         task_id: task_id.clone(),
+        project_id: ticket.project_id.clone(),
         owner_id: owner_id.clone(),
         generation,
         revision,
@@ -1952,6 +1956,7 @@ fn team_blocked_step_resumes_with_reply_and_produces_team_evidence() {
     assert_eq!(blocked.active.as_ref().unwrap().phase, Phase::WaitingInput);
     let reply_ticket = Ticket {
         task_id: task_id.clone(),
+        project_id: ticket.project_id.clone(),
         owner_id: ticket.owner_id.clone(),
         generation,
         revision: blocked.revision,
@@ -2196,6 +2201,7 @@ fn team_pausing_keeps_result_recoverable_and_failed_review_stays_waiting() {
     );
     let next = Ticket {
         task_id: task_id.clone(),
+        project_id: ticket.project_id.clone(),
         owner_id: owner_id.clone(),
         generation,
         revision: resumed.revision,

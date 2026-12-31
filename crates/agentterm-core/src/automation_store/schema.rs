@@ -59,7 +59,28 @@ pub(crate) fn create_automation_schema(connection: &Connection) -> Result<(), Re
             sequence INTEGER PRIMARY KEY AUTOINCREMENT,
             task_id TEXT NOT NULL UNIQUE REFERENCES tasks(id),
             issue_id TEXT NOT NULL UNIQUE,
-            dispatch_json TEXT NOT NULL
+            dispatch_json TEXT NOT NULL,
+            request_id TEXT,
+            cancelled INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE TABLE IF NOT EXISTS workflow_main_slots (
+            task_id TEXT PRIMARY KEY REFERENCES tasks(id),
+            project_id TEXT NOT NULL,
+            owner_id TEXT NOT NULL,
+            generation INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS workflow_main_intents (
+            task_id TEXT PRIMARY KEY,
+            kind TEXT NOT NULL CHECK(kind IN ('claim', 'promote')),
+            project_id TEXT NOT NULL,
+            owner_id TEXT NOT NULL,
+            min_generation INTEGER NOT NULL,
+            generation INTEGER,
+            request_id TEXT,
+            sequence INTEGER,
+            dispatch_json TEXT,
+            updated_at INTEGER NOT NULL
         );
         CREATE TABLE IF NOT EXISTS workflow_parallel_groups (
             id TEXT PRIMARY KEY,
@@ -204,6 +225,17 @@ pub(crate) fn create_automation_schema(connection: &Connection) -> Result<(), Re
     ] {
         ensure_column(connection, "workflow_runs", column, declaration)?;
     }
+    ensure_column(connection, "workflow_queue", "request_id", "TEXT")?;
+    ensure_column(
+        connection,
+        "workflow_queue",
+        "cancelled",
+        "INTEGER NOT NULL DEFAULT 0",
+    )?;
+    connection.execute_batch(
+        "CREATE UNIQUE INDEX IF NOT EXISTS workflow_queue_request_id_uq
+            ON workflow_queue(request_id) WHERE request_id IS NOT NULL;",
+    )?;
     ensure_column(
         connection,
         "workflow_interjections",

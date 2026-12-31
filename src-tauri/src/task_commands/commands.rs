@@ -96,8 +96,9 @@ pub fn manual_end_task(
 #[tauri::command(async)]
 pub fn workbench_snapshot(
     state: tauri::State<'_, TaskLedgerState>,
+    selected_task_id: Option<String>,
 ) -> Result<WorkbenchView, String> {
-    state.workbench()
+    state.workbench_selected(selected_task_id.as_deref())
 }
 
 #[tauri::command(async)]
@@ -251,7 +252,7 @@ pub fn reference_task_artifact(
 ) -> Result<WorkbenchView, String> {
     let (_, store) = state.current_store(&task_id, generation, expected_revision, true)?;
     store.reference(&relative_path, &label)?;
-    state.workbench()
+    state.workbench_selected(Some(&task_id))
 }
 
 #[tauri::command(async)]
@@ -299,7 +300,7 @@ pub fn record_task_authorization(
         granted_at_ms: now_millis(),
         expires_at_ms: input.expires_at_ms,
     })?;
-    state.workbench()
+    state.workbench_selected(Some(&task_id))
 }
 
 #[tauri::command(async)]
@@ -415,7 +416,7 @@ pub fn execute_authorized_external_operation(
         {
             return Err("幂等键已用于不同请求，请核实原回执".into());
         }
-        return state.workbench();
+        return state.workbench_selected(Some(&task_id));
     }
     let authorization = document
         .authorizations
@@ -537,7 +538,7 @@ pub fn create_data_workflow_pack(
         }
         _ => return Err("未知数据工作流草稿类型".into()),
     }
-    state.workbench()
+    state.workbench_selected(Some(&task_id))
 }
 
 #[tauri::command(async)]
@@ -560,7 +561,7 @@ pub fn run_readonly_data_query(
         let (_, store) = state.current_store(&task_id, generation, expected_revision, true)?;
         store_query_evidence(&store, &evidence)?;
     }
-    state.workbench()
+    state.workbench_selected(Some(&task_id))
 }
 
 #[tauri::command(async)]
@@ -597,7 +598,7 @@ pub fn refresh_readonly_query_evidence(
         let job_code = evidence.job_code.as_deref().unwrap_or("未知作业号");
         return Err(query_evidence_registration_failure(job_code, &error));
     }
-    state.workbench()
+    state.workbench_selected(Some(&task_id))
 }
 
 #[tauri::command(async)]
@@ -693,7 +694,7 @@ pub fn associate_task_session(
         store.associate_session(session)?;
         Ok(())
     })?;
-    state.workbench()
+    state.workbench_selected(Some(&task_id))
 }
 
 #[tauri::command(async)]
@@ -751,7 +752,7 @@ pub fn dispatch_controlled_task(
         &session_id,
     )?;
     state.start_controlled_dispatch_holding_runtime(runtime, ticket, plan, store)?;
-    state.workbench()
+    state.workbench_selected(Some(&task_id))
 }
 
 #[tauri::command(async)]
@@ -766,7 +767,7 @@ pub fn dispatch_team_task(
     reply: Option<String>,
 ) -> Result<WorkbenchView, String> {
     let runtime = state.runtime.lock_active();
-    if runtime.is_some() {
+    if runtime.contains_key(&task_id) {
         return Err("已有受控派发正在运行，请先核对当前状态".into());
     }
     let (snapshot, store) = state.current_store(&task_id, generation, expected_revision, true)?;
@@ -781,6 +782,7 @@ pub fn dispatch_team_task(
         return Err("当前任务阶段不能派发团队步骤".into());
     }
     let document = store.snapshot()?;
+    let project_id = active.project_id.clone();
     if document.plan.task_id != task_id
         || document.plan.generation != generation
         || document.plan.project_id != active.project_id
@@ -803,6 +805,7 @@ pub fn dispatch_team_task(
     let _ = crate::task_team::prompt(
         &crate::task_relay::Ticket {
             task_id: task_id.clone(),
+            project_id: project_id.clone(),
             owner_id: state.owner_id.clone(),
             generation,
             revision: expected_revision,
@@ -827,6 +830,7 @@ pub fn dispatch_team_task(
         .map_err(|_| "项目目录不可用，不能派发".to_string())?;
     let ticket = crate::task_relay::Ticket {
         task_id,
+        project_id,
         owner_id: state.owner_id.clone(),
         generation,
         revision: expected_revision,
@@ -867,22 +871,14 @@ pub fn preview_task_artifact(
 pub fn task_ledger_initialize(
     state: tauri::State<'_, TaskLedgerState>,
 ) -> Result<TaskLedgerView, String> {
-    state
-        .ledger()?
-        .initialize()
-        .map(|snapshot| state.view(snapshot))
-        .map_err(|error| error.to_string())
+    state.initialize_ledger_view()
 }
 
 #[tauri::command(async)]
 pub fn task_ledger_snapshot(
     state: tauri::State<'_, TaskLedgerState>,
 ) -> Result<TaskLedgerView, String> {
-    state
-        .ledger()?
-        .snapshot()
-        .map(|snapshot| state.view(snapshot))
-        .map_err(|error| error.to_string())
+    state.ledger_snapshot_view()
 }
 
 #[tauri::command(async)]

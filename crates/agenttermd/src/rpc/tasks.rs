@@ -422,6 +422,7 @@ pub(super) fn human_finalize(
     board: &BoardService,
 ) -> Result<BoardSnapshot, RpcError> {
     let params: HumanFinalizeParams = parse_params(params)?;
+    let task_id = params.task_id.clone();
     board.execute(
         params.expected_revision,
         ChangeKind::Workflow,
@@ -478,6 +479,7 @@ pub(super) fn human_finalize(
             }
         },
     )?;
+    board.reconcile_workflow_task_slot(&task_id)?;
     board.snapshot()
 }
 

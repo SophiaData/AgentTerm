@@ -140,7 +140,7 @@ pub struct BoardState {
     subscribers: Arc<Mutex<Vec<SyncSender<RpcEvent>>>>,
     heartbeat_stop: Arc<AtomicBool>,
     heartbeat_thread: Mutex<Option<thread::JoinHandle<()>>>,
-    max_concurrent_workers: usize,
+    workflow_owner_id: String,
     workflow_runtime_enabled: bool,
     workers: Mutex<HashMap<WorkerKey, Arc<Mutex<crate::process::ManagedChild>>>>,
     dispatch_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
@@ -167,6 +167,7 @@ mod dispatch;
 pub(crate) mod remote;
 mod tasks;
 mod worktrees;
+mod workflow_ledger;
 pub(crate) use background_pty::WebsocketPtyStreams;
 use board::broadcast;
 pub use control::{add_approval, handle_mobile_request, stopping, sync_approval};

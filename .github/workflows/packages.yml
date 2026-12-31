@@ -512,7 +512,7 @@ jobs:
     if: inputs.platform != 'macos'
     needs: [desktop, windows-codex-reference]
     runs-on: windows-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
@@ -549,7 +549,7 @@ jobs:
           "AGENTTERM_TEAM_CODEX_BIN=$codex" >> $env:GITHUB_ENV
       - name: Verify installed Windows data workbench
         shell: pwsh
-        timeout-minutes: 12
+        timeout-minutes: 20
         run: python scripts/check-native-codex.py --desktop-data
 
   publish-npm:

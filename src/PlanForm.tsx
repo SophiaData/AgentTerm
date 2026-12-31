@@ -15,6 +15,7 @@ export function PlanForm({
   source,
   blocker,
   draft,
+  submitLabel,
   onDraftChange,
   onAddProject,
   onCancelSource,
@@ -27,6 +28,7 @@ export function PlanForm({
   source?: TeambitionPlanSource | null;
   blocker?: string | null;
   draft: PlanInput;
+  submitLabel?: string;
   onDraftChange: (input: PlanInput) => void;
   onAddProject: () => void;
   onCancelSource?: () => void;
@@ -36,6 +38,8 @@ export function PlanForm({
   const [confirmed, setConfirmed] = useState(false);
   const projectId =
     source?.projectId ?? selectedProject(draft, projects, activeProject);
+  const actionLabel =
+    submitLabel ?? (source ? "确认并预留排障计划" : "保存任务计划");
   function change(field: keyof PlanInput, value: string) {
     setProblem(null);
     setConfirmed(false);
@@ -250,11 +254,7 @@ export function PlanForm({
               Boolean(source && !confirmed)
             }
           >
-            {busy
-              ? "正在处理…"
-              : source
-                ? "确认并预留排障计划"
-                : "保存任务计划"}
+            {busy ? "正在处理…" : actionLabel}
           </button>
           {source && onCancelSource ? (
             <button

@@ -1,10 +1,10 @@
 use agentterm_core::automation::{
     ApprovalActionRequest, ApprovalDecisionRequest, ApprovalDecisionResult, ApprovalRequestResult,
     BotCommPolicy, BotCommPolicyUpdate, BotCommsQuery, BotCommsSnapshot, InboxSnapshot,
-    OrchestratorPlan, OrchestratorPlanRequest, ParallelWorkflowDispatch, ParallelWorkflowResult,
-    QueuedWorkflow, RuntimeStatus, ThreadHandoff, ThreadHandoffList, ThreadHandoffQuery,
-    ThreadHandoffRequest, WorkflowDispatch, WorkflowDispatchResult, WorkflowInterjectRequest,
-    WorkflowInterjectResult, WorkflowTransitionResult,
+    MainTaskCapacity, OrchestratorPlan, OrchestratorPlanRequest, ParallelWorkflowDispatch,
+    ParallelWorkflowResult, QueuedWorkflow, RuntimeStatus, ThreadHandoff, ThreadHandoffList,
+    ThreadHandoffQuery, ThreadHandoffRequest, WorkflowDispatch, WorkflowDispatchResult,
+    WorkflowInterjectRequest, WorkflowInterjectResult, WorkflowTransitionResult,
 };
 use agentterm_core::repository::{
     AttemptRecord, BoardSnapshot, BoardTask, ReviewComment, TaskAssignee, TaskEvent, TaskPriority,
@@ -152,6 +152,30 @@ pub fn board_snapshot() -> Result<BoardSnapshot, String> {
 }
 
 #[tauri::command(async)]
+pub fn main_task_capacity() -> Result<MainTaskCapacity, String> {
+    automation_call(
+        agentterm_core::protocol::MAIN_TASK_CAPACITY,
+        serde_json::Value::Null,
+        "MainTaskCapacity",
+    )
+}
+
+#[tauri::command(async)]
+pub fn set_main_task_capacity(
+    expected_revision: u64,
+    capacity: u8,
+) -> Result<MainTaskCapacity, String> {
+    automation_call(
+        agentterm_core::protocol::MAIN_TASK_SET_CAPACITY,
+        serde_json::json!({
+            "expectedRevision": expected_revision,
+            "capacity": capacity,
+        }),
+        "MainTaskCapacity",
+    )
+}
+
+#[tauri::command(async)]
 pub fn board_create_task(
     projects: tauri::State<'_, crate::projects::ProjectStore>,
     task: BoardTask,
@@ -206,7 +230,7 @@ pub fn handoff_workbench_task(
     expected_revision: u64,
 ) -> Result<(), String> {
     let runtime = state.runtime.lock_active();
-    if runtime.is_some() {
+    if runtime.contains_key(&task_id) {
         return Err("任务正在执行，不能交接受管工作流".into());
     }
     let (snapshot, store) = state.current_store(&task_id, generation, expected_revision, true)?;

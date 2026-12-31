@@ -90,13 +90,13 @@ fn acquire_instance_and_board(
         board_directory.parent().ok_or("无法定位主任务账本")?
     };
     let board = Arc::new(
-        BoardService::open(
+        BoardService::open_with_ledger(
             &board_directory.join("agentterm-board.sqlite3"),
             &board_directory.join("agentterm-board-snapshot.json"),
             daemon_instance_id,
+            ledger_directory.join("agentterm-main-task-ledger.log"),
         )
-        .map_err(|error| format!("无法打开 SQLite 看板：{error}"))?
-        .with_main_ledger_path(ledger_directory.join("agentterm-main-task-ledger.log")),
+        .map_err(|error| format!("无法打开 SQLite 看板：{error}"))?,
     );
     Ok((instance, board))
 }

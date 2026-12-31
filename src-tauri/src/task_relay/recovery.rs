@@ -1,7 +1,7 @@
 //! Recovery assessment and ledger phase coordination for a dispatched attempt.
 
 use crate::task_document::{AttemptState, Document, DocumentStore};
-use crate::task_ledger::{Ledger, Phase, Snapshot};
+use crate::task_ledger::{Ledger, LedgerError, Phase, Snapshot};
 use crate::task_process::{self, ProcessControl, ProcessObservation};
 use std::path::PathBuf;
 use std::time::Duration;
@@ -73,26 +73,27 @@ pub(super) fn resume_recorded_after_recovery_with_binaries(
     binaries: &[PathBuf; 2],
     control: ProcessControl,
 ) -> Result<Outcome, RelayError> {
-    let snapshot = ledger.snapshot().map_err(ledger_error)?;
+    let cwd = plan
+        .project_dir
+        .canonicalize()
+        .map_err(|_| RelayError::InvalidPlan)?;
+    let project_id = cwd.to_string_lossy().into_owned();
+    let snapshot = ledger
+        .active_snapshot_exact(&project_id, task_id, generation)
+        .map_err(|error| match error {
+            LedgerError::Stale => RelayError::Stale,
+            other => ledger_error(other),
+        })?;
     let active = snapshot.active.as_ref().ok_or(RelayError::Stale)?;
     if snapshot.generation != generation
         || snapshot.revision != expected_revision
         || active.task_id != task_id
         || active.phase != Phase::RecoveryRequired
-        || active.project_id
-            != plan
-                .project_dir
-                .canonicalize()
-                .map_err(|_| RelayError::InvalidPlan)?
-                .to_string_lossy()
+        || active.project_id != project_id
     {
         return Err(RelayError::Stale);
     }
     let document = store.snapshot().map_err(RelayError::Document)?;
-    let cwd = plan
-        .project_dir
-        .canonicalize()
-        .map_err(|_| RelayError::InvalidPlan)?;
     if document.plan.task_id != task_id
         || document.plan.generation != generation
         || document.plan.project_id != cwd.to_string_lossy()
@@ -111,10 +112,17 @@ pub(super) fn resume_recorded_after_recovery_with_binaries(
         )));
     }
     let resumed = ledger
-        .resume_after_recovery(new_owner, task_id, generation, expected_revision)
+        .resume_after_recovery_exact(
+            &project_id,
+            new_owner,
+            task_id,
+            generation,
+            expected_revision,
+        )
         .map_err(ledger_error)?;
     let ticket = Ticket {
         task_id: task_id.into(),
+        project_id,
         owner_id: new_owner.into(),
         generation,
         revision: resumed.revision,
@@ -130,7 +138,8 @@ pub(super) fn phase(
 ) -> Result<Snapshot, RelayError> {
     let mut lock_retries = 0;
     loop {
-        match ledger.set_phase(
+        match ledger.set_phase_exact(
+            &ticket.project_id,
             &ticket.owner_id,
             &ticket.task_id,
             ticket.generation,
@@ -153,12 +162,9 @@ pub(super) fn phase_from_current(
     ticket: &Ticket,
     next: Phase,
 ) -> Result<Snapshot, RelayError> {
-    let current = ledger.snapshot().map_err(ledger_error)?;
+    let current = active_snapshot_for_ticket(ledger, ticket)?;
     let active = current.active.as_ref().ok_or(RelayError::Stale)?;
-    if current.generation != ticket.generation
-        || active.task_id != ticket.task_id
-        || active.owner_id != ticket.owner_id
-    {
+    if active.task_id != ticket.task_id || active.owner_id != ticket.owner_id {
         return Err(RelayError::Stale);
     }
     phase(ledger, ticket, &current, next)
@@ -172,12 +178,19 @@ pub(super) fn recover_after_failure(
     use crate::task_ledger::LedgerError;
     for retry in 0..5 {
         let result = (|| {
-            let current = ledger.snapshot()?;
+            let current = match ledger.active_snapshot_exact(
+                &ticket.project_id,
+                &ticket.task_id,
+                ticket.generation,
+            ) {
+                Ok(snapshot) => snapshot,
+                Err(LedgerError::Stale) => return Ok(()),
+                Err(error) => return Err(error),
+            };
             let Some(active) = &current.active else {
                 return Ok(());
             };
-            if current.generation != ticket.generation
-                || active.task_id != ticket.task_id
+            if active.task_id != ticket.task_id
                 || active.owner_id != ticket.owner_id
                 || !matches!(
                     active.phase,
@@ -196,7 +209,8 @@ pub(super) fn recover_after_failure(
                 return Ok(());
             }
             ledger
-                .set_phase(
+                .set_phase_exact(
+                    &ticket.project_id,
                     &ticket.owner_id,
                     &ticket.task_id,
                     ticket.generation,
@@ -213,6 +227,18 @@ pub(super) fn recover_after_failure(
         }
     }
     unreachable!("bounded recovery attempts always return")
+}
+
+pub(super) fn active_snapshot_for_ticket(
+    ledger: &Ledger,
+    ticket: &Ticket,
+) -> Result<Snapshot, RelayError> {
+    ledger
+        .active_snapshot_exact(&ticket.project_id, &ticket.task_id, ticket.generation)
+        .map_err(|error| match error {
+            LedgerError::Stale => RelayError::Stale,
+            other => ledger_error(other),
+        })
 }
 
 pub(super) fn ledger_error(error: crate::task_ledger::LedgerError) -> RelayError {

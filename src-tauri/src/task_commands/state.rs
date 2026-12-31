@@ -14,7 +14,8 @@ use crate::task_document::{
     validate_manual_reconciliation_input,
 };
 use crate::task_ledger::{
-    ActiveTask, Ledger, LedgerError, Phase, QueueSnapshot, Snapshot, owner_has_exited,
+    ActiveTask, ActiveTaskSlot, ActiveTaskTarget, Ledger, LedgerError, Phase, QueueSnapshot,
+    Snapshot, owner_has_exited,
 };
 use sha2::{Digest, Sha256};
 use std::path::PathBuf;
@@ -125,35 +126,6 @@ impl TaskLedgerState {
             .ok_or_else(|| "工作流数据库尚未配置，无法校验来源任务".to_string())
     }
 
-    pub(super) fn check_workflow_slot(&self) -> Result<(), LedgerError> {
-        let configured = self
-            .workflow_database
-            .lock()
-            .map_err(|_| LedgerError::InvalidData)?;
-        if let Some(path) = configured.as_ref() {
-            let occupied =
-                agentterm_core::repository::SqliteBoardRepository::has_occupied_workflow_at(path)
-                    .map_err(|_| LedgerError::InvalidData)?;
-            if occupied {
-                return Err(LedgerError::Occupied);
-            }
-        }
-        Ok(())
-    }
-
-    pub(crate) fn with_free_dispatch_slot<T>(
-        &self,
-        operation: impl FnOnce() -> Result<T, String>,
-    ) -> Result<T, String> {
-        self.ledger()?
-            .while_unoccupied(|| {
-                self.check_workflow_slot()
-                    .map_err(|error| error.to_string())?;
-                operation()
-            })
-            .map_err(|error| error.to_string())?
-    }
-
     pub(crate) fn ledger(&self) -> Result<Ledger, String> {
         Ledger::at(&self.ledger_path()?)
             .map(|ledger| ledger.with_change_notifier(self.workbench_change_sender.clone()))
@@ -174,21 +146,142 @@ impl TaskLedgerState {
         Ledger::at(&self.ledger_path()?).map_err(|error| error.to_string())
     }
 
+    fn active_view(
+        &self,
+        task: &ActiveTask,
+        generation: u64,
+        dispatch_active: bool,
+    ) -> ActiveTaskView {
+        let recovery_required =
+            task.owner_id != self.owner_id || task.phase == Phase::RecoveryRequired;
+        ActiveTaskView {
+            task_id: task.task_id.clone(),
+            project_id: task.project_id.clone(),
+            generation,
+            phase: task.phase.name().to_string(),
+            recovery_required,
+            dispatch_active,
+        }
+    }
+
     pub(super) fn view(&self, snapshot: Snapshot) -> TaskLedgerView {
+        if let Ok(queue_snapshot) = self.ledger().and_then(|ledger| {
+            ledger
+                .queue_snapshot()
+                .map_err(|error| error.to_string())
+        }) {
+            let selected = snapshot
+                .active
+                .as_ref()
+                .map(|task| task.task_id.as_str());
+            return self.ledger_view(&queue_snapshot, selected);
+        }
+        let active = snapshot.active.as_ref().map(|task| {
+            let dispatch_active = self.runtime.lock_active().values().any(|dispatch| {
+                dispatch.task_id == task.task_id
+                    && dispatch.project_id == task.project_id
+                    && dispatch.generation == snapshot.generation
+            });
+            self.active_view(task, snapshot.generation, dispatch_active)
+        });
+        let active_tasks = active.iter().cloned().collect::<Vec<_>>();
+        let active_count = active_tasks.len();
         TaskLedgerView {
             revision: snapshot.revision,
             generation: snapshot.generation,
-            active: snapshot.active.map(|task| {
-                let recovery_required =
-                    task.owner_id != self.owner_id || task.phase == Phase::RecoveryRequired;
-                ActiveTaskView {
-                    task_id: task.task_id,
-                    project_id: task.project_id,
-                    phase: task.phase.name().to_string(),
-                    recovery_required,
-                }
-            }),
+            capacity: 1,
+            active_count,
+            queue_count: 0,
+            active,
+            active_tasks,
         }
+    }
+
+    pub(super) fn ledger_view(
+        &self,
+        snapshot: &QueueSnapshot,
+        selected_task_id: Option<&str>,
+    ) -> TaskLedgerView {
+        let active = self.runtime.lock_active();
+        let active_tasks = snapshot
+            .active_tasks
+            .iter()
+            .map(|slot| {
+                let dispatch_active = active.values().any(|dispatch| {
+                    dispatch.task_id == slot.task.task_id
+                        && dispatch.project_id == slot.task.project_id
+                        && dispatch.generation == slot.generation
+                });
+                self.active_view(&slot.task, slot.generation, dispatch_active)
+            })
+            .collect::<Vec<_>>();
+        let selected = selected_task_id
+            .and_then(|task_id| {
+                active_tasks
+                    .iter()
+                    .find(|task| task.task_id == task_id)
+            })
+            .or_else(|| {
+                snapshot.active_tasks.iter().position(|slot| {
+                    slot.task.owner_id == self.owner_id
+                        && slot.task.phase != Phase::RecoveryRequired
+                })
+                .map(|index| &active_tasks[index])
+            })
+            .or_else(|| active_tasks.first())
+            .cloned();
+        TaskLedgerView {
+            revision: snapshot.revision,
+            generation: selected
+                .as_ref()
+                .map_or(snapshot.generation, |task| task.generation),
+            capacity: snapshot.max_active_main_tasks,
+            active_count: active_tasks.len(),
+            queue_count: snapshot.queue.len(),
+            active: selected,
+            active_tasks,
+        }
+    }
+
+    pub(super) fn initialize_ledger_view(&self) -> Result<TaskLedgerView, String> {
+        let ledger = self.ledger()?;
+        ledger.initialize().map_err(|error| error.to_string())?;
+        let snapshot = ledger.queue_snapshot().map_err(|error| error.to_string())?;
+        Ok(self.ledger_view(&snapshot, None))
+    }
+
+    pub(super) fn ledger_snapshot_view(&self) -> Result<TaskLedgerView, String> {
+        let ledger = self.ledger()?;
+        let snapshot = match ledger.queue_snapshot() {
+            Ok(snapshot) => snapshot,
+            Err(LedgerError::NotInitialized) => {
+                ledger.initialize().map_err(|error| error.to_string())?;
+                ledger.queue_snapshot().map_err(|error| error.to_string())?
+            }
+            Err(error) => return Err(error.to_string()),
+        };
+        Ok(self.ledger_view(&snapshot, None))
+    }
+
+    fn selected_slot<'a>(
+        &self,
+        snapshot: &'a QueueSnapshot,
+        selected_task_id: Option<&str>,
+    ) -> Option<&'a ActiveTaskSlot> {
+        selected_task_id
+            .and_then(|task_id| {
+                snapshot
+                    .active_tasks
+                    .iter()
+                    .find(|slot| slot.task.task_id == task_id)
+            })
+            .or_else(|| {
+                snapshot.active_tasks.iter().find(|slot| {
+                    slot.task.owner_id == self.owner_id
+                        && slot.task.phase != Phase::RecoveryRequired
+                })
+            })
+            .or_else(|| snapshot.active_tasks.first())
     }
 
     fn queue_items(snapshot: &QueueSnapshot) -> Vec<QueueItemView> {
@@ -200,6 +293,7 @@ impl TaskLedgerState {
                 position: index + 1,
                 state: "queued",
                 task_id: item.task_id.clone(),
+                project_id: item.project_id.clone(),
                 request_id: item.request_id.clone(),
                 request_source_session_id: item.request_source_session_id.clone(),
                 // Queue entries are requests, not active ownership claims. The
@@ -227,11 +321,13 @@ impl TaskLedgerState {
             return Err("项目未登记，请先选择已有项目".to_string());
         }
         self.ledger()?
-            .claim_checked(task_id, project_id, &self.owner_id, || {
-                self.check_workflow_slot()
-            })
-            .map(|snapshot| self.view(snapshot))
-            .map_err(|error| error.to_string())
+            .claim_checked(task_id, project_id, &self.owner_id, || Ok(()))
+            .map_err(|error| error.to_string())?;
+        let snapshot = self
+            .ledger()?
+            .queue_snapshot()
+            .map_err(|error| error.to_string())?;
+        Ok(self.ledger_view(&snapshot, Some(task_id)))
     }
 
     pub(super) fn document_store(
@@ -447,37 +543,46 @@ impl TaskLedgerState {
     }
 
     pub(crate) fn workbench(&self) -> Result<WorkbenchView, String> {
+        self.workbench_selected(None)
+    }
+
+    pub(crate) fn workbench_selected(
+        &self,
+        selected_task_id: Option<&str>,
+    ) -> Result<WorkbenchView, String> {
         let ledger = self.ledger()?;
         let queue_snapshot = ledger.queue_snapshot().map_err(|error| error.to_string())?;
-        let snapshot = Snapshot {
+        let selected_slot = self
+            .selected_slot(&queue_snapshot, selected_task_id)
+            .cloned();
+        let snapshot = selected_slot.as_ref().map(|slot| Snapshot {
             revision: queue_snapshot.revision,
-            generation: queue_snapshot.generation,
-            active: queue_snapshot.active.clone(),
-        };
-        let (runtime_busy, dispatch_active) = {
+            generation: slot.generation,
+            active: Some(slot.task.clone()),
+        });
+        let dispatch_active = selected_slot.as_ref().is_some_and(|slot| {
             let runtime = self
                 .runtime
                 .active
                 .lock()
-                .map_err(|_| "受控派发状态不可用".to_string())?;
-            let dispatch_active = runtime.as_ref().is_some_and(|dispatch| {
-                snapshot.active.as_ref().is_some_and(|task| {
-                    dispatch.task_id == task.task_id && dispatch.generation == snapshot.generation
-                })
-            });
-            (runtime.is_some(), dispatch_active)
-        };
-        let (document, evidence_valid) = if let Some(task) = &snapshot.active {
-            let store = self.document_store(&task.task_id, snapshot.generation)?;
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            runtime.values().any(|dispatch| {
+                dispatch.task_id == slot.task.task_id
+                    && dispatch.project_id == slot.task.project_id
+                    && dispatch.generation == slot.generation
+            })
+        });
+        let (document, evidence_valid) = if let Some(slot) = &selected_slot {
+            let store = self.document_store(&slot.task.task_id, slot.generation)?;
             if store.exists() {
                 let document = store.snapshot()?;
-                if document.plan.task_id != task.task_id
-                    || document.plan.generation != snapshot.generation
-                    || document.plan.project_id != task.project_id
+                if document.plan.task_id != slot.task.task_id
+                    || document.plan.generation != slot.generation
+                    || document.plan.project_id != slot.task.project_id
                 {
                     return Err("任务计划与当前账本不匹配，需核实".into());
                 }
-                let evidence_valid = task.phase == Phase::WaitingInput
+                let evidence_valid = slot.task.phase == Phase::WaitingInput
                     && !dispatch_active
                     && store.evidence_valid_for_document(&document);
                 (Some(document), evidence_valid)
@@ -487,28 +592,35 @@ impl TaskLedgerState {
         } else {
             (None, false)
         };
-        // Never combine an old document with a new task from another window.
+        // Never combine an old document with a new task or another window.
         if ledger.queue_snapshot().map_err(|error| error.to_string())? != queue_snapshot {
             return Err("任务状态已变化，请刷新".into());
         }
         // A failed relay may be unable to persist its final recovery phase.
         // Reading this state must expose recovery without rewriting the ledger.
         let interrupted = !dispatch_active
-            && snapshot.active.as_ref().is_some_and(|active| {
-                matches!(
-                    active.phase,
-                    Phase::Running | Phase::Verifying | Phase::Pausing
-                )
+            && snapshot.as_ref().is_some_and(|snapshot| {
+                snapshot.active.as_ref().is_some_and(|active| {
+                    matches!(
+                        active.phase,
+                        Phase::Running | Phase::Verifying | Phase::Pausing
+                    )
+                })
             });
         let needs_release_assessment = !dispatch_active
-            && snapshot.active.as_ref().is_some_and(|active| {
-                matches!(
-                    active.phase,
-                    Phase::WaitingInput | Phase::RecoveryRequired | Phase::RecoveredReserved
-                )
+            && snapshot.as_ref().is_some_and(|snapshot| {
+                snapshot.active.as_ref().is_some_and(|active| {
+                    matches!(
+                        active.phase,
+                        Phase::WaitingInput | Phase::RecoveryRequired | Phase::RecoveredReserved
+                    )
+                })
             });
         let recovery_needed = matches!(
-            (&snapshot.active, &document),
+            (
+                snapshot.as_ref().and_then(|snapshot| snapshot.active.as_ref()),
+                &document,
+            ),
             (Some(active), Some(document))
                 if active.phase == Phase::RecoveryRequired
                     || interrupted
@@ -530,19 +642,22 @@ impl TaskLedgerState {
             .as_ref()
             .map(|document| {
                 let owner_is_current = snapshot
-                    .active
                     .as_ref()
+                    .and_then(|snapshot| snapshot.active.as_ref())
                     .is_some_and(|active| active.owner_id == self.owner_id);
-                let owner_exited = snapshot.active.as_ref().is_some_and(|active| {
-                    active.owner_id != self.owner_id && owner_has_exited(&active.owner_id)
-                });
+                let owner_exited = snapshot
+                    .as_ref()
+                    .and_then(|snapshot| snapshot.active.as_ref())
+                    .is_some_and(|active| {
+                        active.owner_id != self.owner_id && owner_has_exited(&active.owner_id)
+                    });
                 document
                     .external_receipts
                     .iter()
                     .map(|receipt| {
                         external_receipt_reconciliation_view(
                             receipt,
-                            runtime_busy,
+                            dispatch_active,
                             owner_is_current,
                             owner_exited,
                         )
@@ -570,12 +685,15 @@ impl TaskLedgerState {
         } else {
             None
         };
-        let mut ledger_view = self.view(snapshot);
+        let mut ledger_view = self.ledger_view(&queue_snapshot, selected_task_id);
         if interrupted && let Some(active) = &mut ledger_view.active {
             active.recovery_required = true;
         }
         Ok(WorkbenchView {
             ledger: ledger_view,
+            selected_task_id: selected_slot
+                .as_ref()
+                .map(|slot| slot.task.task_id.clone()),
             document,
             recovery,
             dispatch_active,
@@ -604,7 +722,7 @@ impl TaskLedgerState {
             .active
             .lock()
             .map_err(|_| "受控派发状态不可用".to_string())?;
-        if runtime.is_some() {
+        if runtime.contains_key(task_id) {
             return Err("受控执行仍在收尾，请稍后重新核对".into());
         }
         let interrupted = active.owner_id == self.owner_id
@@ -638,7 +756,8 @@ impl TaskLedgerState {
         let mut changed = false;
         let revision = if interrupted {
             let snapshot = ledger
-                .set_phase(
+                .set_phase_exact(
+                    &active.project_id,
                     &self.owner_id,
                     task_id,
                     generation,
@@ -651,8 +770,13 @@ impl TaskLedgerState {
         } else {
             revision
         };
-        if let Err(error) =
-            ledger.resume_after_recovery(&self.owner_id, task_id, generation, revision)
+        if let Err(error) = ledger.resume_after_recovery_exact(
+            &active.project_id,
+            &self.owner_id,
+            task_id,
+            generation,
+            revision,
+        )
         {
             drop(runtime);
             self.notify_workbench_change_if(changed);
@@ -660,7 +784,7 @@ impl TaskLedgerState {
         }
         drop(runtime);
         self.notify_workbench_change_if(true);
-        self.workbench()
+        self.workbench_selected(Some(task_id))
     }
 
     pub(super) fn with_recovered_document_change(
@@ -670,10 +794,18 @@ impl TaskLedgerState {
         expected_revision: u64,
         write: impl FnOnce(&DocumentStore) -> Result<bool, String>,
     ) -> Result<WorkbenchView, String> {
-        let (_, store) = self.current_store(task_id, generation, expected_revision, true)?;
+        let (snapshot, store) =
+            self.current_store(task_id, generation, expected_revision, true)?;
+        let project_id = snapshot
+            .active
+            .as_ref()
+            .ok_or_else(|| "没有当前主任务".to_string())?
+            .project_id
+            .clone();
         let changed = self
             .ledger()?
-            .while_recovered(
+            .while_recovered_exact(
+                &project_id,
                 &self.owner_id,
                 task_id,
                 generation,
@@ -682,7 +814,7 @@ impl TaskLedgerState {
             )
             .map_err(|error| error.to_string())??;
         self.notify_workbench_change_if(changed);
-        self.workbench()
+        self.workbench_selected(Some(task_id))
     }
 
     pub(super) fn release_completed(
@@ -725,13 +857,21 @@ impl TaskLedgerState {
         expected_document_revision: u64,
         manual: bool,
     ) -> Result<WorkbenchView, String> {
+        let ledger = self.ledger_without_notification()?;
+        let snapshot = self.exact_active_snapshot(&ledger, task_id, generation, revision)?;
+        let project_id = snapshot
+            .active
+            .as_ref()
+            .ok_or_else(|| "没有当前主任务".to_string())?
+            .project_id
+            .clone();
         let store = self.document_store(task_id, generation)?;
         let runtime = self
             .runtime
             .active
             .lock()
             .map_err(|_| "受控派发状态不可用".to_string())?;
-        if runtime.is_some() {
+        if runtime.contains_key(task_id) {
             return Err("受控执行仍在运行，不能释放任务占用".into());
         }
         let kind = if manual {
@@ -753,13 +893,13 @@ impl TaskLedgerState {
             decision_document_revision: 0,
             document_guard: None,
         };
-        let ledger = self.ledger_without_notification()?;
         #[cfg(test)]
         let released = if self
             .test_fail_next_release_append
             .swap(false, std::sync::atomic::Ordering::SeqCst)
         {
-            ledger.release_completed_or_recovered_checked_with_append_failure(
+            ledger.release_completed_or_recovered_checked_with_append_failure_exact(
+                &project_id,
                 &self.owner_id,
                 task_id,
                 generation,
@@ -767,7 +907,8 @@ impl TaskLedgerState {
                 |active| recorder.verify(active),
             )
         } else {
-            ledger.release_completed_or_recovered_checked(
+            ledger.release_completed_or_recovered_checked_exact(
+                &project_id,
                 &self.owner_id,
                 task_id,
                 generation,
@@ -776,7 +917,8 @@ impl TaskLedgerState {
             )
         };
         #[cfg(not(test))]
-        let released = ledger.release_completed_or_recovered_checked(
+        let released = ledger.release_completed_or_recovered_checked_exact(
+            &project_id,
             &self.owner_id,
             task_id,
             generation,
@@ -806,7 +948,7 @@ impl TaskLedgerState {
         }
         drop(runtime);
         self.notify_workbench_change_if(true);
-        self.workbench()
+        self.workbench_selected(Some(task_id))
     }
 
     pub(super) fn plan_input(
@@ -887,7 +1029,7 @@ impl TaskLedgerState {
             .active
             .lock()
             .map_err(|_| "受控派发状态不可用".to_string())?;
-        if runtime.is_some() {
+        if runtime.contains_key(&task_id) {
             return Err("受控执行正在运行，不能预留新任务".into());
         }
         let mut validated = None;
@@ -924,10 +1066,7 @@ impl TaskLedgerState {
                         return Err(LedgerError::DocumentGate);
                     }
                     validated = Some(source);
-                    self.check_workflow_slot().map_err(|error| {
-                        failure = Some(error.to_string());
-                        LedgerError::DocumentGate
-                    })
+                    Ok(())
                 },
             )
             .map_err(|error| failure.unwrap_or_else(|| error.to_string()))?;
@@ -946,7 +1085,7 @@ impl TaskLedgerState {
         persisted.map_err(|error| {
             format!("来源计划已占用但任务文档落盘失败；请取消当前预留后重新从看板进入：{error}")
         })?;
-        self.workbench()
+        self.workbench_selected(Some(&task_id))
     }
 
     pub(super) fn attach_plan(
@@ -974,7 +1113,7 @@ impl TaskLedgerState {
             None
         };
         store.create_with_source(plan, source)?;
-        self.workbench()
+        self.workbench_selected(Some(task_id))
     }
 
     pub(super) fn create_task(
@@ -994,16 +1133,14 @@ impl TaskLedgerState {
         let mut plan = self.plan_input(projects, input, task_id, 1)?;
         let ledger = self.ledger()?;
         let snapshot = ledger
-            .claim_checked(&plan.task_id, &plan.project_id, &self.owner_id, || {
-                self.check_workflow_slot()
-            })
+            .claim_checked(&plan.task_id, &plan.project_id, &self.owner_id, || Ok(()))
             .map_err(|error| error.to_string())?;
         plan.generation = snapshot.generation;
         // Failure retains the reservation; attach_task_plan repairs only a
         // missing document, never silently releases or overwrites an existing one.
         self.document_store(&plan.task_id, plan.generation)?
             .create(plan)?;
-        self.workbench()
+        self.workbench_selected(Some(&task_id))
     }
 
     pub(crate) fn current_store(
@@ -1013,20 +1150,12 @@ impl TaskLedgerState {
         revision: u64,
         require_owner: bool,
     ) -> Result<(Snapshot, DocumentStore), String> {
-        let snapshot = self
-            .ledger()?
-            .snapshot()
-            .map_err(|error| error.to_string())?;
+        let ledger = self.ledger()?;
+        let snapshot = self.exact_active_snapshot(&ledger, task_id, generation, revision)?;
         let active = snapshot
             .active
             .as_ref()
             .ok_or_else(|| "没有当前主任务".to_string())?;
-        if active.task_id != task_id
-            || snapshot.generation != generation
-            || snapshot.revision != revision
-        {
-            return Err("任务代次或版本已变化，请刷新".into());
-        }
         if require_owner
             && (active.owner_id != self.owner_id || active.phase == Phase::RecoveryRequired)
         {
@@ -1034,6 +1163,30 @@ impl TaskLedgerState {
         }
         let store = self.document_store(task_id, generation)?;
         Ok((snapshot, store))
+    }
+
+    fn exact_active_snapshot(
+        &self,
+        ledger: &Ledger,
+        task_id: &str,
+        generation: u64,
+        revision: u64,
+    ) -> Result<Snapshot, String> {
+        let snapshot = ledger.queue_snapshot().map_err(|error| error.to_string())?;
+        if snapshot.revision != revision {
+            return Err("任务代次或版本已变化，请刷新".into());
+        }
+        let slot = snapshot
+            .active_tasks
+            .iter()
+            .find(|slot| slot.task.task_id == task_id && slot.generation == generation)
+            .cloned()
+            .ok_or_else(|| "任务代次或版本已变化，请刷新".to_string())?;
+        Ok(Snapshot {
+            revision: snapshot.revision,
+            generation: slot.generation,
+            active: Some(slot.task),
+        })
     }
 
     pub(crate) fn cancel_reservation(
@@ -1052,39 +1205,50 @@ impl TaskLedgerState {
 
     pub(crate) fn cancel_reservation_holding_runtime(
         &self,
-        runtime: std::sync::MutexGuard<'_, Option<crate::task_dispatch::ActiveDispatch>>,
+        runtime: std::sync::MutexGuard<
+            '_,
+            std::collections::HashMap<String, crate::task_dispatch::ActiveDispatch>,
+        >,
         task_id: &str,
         generation: u64,
         expected_revision: u64,
     ) -> Result<TaskLedgerView, String> {
-        if runtime.is_some() {
+        if runtime.contains_key(task_id) {
             return Err("受控执行正在运行，不能取消任务占用".into());
         }
         let store = self.document_store(task_id, generation)?;
+        let ledger = self.ledger_without_notification()?;
+        let snapshot = self.exact_active_snapshot(&ledger, task_id, generation, expected_revision)?;
+        let project_id = snapshot
+            .active
+            .as_ref()
+            .ok_or_else(|| "没有当前主任务".to_string())?
+            .project_id
+            .clone();
         let mut failure = None;
-        let snapshot = match self
-            .ledger_without_notification()?
-            .cancel_reservation_checked(
-                &self.owner_id,
-                task_id,
-                generation,
-                expected_revision,
-                |active| match verify_undispatched_reservation_document(
-                    &store, active, task_id, generation,
-                ) {
-                    Ok(()) => Ok(()),
-                    Err(message) => {
-                        failure = Some(message);
-                        Err(LedgerError::DocumentGate)
-                    }
-                },
+        match ledger.cancel_reservation_checked_exact(
+            &project_id,
+            &self.owner_id,
+            task_id,
+            generation,
+            expected_revision,
+            |active| match verify_undispatched_reservation_document(
+                &store, active, task_id, generation,
             ) {
-            Ok(snapshot) => snapshot,
+                Ok(()) => Ok(()),
+                Err(message) => {
+                    failure = Some(message);
+                    Err(LedgerError::DocumentGate)
+                }
+            },
+        ) {
+            Ok(_) => {}
             Err(error) => return Err(failure.unwrap_or_else(|| error.to_string())),
-        };
+        }
         drop(runtime);
         self.notify_workbench_change_if(true);
-        Ok(self.view(snapshot))
+        let snapshot = ledger.queue_snapshot().map_err(|error| error.to_string())?;
+        Ok(self.ledger_view(&snapshot, Some(task_id)))
     }
 
     pub(super) fn run_external_operation<F>(
@@ -1096,17 +1260,29 @@ impl TaskLedgerState {
     where
         F: FnOnce() -> crate::teambition::ExternalExecution,
     {
-        let store = self.document_store(context.task_id, context.generation)?;
+        let (snapshot, store) = self.current_store(
+            context.task_id,
+            context.generation,
+            context.expected_revision,
+            true,
+        )?;
+        let project_id = snapshot
+            .active
+            .as_ref()
+            .ok_or_else(|| "没有当前主任务".to_string())?
+            .project_id
+            .clone();
         let runtime = self
             .runtime
             .active
             .lock()
             .map_err(|_| "受控派发状态不可用".to_string())?;
-        if runtime.is_some() {
+        if runtime.contains_key(context.task_id) {
             return Err("受控执行正在运行，不能执行外部操作".into());
         }
         let mut failure = None;
-        let result = self.ledger_without_notification()?.with_owned_active_task(
+        let result = self.ledger_without_notification()?.with_owned_active_task_exact(
+            &project_id,
             &self.owner_id,
             context.task_id,
             context.generation,
@@ -1126,12 +1302,12 @@ impl TaskLedgerState {
         drop(runtime);
         self.notify_workbench_change_if(changed);
         let pending = match outcome {
-            ExternalIntentOutcome::Duplicate => return self.workbench(),
+            ExternalIntentOutcome::Duplicate => return self.workbench_selected(Some(context.task_id)),
             ExternalIntentOutcome::Reserved(pending) => *pending,
         };
         let execution = execute();
         store.complete_external_receipt(&pending, execution.status, execution.detail)?;
-        self.workbench()
+        self.workbench_selected(Some(context.task_id))
     }
 
     pub(super) fn record_external_receipt(
@@ -1139,17 +1315,31 @@ impl TaskLedgerState {
         context: ExternalOperationContext<'_>,
         input: ExternalReceiptInput,
     ) -> Result<WorkbenchView, String> {
-        let store = self.document_store(context.task_id, context.generation)?;
+        let (snapshot, store) = self.current_store(
+            context.task_id,
+            context.generation,
+            context.expected_revision,
+            true,
+        )?;
+        let project_id = snapshot
+            .active
+            .as_ref()
+            .ok_or_else(|| "没有当前主任务".to_string())?
+            .project_id
+            .clone();
         let runtime = self
             .runtime
             .active
             .lock()
             .map_err(|_| "受控派发状态不可用".to_string())?;
-        if runtime.is_some() {
+        if runtime.contains_key(context.task_id) {
             return Err("受控执行正在运行，不能登记外部回执".into());
         }
         let mut failure = None;
-        let changed = match self.ledger_without_notification()?.with_owned_active_task(
+        let changed = match self
+            .ledger_without_notification()?
+            .with_owned_active_task_exact(
+            &project_id,
             &self.owner_id,
             context.task_id,
             context.generation,
@@ -1167,7 +1357,7 @@ impl TaskLedgerState {
         };
         drop(runtime);
         self.notify_workbench_change_if(changed);
-        self.workbench()
+        self.workbench_selected(Some(context.task_id))
     }
 
     pub(super) fn generate_diagnostic_report(
@@ -1178,17 +1368,27 @@ impl TaskLedgerState {
         expected_document_revision: u64,
         input: &DiagnosticReportInput,
     ) -> Result<WorkbenchView, String> {
-        let store = self.document_store(task_id, generation)?;
+        let (snapshot, store) =
+            self.current_store(task_id, generation, expected_revision, true)?;
+        let project_id = snapshot
+            .active
+            .as_ref()
+            .ok_or_else(|| "没有当前主任务".to_string())?
+            .project_id
+            .clone();
         let runtime = self
             .runtime
             .active
             .lock()
             .map_err(|_| "受控派发状态不可用".to_string())?;
-        if runtime.is_some() {
+        if runtime.contains_key(task_id) {
             return Err("受控执行正在运行或收尾，暂不能生成排障报告".into());
         }
         let mut failure = None;
-        let changed = match self.ledger_without_notification()?.with_owned_active_task(
+        let changed = match self
+            .ledger_without_notification()?
+            .with_owned_active_task_exact(
+            &project_id,
             &self.owner_id,
             task_id,
             generation,
@@ -1212,7 +1412,7 @@ impl TaskLedgerState {
         };
         drop(runtime);
         self.notify_workbench_change_if(changed);
-        self.workbench()
+        self.workbench_selected(Some(task_id))
     }
 
     pub(super) fn store_readonly_query_evidence(
@@ -1224,25 +1424,22 @@ impl TaskLedgerState {
         register_source: bool,
     ) -> Result<bool, String> {
         let store = self.document_store(task_id, generation)?;
-        let runtime = self
-            .runtime
-            .active
-            .lock()
-            .map_err(|_| "受控派发状态不可用".to_string())?;
         let ledger = self.ledger_without_notification()?;
         let mut changed = None;
         for _ in 0..3 {
-            let snapshot = ledger.snapshot().map_err(|error| error.to_string())?;
+            let snapshot = ledger.queue_snapshot().map_err(|error| error.to_string())?;
             let active = snapshot
-                .active
-                .as_ref()
-                .ok_or_else(|| "没有当前主任务".to_string())?;
-            if active.task_id != task_id || snapshot.generation != generation {
-                return Err("任务代次或版本已变化，未能登记查询证据".into());
-            }
+                .active_tasks
+                .iter()
+                .find(|slot| {
+                    slot.task.task_id == task_id && slot.generation == generation
+                })
+                .ok_or_else(|| "任务代次或版本已变化，未能登记查询证据".to_string())?;
+            let project_id = active.task.project_id.clone();
             let expected_revision = snapshot.revision;
             let mut failure = None;
-            match ledger.with_owned_active_task(
+            match ledger.with_owned_active_task_exact(
+                &project_id,
                 &self.owner_id,
                 task_id,
                 generation,
@@ -1292,7 +1489,6 @@ impl TaskLedgerState {
         let Some(changed) = changed else {
             return Err("任务账本持续变化，未能安全登记查询证据".into());
         };
-        drop(runtime);
         self.notify_workbench_change_if(changed);
         Ok(changed)
     }
@@ -1306,15 +1502,13 @@ impl TaskLedgerState {
     ) -> Result<DiagnosticReportView, String> {
         let snapshot = self
             .ledger_without_notification()?
-            .snapshot()
+            .queue_snapshot()
             .map_err(|error| error.to_string())?;
         let active = snapshot
-            .active
-            .as_ref()
+            .active_tasks
+            .iter()
+            .find(|slot| slot.task.task_id == task_id && slot.generation == generation)
             .ok_or_else(|| "没有当前主任务".to_string())?;
-        if active.task_id != task_id || snapshot.generation != generation {
-            return Err("任务代次或版本已变化，请刷新".into());
-        }
         let store = self.document_store(task_id, generation)?;
         let report = store.read_diagnostic_report(
             expected_document_revision,
@@ -1322,7 +1516,7 @@ impl TaskLedgerState {
             generation,
             artifact_id,
         )?;
-        if report.project_id != active.project_id {
+        if report.project_id != active.task.project_id {
             return Err("任务计划与当前账本不匹配，拒绝读取报告".into());
         }
         Ok(report)
@@ -1337,19 +1531,27 @@ impl TaskLedgerState {
         input: ExternalReceiptReconciliationInput,
     ) -> Result<WorkbenchView, String> {
         validate_manual_reconciliation_input(&input.result, &input.basis)?;
-        let store = self.document_store(task_id, generation)?;
+        let (snapshot, store) =
+            self.current_store(task_id, generation, expected_revision, false)?;
+        let project_id = snapshot
+            .active
+            .as_ref()
+            .ok_or_else(|| "没有当前主任务".to_string())?
+            .project_id
+            .clone();
         let runtime = self
             .runtime
             .active
             .lock()
             .map_err(|_| "受控派发状态不可用".to_string())?;
-        if runtime.is_some() {
+        if runtime.contains_key(task_id) {
             return Err("受控执行仍在收尾，请稍后重新核对".into());
         }
         let mut failure = None;
         let changed = match self
             .ledger_without_notification()?
-            .with_reconcilable_active_task(
+            .with_reconcilable_active_task_exact(
+                &project_id,
                 &self.owner_id,
                 task_id,
                 generation,
@@ -1375,7 +1577,7 @@ impl TaskLedgerState {
         };
         drop(runtime);
         self.notify_workbench_change_if(changed);
-        self.workbench()
+        self.workbench_selected(Some(task_id))
     }
 
     pub(super) fn preview_external_reconciliation(
@@ -1391,7 +1593,7 @@ impl TaskLedgerState {
             .active
             .lock()
             .map_err(|_| "受控派发状态不可用".to_string())?;
-        if runtime.is_some() {
+        if runtime.contains_key(task_id) {
             return Err("受控执行仍在收尾，请稍后重新核对".into());
         }
         let (snapshot, store) =
@@ -1438,21 +1640,15 @@ impl TaskLedgerState {
             .active
             .lock()
             .map_err(|_| "受控派发状态不可用".to_string())?;
-        if runtime.is_some() {
+        if runtime.contains_key(task_id) {
             return Err("受控执行正在运行，不能恢复预留".into());
         }
         let ledger = self.ledger_without_notification()?;
-        let snapshot = ledger.snapshot().map_err(|error| error.to_string())?;
+        let snapshot = self.exact_active_snapshot(&ledger, task_id, generation, revision)?;
         let active = snapshot
             .active
             .as_ref()
             .ok_or_else(|| "没有当前主任务".to_string())?;
-        if active.task_id != task_id
-            || snapshot.generation != generation
-            || snapshot.revision != revision
-        {
-            return Err("任务代次或版本已变化，请刷新".into());
-        }
         if !active.phase.is_reserved() {
             return Err("已有派发意图，不能使用未派发预留恢复；占用继续保留".into());
         }
@@ -1469,11 +1665,14 @@ impl TaskLedgerState {
             }
         }
         let mut failure = None;
-        let result = ledger.recover_reservation_checked(
-            &self.owner_id,
-            task_id,
-            generation,
-            revision,
+        let result = ledger.recover_reservation_checked_exact(
+            ActiveTaskTarget {
+                project_id: &active.project_id,
+                owner_id: &self.owner_id,
+                task_id,
+                generation,
+                revision,
+            },
             release,
             |active| match verify_undispatched_reservation_document(
                 &store, active, task_id, generation,
@@ -1490,7 +1689,7 @@ impl TaskLedgerState {
         }
         drop(runtime);
         self.notify_workbench_change_if(true);
-        self.workbench()
+        self.workbench_selected(Some(task_id))
     }
 }
 

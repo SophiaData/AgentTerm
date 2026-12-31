@@ -58,6 +58,10 @@ pub const RUNTIME_STATUS: &str = "runtime.status";
 pub const RUNTIME_CHANGED: &str = "runtime/changed";
 pub const RUNTIME_REPORT_RATE_LIMIT: &str = "runtime.report_rate_limit";
 pub const RUNTIME_CLEAR_RATE_LIMIT: &str = "runtime.clear_rate_limit";
+/// Local desktop-only main-task capacity read and revision-checked update.
+/// These methods intentionally stay outside the remote/mobile allowlists.
+pub const MAIN_TASK_CAPACITY: &str = "mainTask.capacity";
+pub const MAIN_TASK_SET_CAPACITY: &str = "mainTask.setCapacity";
 pub const THREAD_HANDOFF: &str = "thread.handoff";
 pub const THREAD_HANDOFF_LIST: &str = "thread.handoff_list";
 pub const ORCHESTRATOR_PLAN: &str = "orchestrator.plan";
@@ -92,6 +96,8 @@ pub const FEATURE_BACKGROUND_PTY: &str = "pty/direct";
 /// `pty/start` accepts the optional `scheduleToken` field and injects it into
 /// the child through the fixed scheduler environment variable.
 pub const FEATURE_BACKGROUND_PTY_SCHEDULE_TOKEN: &str = "pty/scheduleToken";
+/// The daemon exposes the local main-task capacity read / CAS update methods.
+pub const FEATURE_MAIN_TASK_CAPACITY: &str = "mainTask.capacity";
 
 /// Error code for `RepositoryError::StaleLease` (missing, mismatched or expired
 /// worktree lease). `workflow.pause` matches on this exact code before taking
@@ -175,6 +181,7 @@ pub enum RpcResult {
     RuntimeStatus(RuntimeStatus),
     ProviderRateLimit(ProviderRateLimit),
     RateLimitCleared(bool),
+    MainTaskCapacity(MainTaskCapacity),
     ThreadHandoff(ThreadHandoff),
     ThreadHandoffList(ThreadHandoffList),
     OrchestratorPlan(OrchestratorPlan),
@@ -275,6 +282,19 @@ pub struct MobileStatus {
     pub paired: bool,
     pub pending_approvals: usize,
     pub revision: u64,
+}
+
+/// Durable main-task admission view exposed by the local daemon.
+///
+/// `capacity` is the single global bound shared by workbench tasks and every
+/// managed workflow path. `revision` is the ledger CAS token.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct MainTaskCapacity {
+    pub revision: u64,
+    pub capacity: u8,
+    pub active_count: usize,
+    pub queue_count: usize,
 }
 
 impl RpcResult {

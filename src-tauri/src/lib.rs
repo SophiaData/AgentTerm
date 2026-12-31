@@ -203,6 +203,8 @@ pub fn run() {
             task_commands::reassociate_task_session_after_recovery,
             task_commands::dispatch_controlled_task,
             task_commands::dispatch_team_task,
+            task_board::main_task_capacity,
+            task_board::set_main_task_capacity,
             task_board::board_snapshot,
             task_board::board_update_task_assignment,
             task_board::board_create_task,

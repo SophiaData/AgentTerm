@@ -463,8 +463,7 @@ pub fn codex_steer_thread(
     }
     Proxy::run(move |client| {
         client.require_active_turn(&project, &thread_id, &turn_id)?;
-        let tasks = app.state::<crate::task_commands::TaskLedgerState>();
-        tasks.with_free_dispatch_slot(|| client.steer(&thread_id, &turn_id, &text))
+        client.steer(&thread_id, &turn_id, &text)
     })
     .map_err(|error| {
         if error == DISCONNECTED {

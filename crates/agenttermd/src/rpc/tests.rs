@@ -3999,3 +3999,802 @@ fn bot_comms_list_filters_active_runs_and_worktrees_over_the_wire() {
     );
     board.shutdown();
 }
+
+fn exited_workflow_owner() -> String {
+    let mut command = if cfg!(windows) {
+        let mut command = Command::new("cmd");
+        command.args(["/C", "exit", "0"]);
+        command
+    } else {
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "exit 0"]);
+        command
+    };
+    let mut child = command.spawn().unwrap();
+    let pid = child.id();
+    assert!(child.wait().unwrap().success());
+    let owner = format!("{pid}-1");
+    assert!(agentterm_core::task_ledger::owner_has_exited(&owner));
+    owner
+}
+
+fn workflow_crash_fixture(label: &str) -> (PathBuf, BoardService, String, String) {
+    let (root, board) = board_fixture(label);
+    let project_id = temp_board_project(&format!("{label}-project"))
+        .to_string_lossy()
+        .into_owned();
+    let task_id = format!("task-{label}");
+    let mut task = new_task(&project_id);
+    task.id = task_id.clone();
+    board.repository.lock().unwrap().create_task(&task).unwrap();
+    board
+        .repository
+        .lock()
+        .unwrap()
+        .attach_worktree(&WorktreeRecord {
+            id: format!("worktree-{label}"),
+            task_id: task_id.clone(),
+            path: root.join("worktree").to_string_lossy().into_owned(),
+            branch: format!("branch-{label}"),
+            writer_lease_id: None,
+            archived: false,
+        })
+        .unwrap();
+    (root, board, project_id, task_id)
+}
+
+fn workflow_crash_dispatch(
+    task_id: &str,
+    worktree_id: &str,
+    issue_id: &str,
+    now: u64,
+) -> WorkflowDispatch {
+    WorkflowDispatch {
+        run_id: agentterm_core::automation::workflow_default_run_id(issue_id, now),
+        issue_id: issue_id.into(),
+        task_id: task_id.into(),
+        worktree_id: worktree_id.into(),
+        daemon_instance_id: "dead-daemon".into(),
+        budgets: agentterm_core::automation::WorkflowBudgets::default(),
+        initial_instruction: None,
+        verification_argv: Vec::new(),
+        coder_cli: None,
+        reviewer_cli: None,
+        child_pid: None,
+        child_start_ts: None,
+        now,
+    }
+}
+
+fn seed_workflow_queue(
+    board: &BoardService,
+    ledger: &agentterm_core::task_ledger::Ledger,
+    project_id: &str,
+    dispatch: &WorkflowDispatch,
+) -> (i64, String) {
+    let sequence = board
+        .repository
+        .lock()
+        .unwrap()
+        .enqueue_workflow(dispatch)
+        .unwrap()[0]
+        .sequence;
+    let request_id = agentterm_core::automation::workflow_queue_request_id(dispatch).unwrap();
+    ledger
+        .enqueue_with_source(
+            &dispatch.task_id,
+            project_id,
+            &request_id,
+            &format!("workflow:{}", dispatch.issue_id),
+            None,
+        )
+        .unwrap();
+    (sequence, request_id)
+}
+
+fn save_workflow_intent(
+    board: &BoardService,
+    intent: &agentterm_core::automation::WorkflowMainIntent,
+) {
+    board
+        .repository
+        .lock()
+        .unwrap()
+        .save_workflow_main_intent(intent, super::now_millis())
+        .unwrap();
+}
+
+#[test]
+fn workflow_claim_intent_before_ledger_claim_is_cleaned_idempotently() {
+    let (root, board, project_id, task_id) =
+        workflow_crash_fixture("claim-intent-only-recovery");
+    let ledger =
+        agentterm_core::task_ledger::Ledger::at(root.join("agentterm-main-task-ledger.log"))
+            .unwrap();
+    let before = ledger.queue_snapshot().unwrap();
+    let intent = agentterm_core::automation::WorkflowMainIntent {
+        task_id,
+        kind: agentterm_core::automation::WORKFLOW_MAIN_INTENT_CLAIM.into(),
+        project_id,
+        owner_id: exited_workflow_owner(),
+        min_generation: before.generation + 1,
+        generation: None,
+        request_id: None,
+        sequence: None,
+        dispatch_json: None,
+    };
+    save_workflow_intent(&board, &intent);
+
+    board.reconcile_workflow_state_locked().unwrap();
+    assert!(
+        board
+            .repository
+            .lock()
+            .unwrap()
+            .workflow_main_intent(&intent.task_id)
+            .unwrap()
+            .is_none()
+    );
+    assert!(ledger.queue_snapshot().unwrap().active_tasks.is_empty());
+
+    board.reconcile_workflow_state_locked().unwrap();
+    assert!(ledger.queue_snapshot().unwrap().active_tasks.is_empty());
+    board.shutdown();
+}
+
+#[test]
+fn workflow_task_reconcile_recovers_its_own_stale_claim_intent() {
+    let (root, board, project_id, task_id) =
+        workflow_crash_fixture("claim-current-owner-recovery");
+    let ledger =
+        agentterm_core::task_ledger::Ledger::at(root.join("agentterm-main-task-ledger.log"))
+            .unwrap();
+    let owner = board.workflow_owner_id.clone();
+    let claimed = ledger.claim(&task_id, &project_id, &owner).unwrap();
+    let generation = claimed.active.as_ref().unwrap().generation;
+    save_workflow_intent(
+        &board,
+        &agentterm_core::automation::WorkflowMainIntent {
+            task_id: task_id.clone(),
+            kind: agentterm_core::automation::WORKFLOW_MAIN_INTENT_CLAIM.into(),
+            project_id,
+            owner_id: owner,
+            min_generation: generation,
+            generation: Some(generation),
+            request_id: None,
+            sequence: None,
+            dispatch_json: None,
+        },
+    );
+
+    board.reconcile_workflow_task_slot(&task_id).unwrap();
+    assert!(ledger.queue_snapshot().unwrap().active_tasks.is_empty());
+    assert!(
+        board
+            .repository
+            .lock()
+            .unwrap()
+            .workflow_main_intent(&task_id)
+            .unwrap()
+            .is_none()
+    );
+    board.shutdown();
+}
+
+#[test]
+fn workflow_claim_intent_after_ledger_claim_cancels_an_exited_reservation() {
+    let (root, board, project_id, task_id) =
+        workflow_crash_fixture("claim-ledger-only-recovery");
+    let ledger =
+        agentterm_core::task_ledger::Ledger::at(root.join("agentterm-main-task-ledger.log"))
+            .unwrap();
+    let owner = exited_workflow_owner();
+    let claimed = ledger.claim(&task_id, &project_id, &owner).unwrap();
+    let generation = claimed.active.as_ref().unwrap().generation;
+    save_workflow_intent(
+        &board,
+        &agentterm_core::automation::WorkflowMainIntent {
+            task_id: task_id.clone(),
+            kind: agentterm_core::automation::WORKFLOW_MAIN_INTENT_CLAIM.into(),
+            project_id: project_id.clone(),
+            owner_id: owner.clone(),
+            min_generation: generation,
+            generation: None,
+            request_id: None,
+            sequence: None,
+            dispatch_json: None,
+        },
+    );
+    board
+        .repository
+        .lock()
+        .unwrap()
+        .save_workflow_main_slot(
+            &agentterm_core::automation::WorkflowMainSlot {
+                task_id: task_id.clone(),
+                project_id,
+                owner_id: owner,
+                generation,
+            },
+            super::now_millis(),
+        )
+        .unwrap();
+
+    board.reconcile_workflow_state_locked().unwrap();
+    assert!(ledger.queue_snapshot().unwrap().active_tasks.is_empty());
+    assert!(
+        board
+            .repository
+            .lock()
+            .unwrap()
+            .workflow_main_slot(&task_id)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        board
+            .repository
+            .lock()
+            .unwrap()
+            .workflow_main_intent(&task_id)
+            .unwrap()
+            .is_none()
+    );
+    board.shutdown();
+}
+
+#[test]
+fn workflow_claim_intent_after_sqlite_run_rebinds_the_exited_slot() {
+    let (root, board, project_id, task_id) =
+        workflow_crash_fixture("claim-sqlite-only-recovery");
+    let ledger =
+        agentterm_core::task_ledger::Ledger::at(root.join("agentterm-main-task-ledger.log"))
+            .unwrap();
+    let owner = exited_workflow_owner();
+    let claimed = ledger.claim(&task_id, &project_id, &owner).unwrap();
+    let generation = claimed.active.as_ref().unwrap().generation;
+    let dispatch = workflow_crash_dispatch(
+        &task_id,
+        "worktree-claim-sqlite-only-recovery",
+        "issue-claim-sqlite-only-recovery",
+        super::now_millis(),
+    );
+    board
+        .repository
+        .lock()
+        .unwrap()
+        .dispatch_workflow_with_main_ledger_admission(&dispatch)
+        .unwrap();
+    save_workflow_intent(
+        &board,
+        &agentterm_core::automation::WorkflowMainIntent {
+            task_id: task_id.clone(),
+            kind: agentterm_core::automation::WORKFLOW_MAIN_INTENT_CLAIM.into(),
+            project_id: project_id.clone(),
+            owner_id: owner,
+            min_generation: generation,
+            generation: Some(generation),
+            request_id: None,
+            sequence: None,
+            dispatch_json: None,
+        },
+    );
+
+    board.reconcile_workflow_state_locked().unwrap();
+    let snapshot = ledger.queue_snapshot().unwrap();
+    let active = snapshot.active_tasks.first().unwrap();
+    assert_eq!(active.generation, generation);
+    assert_eq!(active.task.owner_id, board.workflow_owner_id);
+    assert_eq!(
+        active.task.phase,
+        agentterm_core::task_ledger::Phase::RecoveredReserved
+    );
+    let mapping = board
+        .repository
+        .lock()
+        .unwrap()
+        .workflow_main_slot(&task_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(mapping.owner_id, board.workflow_owner_id);
+    assert!(
+        board
+            .repository
+            .lock()
+            .unwrap()
+            .workflow_run_exists(&dispatch.run_id)
+            .unwrap()
+    );
+    assert!(
+        board
+            .repository
+            .lock()
+            .unwrap()
+            .workflow_main_intent(&task_id)
+            .unwrap()
+            .is_none()
+    );
+    board.shutdown();
+}
+
+#[test]
+fn workflow_promote_intent_before_ledger_promotion_keeps_the_queue_entry() {
+    let (root, board, project_id, task_id) =
+        workflow_crash_fixture("promote-intent-only-recovery");
+    let ledger =
+        agentterm_core::task_ledger::Ledger::at(root.join("agentterm-main-task-ledger.log"))
+            .unwrap();
+    let dispatch = workflow_crash_dispatch(
+        &task_id,
+        "worktree-promote-intent-only-recovery",
+        "issue-promote-intent-only-recovery",
+        super::now_millis(),
+    );
+    let (sequence, request_id) = seed_workflow_queue(&board, &ledger, &project_id, &dispatch);
+    let before = ledger.queue_snapshot().unwrap();
+    save_workflow_intent(
+        &board,
+        &agentterm_core::automation::WorkflowMainIntent {
+            task_id,
+            kind: agentterm_core::automation::WORKFLOW_MAIN_INTENT_PROMOTE.into(),
+            project_id,
+            owner_id: exited_workflow_owner(),
+            min_generation: before.generation + 1,
+            generation: None,
+            request_id: Some(request_id.clone()),
+            sequence: Some(sequence),
+            dispatch_json: Some(serde_json::to_string(&dispatch).unwrap()),
+        },
+    );
+
+    board.reconcile_workflow_state_locked().unwrap();
+    let snapshot = ledger.queue_snapshot().unwrap();
+    assert!(snapshot.active_tasks.is_empty());
+    assert_eq!(snapshot.queue.len(), 1);
+    assert_eq!(snapshot.queue[0].request_id, request_id);
+    assert_eq!(board.workflow_queue_projections().unwrap().len(), 1);
+    assert!(
+        board
+            .repository
+            .lock()
+            .unwrap()
+            .workflow_main_intent(&dispatch.task_id)
+            .unwrap()
+            .is_none()
+    );
+    board.shutdown();
+}
+
+#[test]
+fn workflow_promote_intent_recovers_after_ledger_promotion_before_sqlite_run() {
+    let (root, board, project_id, task_id) =
+        workflow_crash_fixture("promote-ledger-only-recovery");
+    let ledger =
+        agentterm_core::task_ledger::Ledger::at(root.join("agentterm-main-task-ledger.log"))
+            .unwrap();
+    let dispatch = workflow_crash_dispatch(
+        &task_id,
+        "worktree-promote-ledger-only-recovery",
+        "issue-promote-ledger-only-recovery",
+        super::now_millis(),
+    );
+    let (sequence, request_id) = seed_workflow_queue(&board, &ledger, &project_id, &dispatch);
+    let before = ledger.queue_snapshot().unwrap();
+    let min_generation = before.generation + 1;
+    let promoted = ledger
+        .promote_next(
+            &exited_workflow_owner(),
+            before.revision,
+            &before.queue[0],
+            |_, _| Ok(()),
+        )
+        .unwrap();
+    let active = promoted.active_tasks.first().unwrap();
+    assert_eq!(active.generation, min_generation);
+    save_workflow_intent(
+        &board,
+        &agentterm_core::automation::WorkflowMainIntent {
+            task_id: task_id.clone(),
+            kind: agentterm_core::automation::WORKFLOW_MAIN_INTENT_PROMOTE.into(),
+            project_id: project_id.clone(),
+            owner_id: active.task.owner_id.clone(),
+            min_generation,
+            generation: None,
+            request_id: Some(request_id),
+            sequence: Some(sequence),
+            dispatch_json: Some(serde_json::to_string(&dispatch).unwrap()),
+        },
+    );
+
+    board.reconcile_workflow_state_locked().unwrap();
+    let snapshot = ledger.queue_snapshot().unwrap();
+    let active = snapshot.active_tasks.first().unwrap();
+    assert_eq!(active.task.owner_id, board.workflow_owner_id);
+    assert_eq!(
+        active.task.phase,
+        agentterm_core::task_ledger::Phase::RecoveredReserved
+    );
+    assert!(snapshot.queue.is_empty());
+    assert!(
+        board
+            .repository
+            .lock()
+            .unwrap()
+            .workflow_run_exists(&dispatch.run_id)
+            .unwrap()
+    );
+    assert!(board.workflow_queue_projections().unwrap().is_empty());
+    assert!(
+        board
+            .repository
+            .lock()
+            .unwrap()
+            .workflow_main_intent(&task_id)
+            .unwrap()
+            .is_none()
+    );
+    board.shutdown();
+}
+
+#[test]
+fn workflow_promote_intent_after_sqlite_run_removes_the_remaining_projection() {
+    let (root, board, project_id, task_id) =
+        workflow_crash_fixture("promote-sqlite-run-recovery");
+    let ledger =
+        agentterm_core::task_ledger::Ledger::at(root.join("agentterm-main-task-ledger.log"))
+            .unwrap();
+    let dispatch = workflow_crash_dispatch(
+        &task_id,
+        "worktree-promote-sqlite-run-recovery",
+        "issue-promote-sqlite-run-recovery",
+        super::now_millis(),
+    );
+    let (sequence, request_id) = seed_workflow_queue(&board, &ledger, &project_id, &dispatch);
+    let before = ledger.queue_snapshot().unwrap();
+    let min_generation = before.generation + 1;
+    let owner = exited_workflow_owner();
+    let promoted = ledger
+        .promote_next(&owner, before.revision, &before.queue[0], |_, _| Ok(()))
+        .unwrap();
+    let generation = promoted.active_tasks[0].generation;
+    board
+        .repository
+        .lock()
+        .unwrap()
+        .promote_workflow_with_main_ledger_admission(&dispatch, sequence)
+        .unwrap();
+    board
+        .repository
+        .lock()
+        .unwrap()
+        .save_workflow_main_slot(
+            &agentterm_core::automation::WorkflowMainSlot {
+                task_id: task_id.clone(),
+                project_id: project_id.clone(),
+                owner_id: owner.clone(),
+                generation,
+            },
+            super::now_millis(),
+        )
+        .unwrap();
+    save_workflow_intent(
+        &board,
+        &agentterm_core::automation::WorkflowMainIntent {
+            task_id: task_id.clone(),
+            kind: agentterm_core::automation::WORKFLOW_MAIN_INTENT_PROMOTE.into(),
+            project_id,
+            owner_id: owner,
+            min_generation,
+            generation: Some(generation),
+            request_id: Some(request_id),
+            sequence: Some(sequence),
+            dispatch_json: Some(serde_json::to_string(&dispatch).unwrap()),
+        },
+    );
+
+    board.reconcile_workflow_state_locked().unwrap();
+    let snapshot = ledger.queue_snapshot().unwrap();
+    let active = snapshot.active_tasks.first().unwrap();
+    assert_eq!(active.generation, generation);
+    assert_eq!(active.task.owner_id, board.workflow_owner_id);
+    assert!(
+        board
+            .repository
+            .lock()
+            .unwrap()
+            .workflow_run_exists(&dispatch.run_id)
+            .unwrap()
+    );
+    assert!(board.workflow_queue_projections().unwrap().is_empty());
+    let mapping = board
+        .repository
+        .lock()
+        .unwrap()
+        .workflow_main_slot(&task_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(mapping.owner_id, board.workflow_owner_id);
+    assert!(
+        board
+            .repository
+            .lock()
+            .unwrap()
+            .workflow_main_intent(&task_id)
+            .unwrap()
+            .is_none()
+    );
+    board.shutdown();
+}
+
+#[test]
+fn workflow_promote_intent_is_removed_after_projection_and_run_are_already_consumed() {
+    let (root, board, project_id, task_id) =
+        workflow_crash_fixture("promote-consumed-projection-recovery");
+    let ledger =
+        agentterm_core::task_ledger::Ledger::at(root.join("agentterm-main-task-ledger.log"))
+            .unwrap();
+    let dispatch = workflow_crash_dispatch(
+        &task_id,
+        "worktree-promote-consumed-projection-recovery",
+        "issue-promote-consumed-projection-recovery",
+        super::now_millis(),
+    );
+    let (sequence, request_id) = seed_workflow_queue(&board, &ledger, &project_id, &dispatch);
+    let before = ledger.queue_snapshot().unwrap();
+    let min_generation = before.generation + 1;
+    let owner = exited_workflow_owner();
+    let promoted = ledger
+        .promote_next(&owner, before.revision, &before.queue[0], |_, _| Ok(()))
+        .unwrap();
+    let generation = promoted.active_tasks[0].generation;
+    board
+        .repository
+        .lock()
+        .unwrap()
+        .promote_workflow_with_main_ledger_admission(&dispatch, sequence)
+        .unwrap();
+    assert!(
+        board
+            .remove_workflow_queue_projection_if_present(&task_id, sequence)
+            .unwrap()
+    );
+    save_workflow_intent(
+        &board,
+        &agentterm_core::automation::WorkflowMainIntent {
+            task_id: task_id.clone(),
+            kind: agentterm_core::automation::WORKFLOW_MAIN_INTENT_PROMOTE.into(),
+            project_id,
+            owner_id: owner,
+            min_generation,
+            generation: Some(generation),
+            request_id: Some(request_id),
+            sequence: Some(sequence),
+            dispatch_json: Some(serde_json::to_string(&dispatch).unwrap()),
+        },
+    );
+
+    board.reconcile_workflow_state_locked().unwrap();
+    assert!(
+        board
+            .repository
+            .lock()
+            .unwrap()
+            .workflow_run_exists(&dispatch.run_id)
+            .unwrap()
+    );
+    assert!(board.workflow_queue_projections().unwrap().is_empty());
+    assert!(
+        board
+            .repository
+            .lock()
+            .unwrap()
+            .workflow_main_intent(&task_id)
+            .unwrap()
+            .is_none()
+    );
+    let snapshot = ledger.queue_snapshot().unwrap();
+    assert_eq!(
+        snapshot.active_tasks[0].task.owner_id,
+        board.workflow_owner_id
+    );
+    board.shutdown();
+}
+
+#[test]
+fn workflow_intent_recovery_fails_closed_for_a_live_other_owner() {
+    let (root, board, project_id, task_id) =
+        workflow_crash_fixture("intent-recovery-live-owner");
+    let ledger =
+        agentterm_core::task_ledger::Ledger::at(root.join("agentterm-main-task-ledger.log"))
+            .unwrap();
+    let live_child = spawn_pause_sleeper();
+    let live_owner = format!("{}-1", live_child.lock().unwrap().pid());
+    let claimed = ledger.claim(&task_id, &project_id, &live_owner).unwrap();
+    let generation = claimed.active.as_ref().unwrap().generation;
+    save_workflow_intent(
+        &board,
+        &agentterm_core::automation::WorkflowMainIntent {
+            task_id: task_id.clone(),
+            kind: agentterm_core::automation::WORKFLOW_MAIN_INTENT_CLAIM.into(),
+            project_id: project_id.clone(),
+            owner_id: exited_workflow_owner(),
+            min_generation: generation,
+            generation: Some(generation),
+            request_id: None,
+            sequence: None,
+            dispatch_json: None,
+        },
+    );
+    let live_error = board.reconcile_workflow_state_locked().unwrap_err();
+    assert_eq!(live_error.code, "RECOVERY_REQUIRED");
+    assert_eq!(
+        ledger.queue_snapshot().unwrap().active_tasks[0].task.owner_id,
+        live_owner
+    );
+    assert!(
+        board
+            .repository
+            .lock()
+            .unwrap()
+            .workflow_main_intent(&task_id)
+            .unwrap()
+            .is_some()
+    );
+    if let Ok(mut child) = live_child.lock() {
+        let _ = child.terminate();
+    }
+    board.shutdown();
+}
+
+#[test]
+fn workflow_intent_recovery_fails_closed_for_a_generation_mismatch() {
+    let (root, board, project_id, task_id) =
+        workflow_crash_fixture("intent-recovery-generation-mismatch");
+    let ledger =
+        agentterm_core::task_ledger::Ledger::at(root.join("agentterm-main-task-ledger.log"))
+            .unwrap();
+    let owner = exited_workflow_owner();
+    let claimed = ledger.claim(&task_id, &project_id, &owner).unwrap();
+    let generation = claimed.active.as_ref().unwrap().generation;
+    save_workflow_intent(
+        &board,
+        &agentterm_core::automation::WorkflowMainIntent {
+            task_id: task_id.clone(),
+            kind: agentterm_core::automation::WORKFLOW_MAIN_INTENT_CLAIM.into(),
+            project_id,
+            owner_id: owner,
+            min_generation: generation + 1,
+            generation: Some(generation + 1),
+            request_id: None,
+            sequence: None,
+            dispatch_json: None,
+        },
+    );
+    let mismatch_error = board.reconcile_workflow_state_locked().unwrap_err();
+    assert_eq!(mismatch_error.code, "CONFLICT");
+    assert_eq!(
+        ledger.queue_snapshot().unwrap().active_tasks[0].generation,
+        generation
+    );
+    assert!(
+        board
+            .repository
+            .lock()
+            .unwrap()
+            .workflow_main_intent(&task_id)
+            .unwrap()
+            .is_some()
+    );
+    board.shutdown();
+}
+
+#[test]
+fn main_task_capacity_rpc_cas_persists_and_rejects_invalid_changes() {
+    let (root, board, project_id, task_id) =
+        workflow_crash_fixture("main-task-capacity-rpc");
+    let initial = board_request(&board, protocol::MAIN_TASK_CAPACITY, json!({}));
+    assert!(initial.error.is_none(), "{:?}", initial.error);
+    let initial = initial.result.unwrap()["value"].clone();
+    assert_eq!(initial["capacity"].as_u64(), Some(1));
+    assert_eq!(initial["activeCount"].as_u64(), Some(0));
+    assert_eq!(initial["queueCount"].as_u64(), Some(0));
+    let initial_revision = initial["revision"].as_u64().unwrap();
+
+    let updated = board_request(
+        &board,
+        protocol::MAIN_TASK_SET_CAPACITY,
+        json!({ "expectedRevision": initial_revision, "capacity": 2 }),
+    );
+    assert!(updated.error.is_none(), "{:?}", updated.error);
+    let updated = updated.result.unwrap()["value"].clone();
+    assert_eq!(updated["capacity"].as_u64(), Some(2));
+    assert_eq!(updated["revision"].as_u64(), Some(initial_revision + 1));
+    let readback = board_request(&board, protocol::MAIN_TASK_CAPACITY, json!({}));
+    assert_eq!(readback.result.unwrap()["value"]["capacity"].as_u64(), Some(2));
+
+    let stale = board_request(
+        &board,
+        protocol::MAIN_TASK_SET_CAPACITY,
+        json!({ "expectedRevision": initial_revision, "capacity": 3 }),
+    );
+    assert_eq!(stale.error.unwrap().code, "STALE_REVISION");
+    let offset = board_request(
+        &board,
+        protocol::MAIN_TASK_SET_CAPACITY,
+        json!({ "expectedRevision": initial_revision + 7, "capacity": 3 }),
+    );
+    assert_eq!(offset.error.unwrap().code, "STALE_REVISION");
+    let zero = board_request(
+        &board,
+        protocol::MAIN_TASK_SET_CAPACITY,
+        json!({ "expectedRevision": updated["revision"].clone(), "capacity": 0 }),
+    );
+    assert_eq!(zero.error.unwrap().code, "INVALID_PARAMS");
+    let too_large = board_request(
+        &board,
+        protocol::MAIN_TASK_SET_CAPACITY,
+        json!({ "expectedRevision": updated["revision"].clone(), "capacity": 65 }),
+    );
+    assert_eq!(too_large.error.unwrap().code, "INVALID_PARAMS");
+
+    let ledger =
+        agentterm_core::task_ledger::Ledger::at(root.join("agentterm-main-task-ledger.log"))
+            .unwrap();
+    ledger.claim(&task_id, &project_id, &board.workflow_owner_id).unwrap();
+    let current = board_request(&board, protocol::MAIN_TASK_CAPACITY, json!({}));
+    let current = current.result.unwrap()["value"].clone();
+    assert_eq!(current["activeCount"].as_u64(), Some(1));
+    let resized = board_request(
+        &board,
+        protocol::MAIN_TASK_SET_CAPACITY,
+        json!({ "expectedRevision": current["revision"].clone(), "capacity": 2 }),
+    );
+    assert!(resized.error.is_none(), "{:?}", resized.error);
+    let restarted = BoardService::open_for_test(
+        &root.join("agentterm-board.sqlite3"),
+        &root.join("agentterm-board-snapshot.json"),
+        "daemon-test",
+    )
+    .unwrap();
+    let restarted_capacity = board_request(&restarted, protocol::MAIN_TASK_CAPACITY, json!({}));
+    assert_eq!(
+        restarted_capacity.result.unwrap()["value"]["capacity"].as_u64(),
+        Some(2)
+    );
+    restarted.shutdown();
+    board.shutdown();
+}
+
+#[test]
+fn main_task_capacity_rpc_rejects_capacity_below_active() {
+    let (root, board, project_id, task_id) =
+        workflow_crash_fixture("main-task-capacity-below-active");
+    let initial = board_request(&board, protocol::MAIN_TASK_CAPACITY, json!({}));
+    let initial = initial.result.unwrap()["value"].clone();
+    let resized = board_request(
+        &board,
+        protocol::MAIN_TASK_SET_CAPACITY,
+        json!({ "expectedRevision": initial["revision"].clone(), "capacity": 2 }),
+    );
+    assert!(resized.error.is_none(), "{:?}", resized.error);
+    let ledger =
+        agentterm_core::task_ledger::Ledger::at(root.join("agentterm-main-task-ledger.log"))
+            .unwrap();
+    ledger.claim(&task_id, &project_id, &board.workflow_owner_id).unwrap();
+    let second_task = format!("{task_id}-second");
+    ledger
+        .claim(&second_task, &project_id, &board.workflow_owner_id)
+        .unwrap();
+    let current = board_request(&board, protocol::MAIN_TASK_CAPACITY, json!({}));
+    let current = current.result.unwrap()["value"].clone();
+    assert_eq!(current["activeCount"].as_u64(), Some(2));
+    let error = board_request(
+        &board,
+        protocol::MAIN_TASK_SET_CAPACITY,
+        json!({ "expectedRevision": current["revision"].clone(), "capacity": 1 }),
+    )
+    .error
+    .unwrap();
+    assert_eq!(error.code, "CAPACITY_BELOW_ACTIVE");
+    board.shutdown();
+}
