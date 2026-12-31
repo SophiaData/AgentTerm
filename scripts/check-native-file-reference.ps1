@@ -196,7 +196,24 @@ function Wait-WorkbenchTextContaining($window, [string] $text, [int] $seconds = 
   } catch {
   }
   Scroll-WorkbenchToTop $window
-  Wait-TextContaining $window $text ([Math]::Max(1, $seconds - 2))
+  try {
+    Wait-TextContaining $window $text ([Math]::Max(1, $seconds - 2))
+  } catch {
+    $type = New-Object System.Windows.Automation.PropertyCondition(
+      [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+      [System.Windows.Automation.ControlType]::Text
+    )
+    $texts = $window.FindAll(
+      [System.Windows.Automation.TreeScope]::Descendants,
+      $type
+    )
+    $names = $texts |
+      Where-Object { $_.Current.Name -match '占用|排队|容量|revision|当前' } |
+      ForEach-Object { $_.Current.Name } |
+      Sort-Object -Unique
+    Write-Output ('UIA capacity text diagnostics: ' + ($names -join ' | '))
+    throw
+  }
 }
 
 function Wait-ButtonsContaining($window, [string] $text, [int] $count, [int] $seconds = 60) {
@@ -682,19 +699,21 @@ function Normalize-ProjectPath([string] $Path) {
   return $Path.Replace('\\?\', '')
 }
 
-function Get-ActiveTaskIdForProject($LedgerPath, [string] $ProjectPath) {
+function Get-ActiveTaskIdForProject($LedgerPath, [string] $ProjectPath, [int] $Seconds = 10) {
   $expected = Normalize-ProjectPath (Resolve-Path -LiteralPath $ProjectPath).Path
-  $found = @(Get-ActiveSlots $LedgerPath | Where-Object {
-    [string]::Equals(
-      (Normalize-ProjectPath $_.ProjectId),
-      $expected,
-      [System.StringComparison]::OrdinalIgnoreCase
-    )
-  })
-  if ($found.Count -eq 0) {
-    throw "No active task was found for project: $ProjectPath"
-  }
-  return $found[0].TaskId
+  $deadline = (Get-Date).AddSeconds($Seconds)
+  do {
+    $found = @(Get-ActiveSlots $LedgerPath | Where-Object {
+      [string]::Equals(
+        (Normalize-ProjectPath $_.ProjectId),
+        $expected,
+        [System.StringComparison]::OrdinalIgnoreCase
+      )
+    })
+    if ($found.Count -gt 0) { return $found[0].TaskId }
+    Start-Sleep -Milliseconds 200
+  } while ((Get-Date) -lt $deadline)
+  throw "No active task was found for project: $ProjectPath"
 }
 
 function Select-ActiveSlot($window, [string] $TaskId, [string] $Goal) {
@@ -869,8 +888,10 @@ function Test-DataWorkbench($window) {
   Set-FormText $window '任务目标' 'Verify second project active task'
   Set-FormText $window '工作范围' 'Second project independent reserved work'
   Invoke-DataButton $window '保存任务计划'
-  Wait-WorkbenchTextContaining $window '当前 2/2 占用 · 0 项排队' 30
   $secondTaskId = Get-ActiveTaskIdForProject $ledgerPath (Join-Path $data 'project-two')
+  Invoke-Button (Wait-Button $window '刷新状态' 30)
+  Scroll-WorkbenchToTop $window
+  Wait-WorkbenchTextContaining $window '当前 2/2 占用 · 0 项排队' 30
   Write-Output 'Windows data workbench occupied two main slots for two different projects'
 
   Set-FormText $window '容量（1–64）' '1'
