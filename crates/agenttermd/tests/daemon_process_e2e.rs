@@ -1559,7 +1559,6 @@ fn pty_fixture_args() -> Vec<String> {
 
 fn schedule_env_fixture_args() -> Vec<String> {
     vec![
-        "--ignored".to_string(),
         "--exact".to_string(),
         "background_pty_schedule_env_fixture".to_string(),
         "--nocapture".to_string(),
@@ -1723,7 +1722,7 @@ fn background_pty_is_default_on_can_be_disabled_and_only_local_admin_can_call_it
 #[test]
 fn background_pty_schedule_token_is_optional_env_only_and_not_returned() {
     let harness = Harness::new("background-pty-schedule");
-    let mut daemon = harness.start_daemon();
+    let mut daemon = harness.start_daemon_with_env(&[("AGENTTERM_SCHEDULE_TOKEN_FIXTURE", "1")]);
     let client = daemon.client();
 
     let start_missing = client.ok(
@@ -2824,8 +2823,10 @@ fn background_pty_adapter_contract_preserves_utf8_and_explicit_offsets() {
 }
 
 #[test]
-#[ignore = "controlled PTY fixture launched by daemon E2E"]
 fn background_pty_schedule_env_fixture() {
+    if std::env::var_os("AGENTTERM_SCHEDULE_TOKEN_FIXTURE").is_none() {
+        return;
+    }
     let token = std::env::var("AGENTTERM_SCHEDULE_TOKEN").ok();
     let present = token.is_some();
     let valid = token.as_deref().is_some_and(|value| {
