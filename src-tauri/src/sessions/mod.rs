@@ -2417,9 +2417,7 @@ pub fn list_sessions(state: tauri::State<'_, SessionManager>) -> Result<Vec<Sess
 }
 
 #[tauri::command(async)]
-pub fn list_external_sessions(
-    state: tauri::State<'_, SessionManager>,
-) -> ExternalSessionDiscovery {
+pub fn list_external_sessions(state: tauri::State<'_, SessionManager>) -> ExternalSessionDiscovery {
     external_discovery::list_external_sessions(state)
 }
 

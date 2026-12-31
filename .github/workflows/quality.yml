@@ -71,6 +71,10 @@ jobs:
       - name: Install frontend dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Print Prettier-normalized external session dialogs (task 77 diagnostic)
+        if: github.head_ref == 'feat/task77-external-session-discovery-20261231'
+        run: pnpm prettier src/ExternalSessionsDialog.tsx src/ExternalSessionsDialog.test.tsx
+
       - name: Run frontend and contract checks
         run: pnpm check:frontend
 
