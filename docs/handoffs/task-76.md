@@ -9,21 +9,22 @@
 ## 已实现行为
 
 1. `start_session` 的 daemon 路径对 `claude`、`codex`、`agy` 在调用 daemon 前签发既有 `ScheduleMcp` 会话能力，并复用 `SessionBridge::command_args`。Claude/Codex 的 endpoint 参数继续只引用 `${AGENTTERM_SCHEDULE_TOKEN}` 环境变量，令牌值不进入 argv；Agy 沿用现有共享配置和会话表引用计数。
-2. `pty/start` 增加向后兼容的可选 `scheduleToken`，缺失解析为 `None`，合法值必须严格为 64 位 ASCII 十六进制，非法值返回 `INVALID_PARAMS`。daemon 拒绝任意环境变量映射，不继承父进程的调度令牌，只在固定字段存在时设置子进程 `AGENTTERM_SCHEDULE_TOKEN`；该值不进入启动响应。
-3. `SessionInfo.scheduleTaskAvailable` 只在当前桌面进程内成功签发且仍存活的 daemon 会话为 `Some(true)`；未签发、启动失败、停止未确认、`StopFailed`、`Unknown`、`Exited` 与桌面重启重附着均为 `Some(false)`。本地 PTY/ACP 会话继续省略该可选字段。
-4. 新增 `ScheduleSessionGuard`，用原子状态保证重复撤销幂等，并由成功启动的 daemon 会话持有。启动失败与清理、显式停止/`stop_all`（RPC 发出前，即使后端不确认）、自然退出、daemon 报告退出、流失败、`StopFailed`/`Unknown`、`forget` 和订阅线程结束都会立即撤销令牌。
-5. 正常移除仍由现有 daemon 规则约束，只有确认停止后的 `Exited` 会话可 `forget`。停止未确认而保留的 `Unconfirmed`/`Failed` 会话继续可列表、后续停止或移除，同时显示 `scheduleTaskAvailable=false` 与既有 `daemonFailureReason` 提示。
-6. 多 Agy 会话共享配置继续由 `ScheduleMcp.sessions` 管理引用；同一会话重复撤销不会重复减计数，只有最后一路 Agy 撤销时才移除共享 MCP 配置。
-7. 调度令牌不持久化、不迁移进 checkpoint。桌面重启后的重附着会话固定标为不可用，不会伪造或恢复旧令牌，用户需新建会话才能重新签发。本地 PTY/ACP、Scheduler 派发、远程/移动白名单和 ACP 审批语义保持不变。
-8. 前端重附着会话继续显示“定时任务不可用”，说明改为桌面重启不会恢复定时任务凭据并提示新建会话；停止失败会话继续显示“后台状态待核实”。
+2. 后台 PTY 开启时 daemon 在 `pty/direct` 之外发布 `pty/scheduleToken`，关闭时两者都不发布。桌面携带调度令牌的新建请求在 `pty/start` 前必须核对该能力，缺失时直接失败且不调用启动，无令牌的旧式启动仍只要求 `pty/direct`。
+3. `pty/start` 增加向后兼容的可选 `scheduleToken`，缺失解析为 `None`，合法值必须严格为 64 位 ASCII 十六进制，非法值返回 `INVALID_PARAMS`。daemon 拒绝任意环境变量映射，不继承父进程的调度令牌，只在固定字段存在时设置子进程 `AGENTTERM_SCHEDULE_TOKEN`；该值不进入启动响应。
+4. `SessionInfo.scheduleTaskAvailable` 只在当前桌面进程内成功签发且仍存活的 daemon 会话为 `Some(true)`；未签发、启动失败、停止未确认、`StopFailed`、`Unknown`、`Exited` 与桌面重启重附着均为 `Some(false)`。本地 PTY/ACP 会话继续省略该可选字段。
+5. 桌面适配器用单个私有 `DaemonScheduleBinding` 同时保存令牌与 `Arc<ScheduleSessionGuard>`，`scheduleTaskAvailable` 从同一绑定是否存在推导；绑定在未成功交付的请求对象销毁时自动撤销，成功后只把同一守卫移交给 `DaemonSession`。`ScheduleSessionGuard` 用原子状态保证重复撤销幂等。启动失败与清理、显式停止/`stop_all`（RPC 发出前，即使后端不确认）、自然退出、daemon 报告退出、流失败、`StopFailed`/`Unknown`、`forget` 和订阅线程结束都会立即撤销令牌。
+6. 正常移除仍由现有 daemon 规则约束，只有确认停止后的 `Exited` 会话可 `forget`。停止未确认而保留的 `Unconfirmed`/`Failed` 会话继续可列表、后续停止或移除，同时显示 `scheduleTaskAvailable=false` 与既有 `daemonFailureReason` 提示。
+7. 多 Agy 会话共享配置继续由 `ScheduleMcp.sessions` 管理引用；同一会话重复撤销不会重复减计数，只有最后一路 Agy 撤销时才移除共享 MCP 配置。
+8. 调度令牌不持久化、不迁移进 checkpoint。桌面重启后的重附着会话固定标为不可用，不会伪造或恢复旧令牌，用户需新建会话才能重新签发。本地 PTY/ACP、Scheduler 派发、远程/移动白名单和 ACP 审批语义保持不变。
+9. 前端重附着会话继续显示“定时任务不可用”，说明改为桌面重启不会恢复定时任务凭据并提示新建会话；停止失败会话继续显示“后台状态待核实”。
 
 ## 回归范围
 
 - `crates/agenttermd/src/background_pty.rs`：缺省、合法与非法 `scheduleToken` 校验；daemon 只清除并设置固定调度环境变量。
-- `crates/agenttermd/src/rpc/background_pty.rs`、`crates/agenttermd/src/rpc/tests.rs`：缺省字段向后兼容、非法令牌与任意 `env` 映射返回 `INVALID_PARAMS`。
-- `crates/agenttermd/tests/daemon_process_e2e.rs`：真实 daemon 子进程缺省不继承令牌、合法字段只注入子进程环境、argv 与响应/快照/列表均不含令牌。
+- `crates/agenttermd/src/rpc/background_pty.rs`、`crates/agenttermd/src/rpc/tests.rs`：后台 PTY 关闭时 `pty/direct` 与 `pty/scheduleToken` 都不发布、启用时都发布；缺省字段向后兼容、非法令牌与任意 `env` 映射返回 `INVALID_PARAMS`。
+- `crates/agenttermd/tests/daemon_process_e2e.rs`：真实 daemon 子进程默认能力发布 `pty/direct` 与 `pty/scheduleToken`、显式关闭时都不发布；缺省不继承令牌、合法字段只注入子进程环境、argv 与响应/快照/列表均不含令牌。
 - `src-tauri/src/schedule_mcp.rs`：Claude/Codex/Agy 启动配置、守卫重复撤销幂等、多 Agy 共享配置只在最后一路撤销时清理。
-- `src-tauri/src/sessions/daemon_adapter.rs`：live 可用、未签发/快速退出/启动失败/停止未确认/`stop_all`/自然退出/`forget`/重附着不可用、所有生命周期撤销、checkpoint 不含令牌。
+- `src-tauri/src/sessions/daemon_adapter.rs`：缺 `pty/scheduleToken` 时在 `pty/start` 前失败且刚签发令牌已撤销、旧式无令牌启动仍可继续、不可拆分绑定的 live 可用与未签发/快速退出/启动失败/停止未确认/`stop_all`/自然退出/`forget`/重附着不可用、所有生命周期撤销、checkpoint 不含令牌。
 - `src/terminal/SessionPanel.test.tsx`：重附着会话不可用说明。
 
 ## 设计与文档关联

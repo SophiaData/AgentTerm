@@ -1037,6 +1037,14 @@ fn is_valid_daemon_id(id: &str) -> bool {
 }
 
 pub fn require_background_pty() -> Result<String, String> {
+    require_background_pty_features(false)
+}
+
+pub fn require_background_pty_with_schedule_token() -> Result<String, String> {
+    require_background_pty_features(true)
+}
+
+fn require_background_pty_features(require_schedule_token: bool) -> Result<String, String> {
     let status = health()?;
     if !status.connected {
         return Err("agenttermd 状态异常，无法使用后台 PTY".to_string());
@@ -1048,6 +1056,17 @@ pub fn require_background_pty() -> Result<String, String> {
     {
         return Err(
             "agenttermd 未发布 pty/direct 能力，请升级 daemon 或确认未通过 AGENTTERM_BACKGROUND_PTY=0/false 关闭后台 PTY"
+                .to_string(),
+        );
+    }
+    if require_schedule_token
+        && !status
+            .features
+            .iter()
+            .any(|feature| feature == protocol::FEATURE_BACKGROUND_PTY_SCHEDULE_TOKEN)
+    {
+        return Err(
+            "agenttermd 未发布 pty/scheduleToken 能力，请升级 daemon 后再启动带定时任务能力的会话"
                 .to_string(),
         );
     }

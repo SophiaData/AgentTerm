@@ -64,11 +64,16 @@ fn board_request(board: &BoardService, method: &str, params: serde_json::Value) 
 #[test]
 fn background_pty_rpc_is_hidden_until_the_service_is_configured() {
     let state = new_state();
-    assert!(
-        !super::capabilities("daemon-test".into())
-            .features
-            .contains(&protocol::FEATURE_BACKGROUND_PTY.to_string())
-    );
+    let disabled_features = super::capabilities("daemon-test".into()).features;
+    for hidden in [
+        protocol::FEATURE_BACKGROUND_PTY,
+        protocol::FEATURE_BACKGROUND_PTY_SCHEDULE_TOKEN,
+    ] {
+        assert!(
+            !disabled_features.contains(&hidden.to_string()),
+            "disabled background PTY capability must not advertise {hidden}: {disabled_features:?}"
+        );
+    }
     let disabled = handle_with_board(
         RpcRequest {
             jsonrpc: "2.0".into(),
@@ -100,6 +105,7 @@ fn background_pty_rpc_is_hidden_until_the_service_is_configured() {
     let features = value["features"].as_array().unwrap();
     for expected in [
         protocol::FEATURE_BACKGROUND_PTY,
+        protocol::FEATURE_BACKGROUND_PTY_SCHEDULE_TOKEN,
         protocol::BACKGROUND_PTY_START,
         protocol::BACKGROUND_PTY_LIST,
         protocol::BACKGROUND_PTY_SNAPSHOT,

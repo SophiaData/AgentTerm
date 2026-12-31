@@ -1627,6 +1627,10 @@ fn background_pty_is_default_on_can_be_disabled_and_only_local_admin_can_call_it
         &capabilities,
         protocol::FEATURE_BACKGROUND_PTY
     ));
+    assert!(!json_features_contain(
+        &capabilities,
+        protocol::FEATURE_BACKGROUND_PTY_SCHEDULE_TOKEN
+    ));
     let disabled = client.error(protocol::BACKGROUND_PTY_LIST, json!({}));
     assert_eq!(disabled["code"], "METHOD_NOT_FOUND");
     daemon.stop();
@@ -1636,6 +1640,7 @@ fn background_pty_is_default_on_can_be_disabled_and_only_local_admin_can_call_it
     let capabilities = client.ok("capabilities", json!({}));
     for expected in [
         protocol::FEATURE_BACKGROUND_PTY,
+        protocol::FEATURE_BACKGROUND_PTY_SCHEDULE_TOKEN,
         protocol::BACKGROUND_PTY_START,
         protocol::BACKGROUND_PTY_LIST,
         protocol::BACKGROUND_PTY_SNAPSHOT,

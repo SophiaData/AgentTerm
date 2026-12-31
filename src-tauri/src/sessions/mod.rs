@@ -29,8 +29,8 @@ mod pty_process;
 
 use cli_history::*;
 use daemon_adapter::{
-    DaemonPtySessions, DaemonPtyStartRequest, SessionEventSink, daemon_pty_opt_in,
-    route_through_daemon,
+    DaemonPtySessions, DaemonPtyStartRequest, DaemonScheduleBinding, SessionEventSink,
+    daemon_pty_opt_in, route_through_daemon,
 };
 pub(crate) use daemon_checkpoint::DaemonCheckpointStore;
 use daemon_checkpoint::DaemonSessionCheckpoint;
@@ -2230,6 +2230,7 @@ pub fn start_session(
             let bridge = schedule_mcp.issue_session(&session_id, &project_path, &tool_id, None)?;
             let schedule_guard =
                 crate::schedule_mcp::ScheduleSessionGuard::new(schedule_mcp.handle(), &session_id);
+            let schedule = DaemonScheduleBinding::new(bridge.token().to_string(), schedule_guard);
             let (resolved_cli_id, tool_args) = bridge
                 .command_args(&tool_id)
                 .and_then(|args| {
@@ -2241,7 +2242,6 @@ pub fn start_session(
                         model_override.as_deref(),
                     )
                 })?;
-            let schedule_token = Some(bridge.token().to_string());
             let session_project_path = launch_dir.to_string_lossy().into_owned();
             state.configure_daemon_event_sink(app.clone())?;
             let info = state.daemon_pty.start(DaemonPtyStartRequest {
@@ -2259,8 +2259,7 @@ pub fn start_session(
                 title: normalized_title,
                 worktree_id,
                 daemon_id: None,
-                schedule_token,
-                schedule_guard: Some(schedule_guard),
+                schedule: Some(schedule),
             })?;
             drop(reservation);
             if let Some(source_id) = confirmed_recovery_source_id {
@@ -2512,6 +2511,10 @@ mod tests {
         fn ensure_capability(&self) -> Result<String, String> {
             self.capability_calls.fetch_add(1, Ordering::SeqCst);
             Ok("daemon-test".to_string())
+        }
+
+        fn ensure_schedule_token_capability(&self) -> Result<String, String> {
+            self.ensure_capability()
         }
 
         fn rpc(

@@ -74,6 +74,7 @@ pub(super) fn route_through_daemon(tool_id: &str) -> Result<bool, String> {
 
 pub(super) trait DaemonPtyBackend: Send + Sync {
     fn ensure_capability(&self) -> Result<String, String>;
+    fn ensure_schedule_token_capability(&self) -> Result<String, String>;
     fn rpc(&self, method: &str, params: Value) -> Result<Value, String>;
     fn subscribe(
         &self,
@@ -112,6 +113,10 @@ impl DaemonPtyStream for RealDaemonPtyStream {
 impl DaemonPtyBackend for RealDaemonPtyBackend {
     fn ensure_capability(&self) -> Result<String, String> {
         daemon_client::require_background_pty()
+    }
+
+    fn ensure_schedule_token_capability(&self) -> Result<String, String> {
+        daemon_client::require_background_pty_with_schedule_token()
     }
 
     fn rpc(&self, method: &str, params: Value) -> Result<Value, String> {
@@ -162,8 +167,35 @@ pub(super) struct DaemonPtyStartRequest {
     pub title: Option<String>,
     pub worktree_id: Option<String>,
     pub daemon_id: Option<String>,
-    pub schedule_token: Option<String>,
-    pub schedule_guard: Option<ScheduleSessionGuard>,
+    pub schedule: Option<DaemonScheduleBinding>,
+}
+
+pub(super) struct DaemonScheduleBinding {
+    token: String,
+    guard: Arc<ScheduleSessionGuard>,
+}
+
+impl DaemonScheduleBinding {
+    /// Keeps the startup token and its revocation guard behind one owner so
+    /// callers cannot observe or construct only half of the lifetime binding.
+    pub(super) fn new(token: String, guard: ScheduleSessionGuard) -> Self {
+        Self {
+            token,
+            guard: Arc::new(guard),
+        }
+    }
+
+    pub(super) fn token(&self) -> &str {
+        &self.token
+    }
+
+    pub(super) fn revoke(&self) {
+        self.guard.revoke();
+    }
+
+    pub(super) fn into_guard(self) -> Arc<ScheduleSessionGuard> {
+        self.guard
+    }
 }
 
 #[derive(Default)]
@@ -347,9 +379,13 @@ impl DaemonPtySessions {
         mut request: DaemonPtyStartRequest,
         sink: Arc<dyn SessionEventSink>,
     ) -> Result<SessionInfo, String> {
-        let schedule_guard = request.schedule_guard.take().map(Arc::new);
+        let schedule_task_available = request.schedule.is_some();
         let _ = self.configure_event_sink(Arc::clone(&sink));
-        let daemon_id = self.backend.ensure_capability()?;
+        let daemon_id = if schedule_task_available {
+            self.backend.ensure_schedule_token_capability()?
+        } else {
+            self.backend.ensure_capability()?
+        };
         request.daemon_id = Some(daemon_id);
         if self.contains(&request.session_id) {
             return Err("会话已存在，请换一个会话再启动".to_string());
@@ -364,8 +400,8 @@ impl DaemonPtySessions {
             "rows": request.rows.max(1),
             "cols": request.cols.max(1),
         });
-        if let Some(schedule_token) = request.schedule_token.as_deref() {
-            start_params["scheduleToken"] = json!(schedule_token);
+        if let Some(schedule) = request.schedule.as_ref() {
+            start_params["scheduleToken"] = json!(schedule.token());
         }
         let started_value = self
             .backend
@@ -394,7 +430,7 @@ impl DaemonPtySessions {
         let subscribed = match self.backend.subscribe(&request.session_id, 0) {
             Ok(subscribed) => subscribed,
             Err(error) if is_exited_subscription_error(&error) => {
-                return self.finish_fast_exit(request, started, error, sink, schedule_guard);
+                return self.finish_fast_exit(request, started, error, sink);
             }
             Err(error) => {
                 let failure = format!("无法订阅后台 PTY 输出流：{error}");
@@ -473,7 +509,7 @@ impl DaemonPtySessions {
         let mut state = new_session_state(&request, BackgroundPtyState::Running);
         let initial_text = state.decoder.push(&initial_bytes);
         append_output(&mut state, &initial_text);
-        state.info.schedule_task_available = Some(schedule_guard.is_some());
+        state.info.schedule_task_available = Some(schedule_task_available);
         state.raw_offset = subscription.output_end_offset;
         state.daemon_state = subscription.session.state;
         state.checkpoint.daemon_pid = started.pid;
@@ -482,6 +518,10 @@ impl DaemonPtySessions {
         state.checkpoint.output_offset = state.raw_offset;
         let history_checkpoint = state.checkpoint.clone();
         let info = state.info.clone();
+        let schedule_guard = request
+            .schedule
+            .take()
+            .map(DaemonScheduleBinding::into_guard);
         let session = Arc::new(DaemonSession {
             shared: Arc::new(SharedDaemonState {
                 state: Mutex::new(state),
@@ -490,7 +530,7 @@ impl DaemonPtySessions {
             stop: Arc::new(AtomicBool::new(false)),
             thread_finished: AtomicBool::new(false),
             thread: Mutex::new(None),
-            schedule_guard: schedule_guard.clone(),
+            schedule_guard,
         });
         self.sessions
             .lock()
@@ -553,10 +593,9 @@ impl DaemonPtySessions {
         started: BackgroundPtySession,
         subscribe_error: DaemonPtyStreamError,
         sink: Arc<dyn SessionEventSink>,
-        schedule_guard: Option<Arc<ScheduleSessionGuard>>,
     ) -> Result<SessionInfo, String> {
-        if let Some(schedule_guard) = &schedule_guard {
-            schedule_guard.revoke();
+        if let Some(schedule) = &request.schedule {
+            schedule.revoke();
         }
         let snapshot_value = match self.backend.rpc(
             protocol::BACKGROUND_PTY_SNAPSHOT,
@@ -2831,10 +2870,9 @@ mod tests {
         request.tool_id = tool_id.to_string();
         request.args = bridge.command_args(tool_id).unwrap();
         let token = bridge.token().to_string();
-        request.schedule_token = Some(token.clone());
-        request.schedule_guard = Some(ScheduleSessionGuard::new(
-            mcp.handle(),
-            &request.session_id,
+        request.schedule = Some(DaemonScheduleBinding::new(
+            token.clone(),
+            ScheduleSessionGuard::new(mcp.handle(), &request.session_id),
         ));
         token
     }
@@ -2942,6 +2980,7 @@ mod tests {
     struct FakeBackend {
         capability: Result<String, String>,
         capability_calls: AtomicU64,
+        schedule_token_capability: Mutex<Option<Result<String, String>>>,
         subsequent_capability: Mutex<Option<Result<String, String>>>,
         subscribe_daemon_id: String,
         initial_output: Mutex<Vec<u8>>,
@@ -2962,6 +3001,7 @@ mod tests {
             Arc::new(Self {
                 capability: Ok("daemon-test".to_string()),
                 capability_calls: AtomicU64::new(0),
+                schedule_token_capability: Mutex::new(None),
                 subsequent_capability: Mutex::new(None),
                 subscribe_daemon_id: "daemon-test".to_string(),
                 initial_output: Mutex::new(initial_output),
@@ -3045,6 +3085,13 @@ mod tests {
                 return capability;
             }
             self.capability.clone()
+        }
+
+        fn ensure_schedule_token_capability(&self) -> Result<String, String> {
+            if let Some(capability) = self.schedule_token_capability.lock().unwrap().clone() {
+                return capability;
+            }
+            self.ensure_capability()
         }
 
         fn rpc(&self, method: &str, params: Value) -> Result<Value, String> {
@@ -3201,8 +3248,7 @@ mod tests {
             title: Some("测试会话".to_string()),
             worktree_id: None,
             daemon_id: Some("daemon-test".to_string()),
-            schedule_token: None,
-            schedule_guard: None,
+            schedule: None,
         }
     }
 
@@ -3397,6 +3443,47 @@ mod tests {
         assert!(error.contains("pty/direct"));
         assert!(backend.calls().is_empty());
         assert!(!mcp.has_session_for_test("pty-no-capability"));
+    }
+
+    #[test]
+    fn schedule_token_capability_missing_revokes_binding_before_start() {
+        let backend = FakeBackend::new(Vec::new());
+        *backend.schedule_token_capability.lock().unwrap() =
+            Some(Err("缺少 pty/scheduleToken".to_string()));
+        let sessions = DaemonPtySessions::with_backend(backend.clone());
+        let mcp = schedule_mcp_for_test(43220, None);
+        let mut request = start_request("pty-no-schedule-capability");
+        attach_schedule(&mcp, &mut request, "codex");
+
+        let error = sessions
+            .start_with_sink(request, RecordingSink::new())
+            .unwrap_err();
+
+        assert!(error.contains("pty/scheduleToken"));
+        assert!(backend.calls().is_empty());
+        assert!(!sessions.contains("pty-no-schedule-capability"));
+        assert!(!mcp.has_session_for_test("pty-no-schedule-capability"));
+    }
+
+    #[test]
+    fn daemon_start_without_schedule_token_does_not_require_schedule_token_capability() {
+        let backend = FakeBackend::new(Vec::new());
+        *backend.schedule_token_capability.lock().unwrap() =
+            Some(Err("缺少 pty/scheduleToken".to_string()));
+        let sessions = DaemonPtySessions::with_backend(backend.clone());
+
+        let info = sessions
+            .start_with_sink(start_request("session-legacy"), RecordingSink::new())
+            .unwrap();
+
+        assert_eq!(info.schedule_task_available, Some(false));
+        let start_params = backend
+            .calls()
+            .into_iter()
+            .find(|(method, _)| method == protocol::BACKGROUND_PTY_START)
+            .expect("pty/start call")
+            .1;
+        assert!(start_params.get("scheduleToken").is_none());
     }
 
     #[test]
