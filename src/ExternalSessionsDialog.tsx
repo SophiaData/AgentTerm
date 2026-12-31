@@ -255,9 +255,7 @@ export default function ExternalSessionsDialog({ onClose }: Props) {
         <header className="external-sessions-header">
           <div>
             <span className="at-kicker">只读发现</span>
-            <h2 id="external-sessions-title">
-              外部 Claude Code / Codex 会话
-            </h2>
+            <h2 id="external-sessions-title">外部 Claude Code / Codex 会话</h2>
           </div>
           <div className="external-sessions-header-actions">
             <button

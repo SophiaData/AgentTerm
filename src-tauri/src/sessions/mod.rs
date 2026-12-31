@@ -1759,9 +1759,7 @@ impl SessionManager {
     /// Current AgentTerm-owned process roots for read-only external discovery.
     /// The discovery layer matches PID + start time and walks verified child
     /// links so managed CLI descendants are never reported as external.
-    pub(crate) fn managed_process_identities(
-        &self,
-    ) -> Result<Vec<ManagedProcessIdentity>, String> {
+    pub(crate) fn managed_process_identities(&self) -> Result<Vec<ManagedProcessIdentity>, String> {
         let mut identities = Vec::new();
         for session in self.lock()?.values() {
             if let Some(pid) = session.child.process_id() {
@@ -1788,9 +1786,7 @@ impl SessionManager {
         identities.sort_by(|left, right| {
             left.pid
                 .cmp(&right.pid)
-                .then_with(|| {
-                    runtime_sort_key(left.runtime).cmp(&runtime_sort_key(right.runtime))
-                })
+                .then_with(|| runtime_sort_key(left.runtime).cmp(&runtime_sort_key(right.runtime)))
                 .then_with(|| left.started_at_ms.cmp(&right.started_at_ms))
                 .then_with(|| left.session_id.cmp(&right.session_id))
         });

@@ -91,18 +91,14 @@ describe("ExternalSessionsDialog", () => {
     expect(await screen.findByText("PID 4312")).toBeTruthy();
     expect(mocks.invoke).toHaveBeenCalledWith("list_external_sessions", {});
     expect(screen.getByText("外部存活 1")).toBeTruthy();
-    expect(
-      screen.getByText("AgentTerm 受管进程根已排除（1）"),
-    ).toBeTruthy();
+    expect(screen.getByText("AgentTerm 受管进程根已排除（1）")).toBeTruthy();
     expect(screen.getByText("daemon")).toBeTruthy();
     expect(screen.getByText("覆盖后代 1")).toBeTruthy();
     expect(
       screen.getByText("会话 ID 11111111-1111-4111-8111-111111111111"),
     ).toBeTruthy();
     expect(
-      screen.getByText(
-        "不可发现（操作系统未提供可靠的终端窗口或会话映射）",
-      ),
+      screen.getByText("不可发现（操作系统未提供可靠的终端窗口或会话映射）"),
     ).toBeTruthy();
 
     const actionLabels = screen
@@ -118,9 +114,7 @@ describe("ExternalSessionsDialog", () => {
     await waitFor(() => expect(screen.queryByText("PID 4312")).toBeNull());
     expect(mocks.invoke).toHaveBeenCalledTimes(2);
 
-    fireEvent.click(
-      screen.getByRole("button", { name: "关闭外部会话列表" }),
-    );
+    fireEvent.click(screen.getByRole("button", { name: "关闭外部会话列表" }));
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 

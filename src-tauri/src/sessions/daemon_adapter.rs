@@ -1696,9 +1696,7 @@ impl DaemonPtySessions {
     /// Daemon-owned PTY roots that can still correspond to a live process.
     /// The OS birth time is used only when it is not later than the daemon's
     /// session creation time; a later birth proves the PID was reused.
-    pub(super) fn managed_process_identities(
-        &self,
-    ) -> Result<Vec<ManagedProcessIdentity>, String> {
+    pub(super) fn managed_process_identities(&self) -> Result<Vec<ManagedProcessIdentity>, String> {
         let entries: Vec<_> = self
             .sessions
             .lock()

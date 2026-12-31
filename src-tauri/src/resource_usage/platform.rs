@@ -1,6 +1,6 @@
-use super::{ProcessEntry, ProcessSample};
 #[cfg(any(windows, target_os = "macos"))]
 use super::{MAX_PROCESSES, ProcessIdentity};
+use super::{ProcessEntry, ProcessSample};
 use std::collections::HashMap;
 
 #[cfg(windows)]

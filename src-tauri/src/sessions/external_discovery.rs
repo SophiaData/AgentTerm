@@ -155,9 +155,7 @@ impl ObservedProcess {
 }
 
 #[tauri::command(async)]
-pub fn list_external_sessions(
-    state: tauri::State<'_, SessionManager>,
-) -> ExternalSessionDiscovery {
+pub fn list_external_sessions(state: tauri::State<'_, SessionManager>) -> ExternalSessionDiscovery {
     let captured_at_ms = now_ms();
     let platform = current_platform();
     let managed = state.managed_process_identities();
@@ -223,11 +221,12 @@ fn discover_from_parts(
     if let Some(reason) = validate_observations(&observed) {
         return unavailable(captured_at_ms, platform, reason);
     }
-    let by_pid: BTreeMap<u32, &ObservedProcess> =
-        observed.iter().map(|process| (process.pid, process)).collect();
+    let by_pid: BTreeMap<u32, &ObservedProcess> = observed
+        .iter()
+        .map(|process| (process.pid, process))
+        .collect();
     let children = child_map(&by_pid);
-    let (excluded_pids, excluded_managed) =
-        classify_managed(&by_pid, &children, &managed);
+    let (excluded_pids, excluded_managed) = classify_managed(&by_pid, &children, &managed);
 
     let mut sessions = Vec::new();
     for process in by_pid.values() {
@@ -282,8 +281,7 @@ fn validate_observations(observed: &[ObservedProcess]) -> Option<DiscoveryUnavai
             || process.command_line.as_ref().is_some_and(|args| {
                 args.is_empty()
                     || args.iter().any(|arg| {
-                        arg.len() > MAX_COMMAND_LINE_BYTES
-                            || arg.chars().any(char::is_control)
+                        arg.len() > MAX_COMMAND_LINE_BYTES || arg.chars().any(char::is_control)
                     })
             })
         {
@@ -357,8 +355,7 @@ fn classify_managed(
             let Some(next) = children.get(&pid) else {
                 continue;
             };
-            let Some(parent_started) =
-                by_pid.get(&pid).and_then(|entry| entry.started_at_ms)
+            let Some(parent_started) = by_pid.get(&pid).and_then(|entry| entry.started_at_ms)
             else {
                 continue;
             };
@@ -467,8 +464,7 @@ fn verify_parent(
     let Some(parent) = parent else {
         return (false, Some(DiscoveryUnavailableReason::ParentNotObserved));
     };
-    let (Some(parent_started), Some(child_started)) =
-        (parent.started_at_ms, process.started_at_ms)
+    let (Some(parent_started), Some(child_started)) = (parent.started_at_ms, process.started_at_ms)
     else {
         return (
             false,
@@ -497,10 +493,7 @@ fn normalized_executable(raw: &str) -> String {
     name.strip_suffix(".exe").unwrap_or(&name).to_string()
 }
 
-fn detect_tool(
-    executable: &str,
-    command_line: Option<&[String]>,
-) -> Option<&'static str> {
+fn detect_tool(executable: &str, command_line: Option<&[String]>) -> Option<&'static str> {
     match normalized_executable(executable).as_str() {
         "claude" | "claude-code" => return Some("claude"),
         "codex" => return Some("codex"),
@@ -600,9 +593,7 @@ fn extract_identifier(
             Some(DiscoveryUnavailableReason::ConflictingSessionIdentifiers),
         );
     }
-    if !invalid
-        && let Some(value) = candidates.into_iter().next()
-    {
+    if !invalid && let Some(value) = candidates.into_iter().next() {
         return (
             Some(SessionIdentifier {
                 kind: SessionIdentifierKind::SessionId,
@@ -731,8 +722,8 @@ mod platform {
     }
 
     pub(super) fn snapshot() -> Result<Vec<ObservedProcess>, DiscoveryUnavailableReason> {
-        let boot_time_ms = boot_time_ms()
-            .ok_or(DiscoveryUnavailableReason::ProcessEnumerationFailed)?;
+        let boot_time_ms =
+            boot_time_ms().ok_or(DiscoveryUnavailableReason::ProcessEnumerationFailed)?;
         let clock_ticks =
             clock_ticks().ok_or(DiscoveryUnavailableReason::ProcessEnumerationFailed)?;
         let entries = std::fs::read_dir("/proc")
@@ -759,8 +750,8 @@ mod platform {
             };
             let comm = read_comm(pid).unwrap_or(stat_comm);
             let exe = read_exe_name(pid).unwrap_or_else(|| comm.clone());
-            let started_at_ms = boot_time_ms
-                .checked_add(start_ticks.saturating_mul(1_000) / clock_ticks);
+            let started_at_ms =
+                boot_time_ms.checked_add(start_ticks.saturating_mul(1_000) / clock_ticks);
             let (cwd, command_line) = if inspect_candidate(&comm) || inspect_candidate(&exe) {
                 (read_cwd(pid), read_command_line(pid))
             } else {
@@ -784,9 +775,7 @@ mod platform {
     use super::*;
     use std::ffi::c_void;
     use std::mem::size_of;
-    use windows_sys::Wdk::System::Threading::{
-        NtQueryInformationProcess, ProcessBasicInformation,
-    };
+    use windows_sys::Wdk::System::Threading::{NtQueryInformationProcess, ProcessBasicInformation};
     use windows_sys::Win32::Foundation::{
         CloseHandle, HANDLE, INVALID_HANDLE_VALUE, LocalFree, UNICODE_STRING,
     };
@@ -833,7 +822,10 @@ mod platform {
     }
 
     fn wide_slice_to_string(value: &[u16]) -> String {
-        let length = value.iter().position(|unit| *unit == 0).unwrap_or(value.len());
+        let length = value
+            .iter()
+            .position(|unit| *unit == 0)
+            .unwrap_or(value.len());
         String::from_utf16_lossy(&value[..length])
     }
 
@@ -854,11 +846,7 @@ mod platform {
         ok != 0 && read == buffer.len()
     }
 
-    fn read_unicode(
-        pid: u32,
-        value: &UNICODE_STRING,
-        max_bytes: usize,
-    ) -> Option<String> {
+    fn read_unicode(pid: u32, value: &UNICODE_STRING, max_bytes: usize) -> Option<String> {
         let length = usize::from(value.Length);
         if value.Buffer.is_null()
             || length == 0
@@ -876,7 +864,9 @@ mod platform {
             .chunks_exact(2)
             .map(|pair| u16::from_ne_bytes([pair[0], pair[1]]))
             .collect();
-        String::from_utf16(&units).ok().filter(|text| !text.is_empty())
+        String::from_utf16(&units)
+            .ok()
+            .filter(|text| !text.is_empty())
     }
 
     fn split_command_line(command_line: &str) -> Option<Vec<String>> {
@@ -905,9 +895,7 @@ mod platform {
                     return None;
                 }
                 let mut length = 0_usize;
-                while length < MAX_COMMAND_LINE_BYTES / 2
-                    && unsafe { *pointer.add(length) } != 0
-                {
+                while length < MAX_COMMAND_LINE_BYTES / 2 && unsafe { *pointer.add(length) } != 0 {
                     length += 1;
                 }
                 if length == MAX_COMMAND_LINE_BYTES / 2 {
@@ -929,13 +917,8 @@ mod platform {
     }
 
     fn process_details(pid: u32) -> (Option<String>, Option<Vec<String>>) {
-        let handle = unsafe {
-            OpenProcess(
-                PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ,
-                0,
-                pid,
-            )
-        };
+        let handle =
+            unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ, 0, pid) };
         if handle.is_null() {
             return (None, None);
         }
@@ -959,33 +942,26 @@ mod platform {
             return (None, None);
         }
         let mut peb = PEB::default();
-        if !read_remote(
-            pid,
-            basic.PebBaseAddress.cast::<c_void>(),
-            unsafe {
-                std::slice::from_raw_parts_mut(
-                    (&mut peb as *mut PEB).cast::<u8>(),
-                    size_of::<PEB>(),
-                )
-            },
-        ) || peb.ProcessParameters.is_null()
+        if !read_remote(pid, basic.PebBaseAddress.cast::<c_void>(), unsafe {
+            std::slice::from_raw_parts_mut((&mut peb as *mut PEB).cast::<u8>(), size_of::<PEB>())
+        }) || peb.ProcessParameters.is_null()
         {
             return (None, None);
         }
         let mut parameters: ProcessParameters = unsafe { std::mem::zeroed() };
-        if !read_remote(
-            pid,
-            peb.ProcessParameters.cast::<c_void>(),
-            unsafe {
-                std::slice::from_raw_parts_mut(
-                    (&mut parameters as *mut ProcessParameters).cast::<u8>(),
-                    size_of::<ProcessParameters>(),
-                )
-            },
-        ) {
+        if !read_remote(pid, peb.ProcessParameters.cast::<c_void>(), unsafe {
+            std::slice::from_raw_parts_mut(
+                (&mut parameters as *mut ProcessParameters).cast::<u8>(),
+                size_of::<ProcessParameters>(),
+            )
+        }) {
             return (None, None);
         }
-        let cwd = read_unicode(pid, &parameters.current_directory_dos_path, MAX_CWD_CHARS * 2);
+        let cwd = read_unicode(
+            pid,
+            &parameters.current_directory_dos_path,
+            MAX_CWD_CHARS * 2,
+        );
         let command_line = read_unicode(pid, &parameters.command_line, MAX_UNICODE_BYTES)
             .and_then(|raw| split_command_line(&raw));
         (cwd, command_line)
@@ -1018,11 +994,7 @@ mod platform {
             }
             let executable = wide_slice_to_string(&entry.szExeFile);
             if entry.th32ProcessID != 0 && !executable.is_empty() {
-                basic.push((
-                    entry.th32ProcessID,
-                    entry.th32ParentProcessID,
-                    executable,
-                ));
+                basic.push((entry.th32ProcessID, entry.th32ParentProcessID, executable));
             }
             if unsafe { Process32NextW(handle.0, &mut entry) } == 0 {
                 break;
@@ -1104,12 +1076,7 @@ mod tests {
         managed: Vec<ManagedProcessIdentity>,
         processes: Vec<ObservedProcess>,
     ) -> ExternalSessionDiscovery {
-        discover_from_parts(
-            50,
-            DiscoveryPlatform::Windows,
-            Ok(managed),
-            Ok(processes),
-        )
+        discover_from_parts(50, DiscoveryPlatform::Windows, Ok(managed), Ok(processes))
     }
 
     #[test]
