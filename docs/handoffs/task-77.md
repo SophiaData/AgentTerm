@@ -1,6 +1,7 @@
 # 外部会话只读发现（任务 77）
 
-- 状态：实现中，尚未提交 PR；精确 head 的 CI 结果待回填。本任务不自行合并或发布。
+- 状态：独立 [PR #260](https://github.com/SophiaData/AgentTerm/pull/260) 已创建，待验证；本任务不自行合并或发布。
+- 实现提交：`941bfe72951272782dbff33a3bdbe6f0564443d6`；文档回填后的精确 head 的 GitHub Actions 未运行、未等待、未核验。
 - 负责人：执行代理负责隔离工作树实现、测试源码、文档、提交、推送与创建 PR；主会话负责规划、审查和合并决策。
 - 分支与基线：`feat/task77-external-session-discovery-20261231`，基于 `origin/main` `f29d7a8d84263088cae8da128f70d7c835ee6e7`（任务 76 / PR #259 已合入）。
 - 修改前备份：`backups/task77-external-session-discovery-20261231/`，不提交。
@@ -66,7 +67,7 @@
 
 - `list_external_sessions` 仅使用只读 API/文件读取，不创建子进程，不包含任何外部状态写入命令。
 - 测试使用可注入进程快照与受管身份，不实际启动 Claude Code / Codex。
-- 覆盖本地 PTY、ACP、daemon 根及其 CLI 后代均被分类为受管并排除；PID 复用、缺父进程、缺启动时间、无显式 ID、冲突显式 ID、权限失败和不可用平台均 fail-closed。
+- 覆盖本地 PTY、ACP、daemon 根及其 CLI 后代均被分类为受管并排除；根或后代启动时间缺失、后代启动时间倒置、PID 复用、缺父进程、无显式 ID、冲突显式 ID、权限失败和不可用平台均按固定原因失败关闭且不隐藏外部进程。
 - 外部会话按确定性排序；刷新快照不含已退出进程。
 - 前端在已有项目和运行会话状态下仍可从侧栏打开只读面板，只能刷新，没有任何 attach/输入/停止/resume 控件。
 - README、PRD、架构、测试记录、任务台账、任务日志、CHANGELOG 与本文口径一致；本机不运行任何测试、构建、lint、格式或检查命令。
