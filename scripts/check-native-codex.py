@@ -2811,6 +2811,7 @@ def check_desktop_codex_recovery():
                     HOME=str(home), USERPROFILE=str(home), CODEX_HOME=str(codex_home),
                     NO_PROXY="127.0.0.1,localhost", no_proxy="127.0.0.1,localhost",
                     AGENTTERM_DAEMON_DATA_DIR=str(root), AGENTTERM_NATIVE_ACCEPTANCE_EXIT="1",
+                    AGENTTERM_DESKTOP_DAEMON_PTY="0",
                     WEBVIEW2_USER_DATA_FOLDER=str(root / "webview"),
                 )
                 try:

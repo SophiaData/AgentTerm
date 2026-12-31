@@ -1,6 +1,6 @@
 # 默认后台 PTY 与安全退出（任务 75）
 
-- 状态：独立 [PR #258](https://github.com/SophiaData/AgentTerm/pull/258) 已创建；实现 head `988a53c4d82d4b05059561f4e684a2f0cf7a5a0c` 的 Project quality run `52869470298` 已通过（`changes`、`frontend`、`rust-windows` 成功，macOS 跳过）；Windows `Build packages` 尚未对该 head 运行，后续由主审安排，结果待回填。本任务不自行合并。
+- 状态：独立 [PR #258](https://github.com/SophiaData/AgentTerm/pull/258) 已创建；实现 head `988a53c4d82d4b05059561f4e684a2f0cf7a5a0c` 的 Project quality run `52869470298` 已通过（`changes`、`frontend`、`rust-windows` 成功，macOS 跳过）。其 Windows `Build packages` run `52870785489` 在标题夹具、引用和审批通过后，因 legacy recovery 探针未显式关闭 daemon 而确定性失败；本次已在探针子进程 env 显式关闭并保留全部旧断言。`89caf96` 的 `Build packages` run `52872992896` 是已知 Claude timeout，不作为通过证据；本次修复提交后的精确 head CI 尚未运行，后续由主审安排并回填。本任务不自行合并。
 - 负责人：执行代理负责当前工作树开发与文档；主会话负责规划、审核和合并决策。
 - 分支与基线：`feat/task75-default-background-exit-20261231`，基于 `origin/main` `779fe76b3d98ba7d7e8109a99b5cf0b10c464865`。
 - 修改前备份：`backups/task75-default-background-exit-20261231/`，不提交。
@@ -24,7 +24,7 @@
 - `c90145528012f804e81f9257570a7326f46921fc` 复用 `cli_history::normalize_comparable_path` 并新增 `sessions::equivalent_project_path`，将 `updates.rs` 的恢复历史匹配和活跃历史覆盖判断、`sessions/mod.rs::reserve_start` 的历史记录匹配统一改为等价路径比较；新增 Windows verbatim 路径恢复和历史 enrich 回归。其 Project quality run `52865803307` 通过。随后仅 Windows 打包 run `52867094296` 中原先失败的桌面恢复步骤通过，`desktop (windows-latest)` 成功，但 `windows-codex-reference` 在首个 Codex 引用回复成功后因额外 `/v1/responses` 被夹具记为 `codex-unexpected` 而失败（`responsesFirst=True, responsesSecond=False`）。
 - 该额外请求经核对为 OpenAI Codex `rust-v0.180.0` 的官方异步标题请求：TUI 在首轮旁生成标题，携带 `client_metadata["x-codex-turn-metadata"]` 中的 `thread_source=thread_title`、空 `tools`、严格 `json_schema`（名称 `codex_output_schema`，`title` 字符串长度 1–36）和包含 `Generate a concise` 与 `User prompt:` 的标题提示词。它不是默认 daemon 路径回归。
 - `988a53c4d82d4b05059561f4e684a2f0cf7a5a0c` 在 `ResponsesFixture` 中严格识别上述请求：只有完整可信元数据、`thread_source=thread_title`、无工具、严格标题 schema、禁止额外字段、所有消息均为 user 且命中标题提示词同时成立时才返回最小 `{"title":"AgentTerm Codex fixture"}` SSE；缺少可信元数据、错误来源、带工具、非严格 schema 或普通请求继续拒绝，引用断言未放宽，其他额外 `/v1/responses` 仍进入 `codex-unexpected` 失败路径。新增 `tests/test_native_codex_fixture.py` 正负向回归，并扩展 `scripts/run_contract_tests.py` 同时加载该夹具契约。
-- CI 结果：`988a53c4d82d4b05059561f4e684a2f0cf7a5a0c` 的 Project quality run `52869470298` 成功，`changes`、`frontend`、`rust-windows` 通过，`quality (macos-latest)` 按暂停策略跳过；Windows `Build packages` 尚未对该 head 运行，后续由主审安排，结果待回填。本机未运行任何测试、构建、lint、格式、检查、安装或打包。
+- CI 结果：`988a53c` 的 Windows `Build packages` run `52870785489` 在标题夹具、引用和审批通过后，`windows-codex-reference --desktop-codex-recovery` 因探针未显式关闭 daemon、仍硬断言强杀桌面后旧 Codex 退出而确定性失败。默认 daemon 保留后台会话是任务 75 设计，旧退出断言不改；该 legacy recovery 探针现仅在自身启动的隔离子进程 env 显式设置 `AGENTTERM_DESKTOP_DAEMON_PTY=0`，仍严格保留旧 Codex 退出、断开、显式确认和上下文断言，其他探针未改。`89caf96` 的 `Build packages` run `52872992896` 是已知 Claude timeout，不作为通过证据。本次修复提交后的精确 head CI 尚未运行，待主审安排；本机未运行任何测试、构建、lint、格式、检查、安装或打包。
 
 ## 安全与范围边界
 
@@ -42,7 +42,7 @@
 - `src-tauri/src/lib.rs`：退出决策覆盖成功清理、`ExitRequested` 失败取消退出、最终 `Exit` 失败保留 daemon sidecar。
 - `src-tauri/src/tray.rs`：菜单 ID 映射（含旧 `hide-window` 兼容）与三个菜单文案断言。
 - `src-tauri/src/sessions/mod.rs`、`src-tauri/src/updates.rs`、`src-tauri/src/sessions/cli_history.rs`：Windows `\\?\` verbatim 路径与历史项目根的等价匹配、恢复 enrich 和历史续接回归。
-- `scripts/check-native-codex.py`、`scripts/run_contract_tests.py`、`tests/test_native_codex_fixture.py`：Codex 0.180 自动标题请求的严格识别、最小 SSE 响应与正负向夹具契约。
+- `scripts/check-native-codex.py`、`scripts/run_contract_tests.py`、`tests/test_native_codex_fixture.py`：Codex 0.180 自动标题请求的严格识别、最小 SSE 响应与正负向夹具契约；legacy `--desktop-codex-recovery` 探针仅在自身隔离子进程 env 设置 `AGENTTERM_DESKTOP_DAEMON_PTY=0` 后验证本地 PTY opt-out 恢复，原退出、断开、显式确认和上下文断言全部保留。
 - 前端 `SessionPanel` 的 daemon 会话提示与 `SessionPanel.test.tsx` 既有覆盖保持；本轮不修改 Scheduler 注入或 ACP 审批切片。
 
 ## 设计与文档关联
