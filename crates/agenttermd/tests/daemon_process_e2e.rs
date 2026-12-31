@@ -202,6 +202,7 @@ fn wait_for_schedule_fixture_output(
     session_id: &str,
     marker: &str,
     timeout: Duration,
+    terminal_queries_answered: &mut [bool; 3],
 ) -> String {
     let deadline = Instant::now() + timeout;
     loop {
@@ -209,7 +210,14 @@ fn wait_for_schedule_fixture_output(
             protocol::BACKGROUND_PTY_SNAPSHOT,
             json!({"sessionId": session_id}),
         );
-        let output = String::from_utf8_lossy(&decode_base64(&snapshot)).into_owned();
+        let bytes = decode_base64(&snapshot);
+        answer_pty_terminal_queries_in_bytes(
+            client,
+            session_id,
+            &bytes,
+            terminal_queries_answered,
+        );
+        let output = String::from_utf8_lossy(&bytes).into_owned();
         if output.contains(marker) {
             return output;
         }
@@ -1767,11 +1775,13 @@ fn background_pty_schedule_token_is_optional_env_only_and_not_returned() {
         .as_str()
         .expect("missing-token sessionId")
         .to_owned();
+    let mut missing_terminal_queries_answered = [false; 3];
     let missing_output = wait_for_schedule_fixture_output(
         &client,
         &missing_id,
         "SCHEDULE_TOKEN_PRESENT=false",
         WAIT_TIMEOUT,
+        &mut missing_terminal_queries_answered,
     );
     assert!(missing_output.contains("SCHEDULE_TOKEN_VALID=false"));
     assert!(missing_output.contains("SCHEDULE_TOKEN_IN_ARGV=false"));
@@ -1809,11 +1819,13 @@ fn background_pty_schedule_token_is_optional_env_only_and_not_returned() {
         .as_str()
         .expect("valid-token sessionId")
         .to_owned();
+    let mut valid_terminal_queries_answered = [false; 3];
     let valid_output = wait_for_schedule_fixture_output(
         &client,
         &valid_id,
         "SCHEDULE_TOKEN_IN_ARGV=",
         WAIT_TIMEOUT,
+        &mut valid_terminal_queries_answered,
     );
     assert!(valid_output.contains("SCHEDULE_TOKEN_PRESENT=true"));
     assert!(valid_output.contains("SCHEDULE_TOKEN_VALID=true"));
