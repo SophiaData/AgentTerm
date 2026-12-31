@@ -3141,7 +3141,7 @@ mod tests {
             .set_phase("owner-a", "task-a", 1, running.revision, Phase::Running)
             .unwrap();
         assert_eq!(repeated.revision, running.revision + 1);
-        assert_eq!(repeated.active.unwrap().phase, Phase::Running);
+        assert_eq!(repeated.active.as_ref().unwrap().phase, Phase::Running);
         assert_eq!(single.snapshot().unwrap(), repeated);
 
         let multi = fresh();
