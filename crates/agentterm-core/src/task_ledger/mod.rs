@@ -1514,16 +1514,12 @@ impl Ledger {
             target.generation,
             target.revision,
         );
-        self.recover_with_checked_inner(
-            slot,
-            release,
-            |active| {
-                if active.owner_id == owner_id || !owner_has_exited(&active.owner_id) {
-                    return Err(LedgerError::RecoveryRequired);
-                }
-                verify(active)
-            },
-        )
+        self.recover_with_checked_inner(slot, release, |active| {
+            if active.owner_id == owner_id || !owner_has_exited(&active.owner_id) {
+                return Err(LedgerError::RecoveryRequired);
+            }
+            verify(active)
+        })
     }
 
     fn recover_with(
@@ -1549,17 +1545,13 @@ impl Ledger {
         stopped: impl FnOnce(&str) -> bool,
     ) -> Result<Snapshot, LedgerError> {
         let owner_id = target.owner_id;
-        self.recover_with_checked_inner(
-            target,
-            release,
-            |active| {
-                if active.owner_id == owner_id || !stopped(&active.owner_id) {
-                    Err(LedgerError::RecoveryRequired)
-                } else {
-                    Ok(())
-                }
-            },
-        )
+        self.recover_with_checked_inner(target, release, |active| {
+            if active.owner_id == owner_id || !stopped(&active.owner_id) {
+                Err(LedgerError::RecoveryRequired)
+            } else {
+                Ok(())
+            }
+        })
     }
 
     fn recover_with_checked_inner(
