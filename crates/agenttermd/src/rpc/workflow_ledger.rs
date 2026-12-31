@@ -248,7 +248,6 @@ impl BoardService {
             request.run_id = workflow_default_run_id(&request.issue_id, request.now);
         }
         let ledger = self.main_task_ledger()?;
-        let request_id = Self::main_queue_request_id(&request)?;
         let first = ledger.queue_snapshot().map_err(ledger_rpc_error)?;
         let min_generation = first
             .generation
@@ -256,6 +255,60 @@ impl BoardService {
             .ok_or_else(|| protocol::error("INTERNAL", "主账本代次已耗尽", false))?;
         let dispatch_json = serde_json::to_string(&request)
             .map_err(|_| protocol::error("INVALID_PARAMS", "工作流派发参数无法序列化", false))?;
+        let projections = self.workflow_queue_projections()?;
+        let (sequence, request_id) = match expected_sequence {
+            Some(expected_sequence) => {
+                let Some((sequence, cancelled, stored_request_id, queued)) =
+                    projections.into_iter().find(|(sequence, _, _, queued)| {
+                        *sequence == expected_sequence && queued.dispatch.task_id == request.task_id
+                    })
+                else {
+                    return Err(protocol::error(
+                        "CONFLICT",
+                        "promotion 请求的 SQLite 队列投影已变化",
+                        false,
+                    ));
+                };
+                if cancelled {
+                    return Err(protocol::error(
+                        "CONFLICT",
+                        "promotion 请求的 SQLite 队列投影已取消",
+                        false,
+                    ));
+                }
+                let original_request_id =
+                    Self::projection_request_id(stored_request_id.as_deref(), &queued.dispatch)?;
+                let mut validation_request = request.clone();
+                if queued.dispatch.worktree_id.is_empty() {
+                    validation_request.worktree_id.clear();
+                }
+                if Self::main_queue_request_id(&validation_request)? != original_request_id {
+                    return Err(protocol::error(
+                        "CONFLICT",
+                        "工作流排队项或绑定参数已变化",
+                        false,
+                    ));
+                }
+                (sequence, original_request_id)
+            }
+            None => {
+                let request_id = Self::main_queue_request_id(&request)?;
+                let Some((sequence, _, _, _)) = projections.into_iter().find(
+                    |(_, cancelled, stored_request_id, queued)| {
+                        !*cancelled
+                            && queued.dispatch.task_id == request.task_id
+                            && stored_request_id.as_deref() == Some(request_id.as_str())
+                    },
+                ) else {
+                    return Err(protocol::error(
+                        "CONFLICT",
+                        "主账本队首缺少匹配的 SQLite 载荷投影",
+                        false,
+                    ));
+                };
+                (sequence, request_id)
+            }
+        };
         let mut intent = WorkflowMainIntent {
             task_id: request.task_id.clone(),
             kind: WORKFLOW_MAIN_INTENT_PROMOTE.to_owned(),
@@ -264,32 +317,9 @@ impl BoardService {
             min_generation,
             generation: None,
             request_id: Some(request_id.clone()),
-            sequence: None,
+            sequence: Some(sequence),
             dispatch_json: Some(dispatch_json),
         };
-        let sequence = match self.workflow_queue_projections()?.into_iter().find(
-            |(_, cancelled, stored_request_id, queued)| {
-                !*cancelled
-                    && queued.dispatch.task_id == request.task_id
-                    && stored_request_id.as_deref() == Some(request_id.as_str())
-            },
-        ) {
-            Some((sequence, _, _, _)) => sequence,
-            None => {
-                return Err(protocol::error(
-                    "CONFLICT",
-                    "主账本队首缺少匹配的 SQLite 载荷投影",
-                    false,
-                ));
-            }
-        };
-        if expected_sequence.is_some_and(|expected| expected != sequence) {
-            return Err(protocol::error(
-                "CONFLICT",
-                "promotion 请求的 SQLite 队列投影已变化",
-                false,
-            ));
-        }
         if !first.queue.first().is_some_and(|front| {
             front.task_id == request.task_id
                 && front.project_id == project_id
@@ -301,7 +331,6 @@ impl BoardService {
                 false,
             ));
         }
-        intent.sequence = Some(sequence);
         self.save_workflow_main_intent(&intent)?;
         for attempt in 0..LEDGER_RETRY_LIMIT {
             let snapshot = ledger.queue_snapshot().map_err(ledger_rpc_error)?;
@@ -853,12 +882,18 @@ impl BoardService {
             let _ = self.delete_workflow_main_intent(intent)?;
             return Ok(());
         }
-        let projection_exists = self.workflow_queue_projections()?.iter().any(
+        let projection_exists = self.workflow_queue_projections()?.into_iter().any(
             |(sequence, cancelled, stored_request_id, queued)| {
-                !*cancelled
-                    && intent.sequence == Some(*sequence)
+                !cancelled
+                    && intent.sequence == Some(sequence)
                     && queued.dispatch.task_id == intent.task_id
-                    && stored_request_id.as_deref() == intent.request_id.as_deref()
+                    && Self::projection_request_id(
+                        stored_request_id.as_deref(),
+                        &queued.dispatch,
+                    )
+                    .is_ok_and(|request_id| {
+                        intent.request_id.as_deref() == Some(request_id.as_str())
+                    })
             },
         );
         if projection_exists {
@@ -996,8 +1031,20 @@ impl BoardService {
                 false,
             ));
         }
-        if dispatch.task_id != intent.task_id
-            || Some(Self::main_queue_request_id(&dispatch)?) != intent.request_id
+        if dispatch.task_id != intent.task_id {
+            return Err(protocol::error(
+                "CONFLICT",
+                "promotion 意图载荷与主账本请求身份不一致",
+                false,
+            ));
+        }
+        let mut unbound_dispatch = dispatch.clone();
+        unbound_dispatch.worktree_id.clear();
+        let dispatch_request_id = Self::main_queue_request_id(&dispatch)?;
+        let unbound_request_id = Self::main_queue_request_id(&unbound_dispatch)?;
+        if intent.request_id.as_deref() != Some(dispatch_request_id.as_str())
+            && (dispatch.worktree_id.is_empty()
+                || intent.request_id.as_deref() != Some(unbound_request_id.as_str()))
         {
             return Err(protocol::error(
                 "CONFLICT",
@@ -1309,6 +1356,16 @@ impl BoardService {
     pub(super) fn main_queue_request_id(dispatch: &WorkflowDispatch) -> Result<String, RpcError> {
         workflow_queue_request_id(dispatch)
             .map_err(|_| protocol::error("INVALID_PARAMS", "工作流排队参数无法序列化", false))
+    }
+
+    fn projection_request_id(
+        stored_request_id: Option<&str>,
+        dispatch: &WorkflowDispatch,
+    ) -> Result<String, RpcError> {
+        match stored_request_id {
+            Some(request_id) => Ok(request_id.to_owned()),
+            None => Self::main_queue_request_id(dispatch),
+        }
     }
 }
 

@@ -4707,6 +4707,152 @@ fn workflow_promote_intent_is_removed_after_projection_and_run_are_already_consu
 }
 
 #[test]
+fn workflow_promote_accepts_preview_derived_worktree_for_empty_queue_entry() {
+    let label = "promote-derived-worktree";
+    let (_root, board, _project_id, task_id) = workflow_crash_fixture(label);
+    let queued = workflow_crash_dispatch(&task_id, "", "issue-promote-derived-worktree", 1_000);
+    let original_request_id =
+        agentterm_core::automation::workflow_queue_request_id(&queued).unwrap();
+    let sequence = board.enqueue_workflow(queued.clone()).unwrap()[0].sequence;
+    let ledger = board.main_task_ledger().unwrap();
+    assert_eq!(
+        ledger.queue_snapshot().unwrap().queue[0].request_id,
+        original_request_id
+    );
+
+    let mut bound = queued;
+    bound.worktree_id = format!("worktree-{label}");
+    bound.run_id = "remote-promote-derived-run".into();
+    bound.daemon_instance_id = "daemon-test".into();
+    bound.now = 2_000;
+    let result = board.promote_workflow(bound.clone(), sequence).unwrap();
+    assert!(result.created);
+    assert_eq!(result.run.id, bound.run_id);
+    assert_eq!(
+        result.run.worktree_id.as_deref(),
+        Some(bound.worktree_id.as_str())
+    );
+    assert!(ledger.queue_snapshot().unwrap().queue.is_empty());
+    assert!(board.workflow_queue_projections().unwrap().is_empty());
+    assert!(
+        board
+            .repository
+            .lock()
+            .unwrap()
+            .workflow_main_intent(&task_id)
+            .unwrap()
+            .is_none()
+    );
+    board.shutdown();
+}
+
+#[test]
+fn workflow_promote_rejects_rebinding_explicit_worktree_or_changed_params() {
+    let label = "promote-explicit-binding";
+    let (_root, board, _project_id, task_id) = workflow_crash_fixture(label);
+    let original = workflow_crash_dispatch(
+        &task_id,
+        &format!("worktree-{label}"),
+        "issue-promote-explicit-binding",
+        1_000,
+    );
+    let sequence = board.enqueue_workflow(original.clone()).unwrap()[0].sequence;
+    let ledger = board.main_task_ledger().unwrap();
+
+    let mut rebound = original.clone();
+    rebound.worktree_id = format!("worktree-{label}-rebound");
+    rebound.run_id = "remote-rebound-run".into();
+    rebound.daemon_instance_id = "daemon-test".into();
+    rebound.now = 2_000;
+    let error = board.promote_workflow(rebound, sequence).unwrap_err();
+    assert_eq!(error.code, "CONFLICT");
+    assert_eq!(ledger.queue_snapshot().unwrap().queue.len(), 1);
+    assert!(ledger.queue_snapshot().unwrap().active_tasks.is_empty());
+
+    let mut changed = original;
+    changed.budgets.max_loops += 1;
+    changed.run_id = "remote-changed-run".into();
+    changed.daemon_instance_id = "daemon-test".into();
+    changed.now = 2_000;
+    let error = board.promote_workflow(changed, sequence).unwrap_err();
+    assert_eq!(error.code, "CONFLICT");
+    assert_eq!(ledger.queue_snapshot().unwrap().queue.len(), 1);
+    assert!(ledger.queue_snapshot().unwrap().active_tasks.is_empty());
+    board.shutdown();
+}
+
+#[test]
+fn workflow_promote_intent_recovers_with_preview_derived_worktree() {
+    let label = "promote-derived-intent-recovery";
+    let (root, board, project_id, task_id) = workflow_crash_fixture(label);
+    let ledger =
+        agentterm_core::task_ledger::Ledger::at(&root.join("agentterm-main-task-ledger.log"))
+            .unwrap();
+    let queued = workflow_crash_dispatch(
+        &task_id,
+        "",
+        "issue-promote-derived-intent-recovery",
+        1_000,
+    );
+    let (sequence, request_id) = seed_workflow_queue(&board, &ledger, &project_id, &queued);
+    let before = ledger.queue_snapshot().unwrap();
+    let min_generation = before.generation + 1;
+    let owner = exited_workflow_owner();
+    let promoted = ledger
+        .promote_next(&owner, before.revision, &before.queue[0], |_, _| Ok(()))
+        .unwrap();
+    let active = promoted.active_tasks.first().unwrap();
+    assert_eq!(active.generation, min_generation);
+
+    let mut dispatch = queued;
+    dispatch.worktree_id = format!("worktree-{label}");
+    dispatch.run_id = "remote-derived-recovery-run".into();
+    dispatch.daemon_instance_id = "daemon-test".into();
+    dispatch.now = 2_000;
+    save_workflow_intent(
+        &board,
+        &agentterm_core::automation::WorkflowMainIntent {
+            task_id: task_id.clone(),
+            kind: agentterm_core::automation::WORKFLOW_MAIN_INTENT_PROMOTE.into(),
+            project_id,
+            owner_id: active.task.owner_id.clone(),
+            min_generation,
+            generation: None,
+            request_id: Some(request_id),
+            sequence: Some(sequence),
+            dispatch_json: Some(serde_json::to_string(&dispatch).unwrap()),
+        },
+    );
+
+    board.reconcile_workflow_state_locked().unwrap();
+    let snapshot = ledger.queue_snapshot().unwrap();
+    assert!(snapshot.queue.is_empty());
+    assert_eq!(
+        snapshot.active_tasks.first().unwrap().task.owner_id,
+        board.workflow_owner_id
+    );
+    assert!(
+        board
+            .repository
+            .lock()
+            .unwrap()
+            .workflow_run_exists(&dispatch.run_id)
+            .unwrap()
+    );
+    assert!(board.workflow_queue_projections().unwrap().is_empty());
+    assert!(
+        board
+            .repository
+            .lock()
+            .unwrap()
+            .workflow_main_intent(&task_id)
+            .unwrap()
+            .is_none()
+    );
+    board.shutdown();
+}
+
+#[test]
 fn workflow_intent_recovery_fails_closed_for_a_live_other_owner() {
     let (root, board, project_id, task_id) = workflow_crash_fixture("intent-recovery-live-owner");
     let ledger =
