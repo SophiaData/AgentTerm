@@ -650,7 +650,6 @@ function Test-CapacityControl($window, [string] $LedgerPath) {
   if ([int] $initialCapacityText -ne $expectedInitial) {
     throw 'Capacity input did not match the ledger capacity before change'
   }
-  [void] (Wait-Button $window '保存容量' 30)
   Set-FormText $window '容量（1–64）' '0'
   Invoke-DataButton $window '保存容量'
   Wait-TextContaining $window '容量须为 1 至 64 的整数' 15
