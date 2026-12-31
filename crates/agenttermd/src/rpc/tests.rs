@@ -2451,7 +2451,12 @@ fn workflow_dispatch_limit_rejection_leaves_no_run_lease_or_revision_delta() {
     let first = board_request(
         &board,
         protocol::WORKFLOW_DISPATCH,
-        dispatch("issue-limit-a", "task-dispatch-limit-a", "worktree-dispatch-limit-a", base_now),
+        dispatch(
+            "issue-limit-a",
+            "task-dispatch-limit-a",
+            "worktree-dispatch-limit-a",
+            base_now,
+        ),
     );
     assert!(first.error.is_none(), "{:?}", first.error);
     let before = board.list_bot_comms(BotCommsQuery::default()).unwrap();

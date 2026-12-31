@@ -424,15 +424,16 @@ impl BoardService {
                 }
             }
         } else {
-            let (occupied, already_active) = self.execute(None, ChangeKind::None, |_| Vec::new(), {
-                let task_id = task_id.clone();
-                let issue_id = request.issue_id.clone();
-                move |repository| {
-                    let occupied = repository.workflow_task_occupied(&task_id)?;
-                    let (_, already_active) = repository.workflow_dispatch_counts(&issue_id)?;
-                    Ok((occupied, already_active))
-                }
-            })?;
+            let (occupied, already_active) =
+                self.execute(None, ChangeKind::None, |_| Vec::new(), {
+                    let task_id = task_id.clone();
+                    let issue_id = request.issue_id.clone();
+                    move |repository| {
+                        let occupied = repository.workflow_task_occupied(&task_id)?;
+                        let (_, already_active) = repository.workflow_dispatch_counts(&issue_id)?;
+                        Ok((occupied, already_active))
+                    }
+                })?;
             let newly_claimed = if already_active {
                 None
             } else if occupied {
