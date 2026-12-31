@@ -317,24 +317,20 @@ impl SqliteBoardRepository {
                 comms: Vec::new(),
             });
         }
-        let task_busy: bool = tx.query_row(
-            "SELECT EXISTS(
-                SELECT 1 FROM workflow_runs
-                WHERE task_id = ?1 AND status IN ('QUEUED', 'RUNNING', 'WAITING_APPROVAL')
-             ) OR EXISTS(
-                SELECT 1 FROM worktree_leases lease
-                JOIN workflow_runs run ON run.id = lease.run_id
-                WHERE run.task_id = ?1
-             )",
-            params![request.task_id],
-            |row| row.get(0),
-        )?;
-        if task_busy {
-            return Err(RepositoryError::Conflict(
-                "任务已有活跃工作流或未释放租约".into(),
-            ));
-        }
         if let Some(expected_sequence) = queue_sequence {
+            if !main_ledger_admitted {
+                let front: Option<i64> = tx
+                    .query_row(
+                        "SELECT sequence FROM workflow_queue
+                         WHERE cancelled = 0 ORDER BY sequence LIMIT 1",
+                        [],
+                        |row| row.get(0),
+                    )
+                    .optional()?;
+                if front != Some(expected_sequence) {
+                    return Err(RepositoryError::Conflict("只能提升队首工作流".into()));
+                }
+            }
             let queued: Option<(i64, String, String, bool)> = tx
                 .query_row(
                     "SELECT sequence, task_id, dispatch_json, cancelled
@@ -374,6 +370,23 @@ impl SqliteBoardRepository {
         }
         if !main_ledger_admitted {
             ensure_capacity(&tx, max_workers)?;
+        }
+        let task_busy: bool = tx.query_row(
+            "SELECT EXISTS(
+                SELECT 1 FROM workflow_runs
+                WHERE task_id = ?1 AND status IN ('QUEUED', 'RUNNING', 'WAITING_APPROVAL')
+             ) OR EXISTS(
+                SELECT 1 FROM worktree_leases lease
+                JOIN workflow_runs run ON run.id = lease.run_id
+                WHERE run.task_id = ?1
+             )",
+            params![request.task_id],
+            |row| row.get(0),
+        )?;
+        if task_busy {
+            return Err(RepositoryError::Conflict(
+                "任务已有活跃工作流或未释放租约".into(),
+            ));
         }
         ensure_dependencies_done(&tx, &request.task_id)?;
         ensure_not_required_by_active_tasks(&tx, &request.task_id)?;

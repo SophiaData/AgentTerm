@@ -1036,10 +1036,25 @@ fn startup_recovery_interrupts_runs_without_a_lease() {
 #[test]
 fn recovery_clears_lease_pointers_and_waiting_runs() {
     let fixture = Fixture::new("recovery-pointers");
-    for (run_id, issue_id, status) in [
-        ("run-waiting", "issue-waiting", "WAITING_APPROVAL"),
-        ("run-queued", "issue-queued", "QUEUED"),
+    let task_template = fixture.repository.snapshot().unwrap().tasks[0].clone();
+    for (run_id, issue_id, task_id, worktree_id, status) in [
+        ("run-waiting", "issue-waiting", "task-waiting", "worktree-waiting", "WAITING_APPROVAL"),
+        ("run-queued", "issue-queued", "task-queued", "worktree-queued", "QUEUED"),
     ] {
+        let mut task = task_template.clone();
+        task.id = task_id.into();
+        fixture.repository.create_task(&task).unwrap();
+        fixture
+            .repository
+            .attach_worktree(&WorktreeRecord {
+                id: worktree_id.into(),
+                task_id: task_id.into(),
+                path: worktree_id.into(),
+                branch: format!("agentterm/{task_id}"),
+                writer_lease_id: None,
+                archived: false,
+            })
+            .unwrap();
         fixture
             .repository
             .connection_guard()
@@ -1048,8 +1063,8 @@ fn recovery_clears_lease_pointers_and_waiting_runs() {
                 "INSERT INTO workflow_runs
                  (id, issue_id, task_id, worktree_id, status, current_loop, max_loops,
                   current_turns, max_turns, max_wall_secs, started_at, updated_at)
-                 VALUES (?1, ?2, 'task-1', 'worktree-1', ?3, 1, 3, 0, 8, 1800, 10, 10)",
-                params![run_id, issue_id, status],
+                 VALUES (?1, ?2, ?3, ?4, ?5, 1, 3, 0, 8, 1800, 10, 10)",
+                params![run_id, issue_id, task_id, worktree_id, status],
             )
             .unwrap();
     }
@@ -2529,12 +2544,17 @@ fn pause_keeping_lease_uses_its_own_idempotency_key() {
 #[test]
 fn bot_comms_queries_filter_runs_by_status_worktree_and_window() {
     let fixture = Fixture::new("bot-comms-run-filter");
+    let task_template = fixture.repository.snapshot().unwrap().tasks[0].clone();
     for index in [2u32, 3] {
+        let task_id = format!("task-{index}");
+        let mut task = task_template.clone();
+        task.id = task_id.clone();
+        fixture.repository.create_task(&task).unwrap();
         fixture
             .repository
             .attach_worktree(&WorktreeRecord {
                 id: format!("worktree-{index}"),
-                task_id: "task-1".into(),
+                task_id,
                 path: fixture
                     ._directory
                     .join(format!("worktree-{index}"))
@@ -2546,13 +2566,13 @@ fn bot_comms_queries_filter_runs_by_status_worktree_and_window() {
             })
             .unwrap();
     }
-    let dispatch = |issue_id: &str, worktree_id: &str, now: u64| {
+    let dispatch = |issue_id: &str, task_id: &str, worktree_id: &str, now: u64| {
         fixture
             .repository
             .dispatch_workflow(&WorkflowDispatch {
                 run_id: String::new(),
                 issue_id: issue_id.into(),
-                task_id: "task-1".into(),
+                task_id: task_id.into(),
                 worktree_id: worktree_id.into(),
                 daemon_instance_id: "daemon-a".into(),
                 budgets: crate::automation::WorkflowBudgets::default(),
@@ -2566,9 +2586,9 @@ fn bot_comms_queries_filter_runs_by_status_worktree_and_window() {
             })
             .unwrap()
     };
-    let older_active = dispatch("issue-active-1", "worktree-1", 1_000);
-    let newer_active = dispatch("issue-active-2", "worktree-2", 1_100);
-    let newer_paused = dispatch("issue-paused", "worktree-3", 2_000);
+    let older_active = dispatch("issue-active-1", "task-1", "worktree-1", 1_000);
+    let newer_active = dispatch("issue-active-2", "task-2", "worktree-2", 1_100);
+    let newer_paused = dispatch("issue-paused", "task-3", "worktree-3", 2_000);
     fixture
         .repository
         .pause_workflow(
