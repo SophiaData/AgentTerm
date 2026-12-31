@@ -362,8 +362,20 @@ function Select-ComboBoxOption($window, [string] $nameContains, [string] $expect
     $scroll.ScrollIntoView()
   }
   $point = New-Object System.Windows.Point
+  $opened = $false
   if ($combo.TryGetClickablePoint([ref]$point) -and
       [ProbeWindow]::ClickWithinWindow($desktop.MainWindowHandle, [int]$point.X, [int]$point.Y)) {
+    $opened = $true
+  } else {
+    $expand = $null
+    if ($combo.TryGetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$expand)) {
+      $expand.Expand()
+      $opened = $true
+    } else {
+      $combo.SetFocus()
+    }
+  }
+  if ($opened) {
     Start-Sleep -Milliseconds 300
     $itemType = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::ListItem)
     $candidates = @($combo.FindAll([System.Windows.Automation.TreeScope]::Descendants, $itemType))
@@ -380,8 +392,6 @@ function Select-ComboBoxOption($window, [string] $nameContains, [string] $expect
         $selection.Select()
       }
     }
-  } else {
-    $combo.SetFocus()
   }
   Start-Sleep -Milliseconds 300
   $combo = Find-ComboBox $window $nameContains
