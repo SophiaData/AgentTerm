@@ -1745,10 +1745,7 @@ mod tests {
     fn schedule_token_is_optional_and_strictly_sixty_four_hex_characters() {
         assert_eq!(validate_schedule_token(None).unwrap(), None);
         let token = "AbCdEf0123456789".repeat(4);
-        assert_eq!(
-            validate_schedule_token(Some(&token)).unwrap(),
-            Some(token)
-        );
+        assert_eq!(validate_schedule_token(Some(&token)).unwrap(), Some(token));
         for invalid in [
             String::new(),
             "a".repeat(63),

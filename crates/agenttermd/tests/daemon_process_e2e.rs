@@ -1741,20 +1741,16 @@ fn background_pty_schedule_token_is_optional_env_only_and_not_returned() {
         .as_str()
         .expect("missing-token sessionId")
         .to_owned();
-    let missing_output = wait_until(
-        "schedule fixture without token",
-        WAIT_TIMEOUT,
-        || {
-            let snapshot = client.ok(
-                protocol::BACKGROUND_PTY_SNAPSHOT,
-                json!({"sessionId": missing_id}),
-            );
-            let bytes = decode_base64(&snapshot);
-            let text = String::from_utf8_lossy(&bytes);
-            text.contains("SCHEDULE_TOKEN_PRESENT=false")
-                .then(|| text.into_owned())
-        },
-    );
+    let missing_output = wait_until("schedule fixture without token", WAIT_TIMEOUT, || {
+        let snapshot = client.ok(
+            protocol::BACKGROUND_PTY_SNAPSHOT,
+            json!({"sessionId": missing_id}),
+        );
+        let bytes = decode_base64(&snapshot);
+        let text = String::from_utf8_lossy(&bytes);
+        text.contains("SCHEDULE_TOKEN_PRESENT=false")
+            .then(|| text.into_owned())
+    });
     assert!(missing_output.contains("SCHEDULE_TOKEN_VALID=false"));
     assert!(missing_output.contains("SCHEDULE_TOKEN_IN_ARGV=false"));
     client.ok(
@@ -2850,7 +2846,9 @@ fn background_pty_schedule_env_fixture() {
     let mut line = String::new();
     loop {
         line.clear();
-        let count = input.read_line(&mut line).expect("read schedule fixture line");
+        let count = input
+            .read_line(&mut line)
+            .expect("read schedule fixture line");
         if count == 0 {
             thread::sleep(Duration::from_millis(20));
             continue;

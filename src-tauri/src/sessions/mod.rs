@@ -2231,17 +2231,15 @@ pub fn start_session(
             let schedule_guard =
                 crate::schedule_mcp::ScheduleSessionGuard::new(schedule_mcp.handle(), &session_id);
             let schedule = DaemonScheduleBinding::new(bridge.token().to_string(), schedule_guard);
-            let (resolved_cli_id, tool_args) = bridge
-                .command_args(&tool_id)
-                .and_then(|args| {
-                    build_tool_launch_args(
-                        &tool_id,
-                        args,
-                        cli_session_id.as_deref(),
-                        resume,
-                        model_override.as_deref(),
-                    )
-                })?;
+            let (resolved_cli_id, tool_args) = bridge.command_args(&tool_id).and_then(|args| {
+                build_tool_launch_args(
+                    &tool_id,
+                    args,
+                    cli_session_id.as_deref(),
+                    resume,
+                    model_override.as_deref(),
+                )
+            })?;
             let session_project_path = launch_dir.to_string_lossy().into_owned();
             state.configure_daemon_event_sink(app.clone())?;
             let info = state.daemon_pty.start(DaemonPtyStartRequest {

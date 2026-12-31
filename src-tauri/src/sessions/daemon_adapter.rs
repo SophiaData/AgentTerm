@@ -2842,8 +2842,8 @@ mod tests {
     use super::*;
     use std::sync::mpsc::{self, Receiver, Sender};
 
-    use agentterm_core::protocol::{BackgroundPtyInputResult, RpcResult};
     use crate::schedule_mcp::{ScheduleMcp, ScheduleSessionGuard};
+    use agentterm_core::protocol::{BackgroundPtyInputResult, RpcResult};
 
     type FakeStreamEvent = Result<Option<RpcEvent>, DaemonPtyStreamError>;
 
@@ -3437,9 +3437,7 @@ mod tests {
         let mcp = schedule_mcp_for_test(43216, None);
         let mut request = start_request("pty-no-capability");
         attach_schedule(&mcp, &mut request, "codex");
-        let error = sessions
-            .start_with_sink(request, sink)
-            .unwrap_err();
+        let error = sessions.start_with_sink(request, sink).unwrap_err();
         assert!(error.contains("pty/direct"));
         assert!(backend.calls().is_empty());
         assert!(!mcp.has_session_for_test("pty-no-capability"));
@@ -3766,9 +3764,7 @@ mod tests {
         let mcp = schedule_mcp_for_test(43217, None);
         let mut request = start_request("session-reset");
         attach_schedule(&mcp, &mut request, "codex");
-        let error = sessions
-            .start_with_sink(request, sink)
-            .unwrap_err();
+        let error = sessions.start_with_sink(request, sink).unwrap_err();
         assert!(error.contains("重置"));
         assert_eq!(backend.subscribe_count(), 1);
         let cleanup_calls: Vec<_> = backend
@@ -3942,9 +3938,7 @@ mod tests {
         let mcp = schedule_mcp_for_test(43212, None);
         let mut request = start_request("session-exit");
         attach_schedule(&mcp, &mut request, "codex");
-        sessions
-            .start_with_sink(request, sink.clone())
-            .unwrap();
+        sessions.start_with_sink(request, sink.clone()).unwrap();
         backend.send_event(Ok(Some(output_event(
             "session-exit",
             "pty-sub-fake",
@@ -4001,9 +3995,7 @@ mod tests {
         let mcp = schedule_mcp_for_test(43219, None);
         let mut request = start_request("session-stop-tail");
         attach_schedule(&mcp, &mut request, "codex");
-        sessions
-            .start_with_sink(request, sink.clone())
-            .unwrap();
+        sessions.start_with_sink(request, sink.clone()).unwrap();
         {
             let mut snapshot = backend.snapshot_state.lock().unwrap();
             snapshot.state = BackgroundPtyState::Exited;
@@ -4568,9 +4560,7 @@ mod tests {
         let mcp = schedule_mcp_for_test(43218, None);
         let mut request = start_request("session-fast-exit");
         attach_schedule(&mcp, &mut request, "codex");
-        let info = sessions
-            .start_with_sink(request, sink)
-            .unwrap();
+        let info = sessions.start_with_sink(request, sink).unwrap();
         assert_eq!(info.schedule_task_available, Some(false));
         assert!(!mcp.has_session_for_test("session-fast-exit"));
         let snapshot = sessions.snapshot("session-fast-exit").unwrap().unwrap();

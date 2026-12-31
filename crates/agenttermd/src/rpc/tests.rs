@@ -185,10 +185,7 @@ fn background_pty_rpc_is_hidden_until_the_service_is_configured() {
         None,
         "daemon-test",
     );
-    assert_eq!(
-        invalid_schedule_token.error.unwrap().code,
-        "INVALID_PARAMS"
-    );
+    assert_eq!(invalid_schedule_token.error.unwrap().code, "INVALID_PARAMS");
 
     let arbitrary_environment = handle_with_board(
         RpcRequest {
@@ -205,10 +202,7 @@ fn background_pty_rpc_is_hidden_until_the_service_is_configured() {
         None,
         "daemon-test",
     );
-    assert_eq!(
-        arbitrary_environment.error.unwrap().code,
-        "INVALID_PARAMS"
-    );
+    assert_eq!(arbitrary_environment.error.unwrap().code, "INVALID_PARAMS");
 
     for (method, params) in [
         (
