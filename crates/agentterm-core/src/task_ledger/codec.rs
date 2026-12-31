@@ -280,7 +280,9 @@ fn parse_record(line: &str, header_version: u8) -> Result<LedgerState, LedgerErr
         }
         let revision = fields[1].parse().map_err(|_| LedgerError::InvalidData)?;
         let generation = fields[2].parse().map_err(|_| LedgerError::InvalidData)?;
-        let max_active_main_tasks = fields[3].parse::<u8>().map_err(|_| LedgerError::InvalidData)?;
+        let max_active_main_tasks = fields[3]
+            .parse::<u8>()
+            .map_err(|_| LedgerError::InvalidData)?;
         if !(1..=MAX_ACTIVE_MAIN_TASKS).contains(&max_active_main_tasks) {
             return Err(LedgerError::InvalidData);
         }
@@ -392,11 +394,12 @@ fn validate_state(state: &LedgerState) -> Result<(), LedgerError> {
         }
     }
     validate_queue(&state.queue)?;
-    if state
-        .queue
-        .iter()
-        .any(|item| state.active.iter().any(|slot| slot.task.task_id == item.task_id))
-    {
+    if state.queue.iter().any(|item| {
+        state
+            .active
+            .iter()
+            .any(|slot| slot.task.task_id == item.task_id)
+    }) {
         return Err(LedgerError::InvalidData);
     }
     Ok(())
@@ -424,7 +427,11 @@ fn validate_transition(before: &LedgerState, after: &LedgerState) -> Result<(), 
     let before_len = before.active.len();
     let after_len = after.active.len();
     if after_len == before_len + 1 {
-        if after.generation != before.generation.checked_add(1).ok_or(LedgerError::InvalidData)?
+        if after.generation
+            != before
+                .generation
+                .checked_add(1)
+                .ok_or(LedgerError::InvalidData)?
             || after.active[..before_len] != before.active[..]
         {
             return Err(LedgerError::InvalidData);

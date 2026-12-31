@@ -24,9 +24,10 @@ const COMPACT_MARGIN: u64 = 16 * 1024;
 
 mod codec;
 
+use codec::{append, lock, next, read_state, record, validate_field, validate_file_path};
+
 #[cfg(test)]
 use codec::{record_v1, record_v2};
-use codec::{append, lock, next, read_state, record, validate_field, validate_file_path};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Phase {
@@ -551,10 +552,7 @@ impl Ledger {
                 phase: Phase::Reserved,
             };
             let mut active = before.active.clone();
-            active.push(ActiveTaskSlot {
-                task,
-                generation,
-            });
+            active.push(ActiveTaskSlot { task, generation });
             let after = LedgerState {
                 revision: next(before.revision)?,
                 generation,
@@ -975,13 +973,8 @@ impl Ledger {
         validate_field(task_id)?;
         self.with_locked(|file| {
             let state = read_state(file)?;
-            let index = state.require_owner_slot(
-                project_id,
-                owner_id,
-                task_id,
-                generation,
-                revision,
-            )?;
+            let index =
+                state.require_owner_slot(project_id, owner_id, task_id, generation, revision)?;
             if state.active[index].task.phase != Phase::RecoveredReserved {
                 return Err(LedgerError::RecoveryRequired);
             }
@@ -1524,13 +1517,7 @@ impl Ledger {
         stopped: impl FnOnce(&str) -> bool,
     ) -> Result<Snapshot, LedgerError> {
         self.recover_with_inner(
-            None,
-            new_owner,
-            task_id,
-            generation,
-            revision,
-            release,
-            stopped,
+            None, new_owner, task_id, generation, revision, release, stopped,
         )
     }
 
@@ -1571,13 +1558,7 @@ impl Ledger {
         check: impl FnOnce(&ActiveTask) -> Result<(), LedgerError>,
     ) -> Result<Snapshot, LedgerError> {
         self.recover_with_checked_inner(
-            None,
-            new_owner,
-            task_id,
-            generation,
-            revision,
-            release,
-            check,
+            None, new_owner, task_id, generation, revision, release, check,
         )
     }
 
@@ -2169,9 +2150,7 @@ mod tests {
         let before = ledger.full_snapshot().unwrap();
         let bytes = fs::read(&ledger.path).unwrap();
 
-        let exact = ledger
-            .active_snapshot_exact("project-a", "a", 1)
-            .unwrap();
+        let exact = ledger.active_snapshot_exact("project-a", "a", 1).unwrap();
         assert_eq!(exact.revision, before.revision);
         assert_eq!(exact.active.unwrap().project_id, "project-a");
         assert!(matches!(
@@ -2285,49 +2264,26 @@ mod tests {
         let after_release = ledger.full_snapshot().unwrap();
         assert_eq!(after_release.active_tasks.len(), 1);
         assert_eq!(after_release.active_tasks[0].task.task_id, "b");
-        assert_eq!(
-            after_release.active_tasks[0].task.phase,
-            Phase::Running
-        );
+        assert_eq!(after_release.active_tasks[0].task.phase, Phase::Running);
 
-        let added = ledger
-            .claim("c", "project-c", "owner-c")
-            .unwrap();
+        let added = ledger.claim("c", "project-c", "owner-c").unwrap();
         assert_eq!(added.generation, 3);
         let present = ledger.full_snapshot().unwrap();
         assert_eq!(present.active_tasks.len(), 2);
         let present_bytes = fs::read(&ledger.path).unwrap();
         assert!(matches!(
-            ledger.cancel_reservation_exact(
-                "wrong-project",
-                "owner-c",
-                "c",
-                3,
-                present.revision,
-            ),
+            ledger.cancel_reservation_exact("wrong-project", "owner-c", "c", 3, present.revision,),
             Err(LedgerError::Stale)
         ));
         assert!(matches!(
-            ledger.cancel_reservation_exact(
-                "project-c",
-                "owner-other",
-                "c",
-                3,
-                present.revision,
-            ),
+            ledger.cancel_reservation_exact("project-c", "owner-other", "c", 3, present.revision,),
             Err(LedgerError::RecoveryRequired)
         ));
         assert_eq!(ledger.full_snapshot().unwrap(), present);
         assert_eq!(fs::read(&ledger.path).unwrap(), present_bytes);
 
         let cancelled = ledger
-            .cancel_reservation_exact(
-                "project-c",
-                "owner-c",
-                "c",
-                3,
-                present.revision,
-            )
+            .cancel_reservation_exact("project-c", "owner-c", "c", 3, present.revision)
             .unwrap();
         assert!(cancelled.active.is_none());
         let only_b = ledger.full_snapshot().unwrap();
@@ -2532,10 +2488,7 @@ mod tests {
             let path = fresh_path();
             fs::write(&path, &bytes).unwrap();
             let ledger = Ledger::at(&path).unwrap();
-            assert!(matches!(
-                ledger.initialize(),
-                Err(LedgerError::InvalidData)
-            ));
+            assert!(matches!(ledger.initialize(), Err(LedgerError::InvalidData)));
             assert!(matches!(
                 ledger.full_snapshot(),
                 Err(LedgerError::InvalidData)
@@ -2713,10 +2666,7 @@ mod tests {
         assert_eq!(maximum.revision, initial.revision + 1);
         assert_eq!(maximum.max_active_main_tasks, MAX_ACTIVE_MAIN_TASKS);
         assert_eq!(
-            Ledger::at(&path)
-                .unwrap()
-                .max_active_main_tasks()
-                .unwrap(),
+            Ledger::at(&path).unwrap().max_active_main_tasks().unwrap(),
             MAX_ACTIVE_MAIN_TASKS
         );
 
@@ -2729,10 +2679,7 @@ mod tests {
 
         let two = ledger.set_max_active_main_tasks(same.revision, 2).unwrap();
         assert_eq!(two.max_active_main_tasks, 2);
-        assert_eq!(
-            Ledger::at(&path).unwrap().full_snapshot().unwrap(),
-            two
-        );
+        assert_eq!(Ledger::at(&path).unwrap().full_snapshot().unwrap(), two);
 
         let first = ledger.claim("a", "shared-project", "owner-a").unwrap();
         assert_eq!((first.revision, first.generation), (3, 1));
@@ -2778,8 +2725,8 @@ mod tests {
     fn process_claim_helper() {
         let path = PathBuf::from(std::env::var_os("AGENTTERM_LEDGER_PROCESS_PATH").unwrap());
         let ledger = Ledger::at(&path).unwrap();
-        let task_id = std::env::var("AGENTTERM_LEDGER_PROCESS_TASK")
-            .unwrap_or_else(|_| "child".to_string());
+        let task_id =
+            std::env::var("AGENTTERM_LEDGER_PROCESS_TASK").unwrap_or_else(|_| "child".to_string());
         let project_id = std::env::var("AGENTTERM_LEDGER_PROCESS_PROJECT")
             .unwrap_or_else(|_| "child-project".to_string());
         let result = ledger.claim(&task_id, &project_id, &std::process::id().to_string());
@@ -2842,14 +2789,16 @@ mod tests {
 
         let after_children = ledger.full_snapshot().unwrap();
         assert_eq!(after_children.active_tasks.len(), successes);
-        assert!(after_children
-            .active_tasks
-            .iter()
-            .enumerate()
-            .all(|(index, slot)| after_children.active_tasks[index + 1..]
+        assert!(
+            after_children
+                .active_tasks
                 .iter()
-                .all(|other| other.generation != slot.generation
-                    && other.task.task_id != slot.task.task_id)));
+                .enumerate()
+                .all(|(index, slot)| after_children.active_tasks[index + 1..]
+                    .iter()
+                    .all(|other| other.generation != slot.generation
+                        && other.task.task_id != slot.task.task_id))
+        );
 
         for index in successes..3 {
             ledger
@@ -3050,9 +2999,7 @@ mod tests {
             .claim("recover-me", "project-a", &dead_owner)
             .unwrap();
         let live_owner = format!("{}-1", std::process::id());
-        let second = ledger
-            .claim("keep-live", "project-b", &live_owner)
-            .unwrap();
+        let second = ledger.claim("keep-live", "project-b", &live_owner).unwrap();
         let before = ledger.full_snapshot().unwrap();
 
         assert!(matches!(
@@ -3095,10 +3042,7 @@ mod tests {
         assert_eq!(recovered_active.phase, Phase::RecoveredReserved);
         let after_recovery = ledger.full_snapshot().unwrap();
         assert_eq!(after_recovery.active_tasks.len(), 2);
-        assert_eq!(
-            after_recovery.active_tasks[0].task.owner_id,
-            "new-owner"
-        );
+        assert_eq!(after_recovery.active_tasks[0].task.owner_id, "new-owner");
         assert_eq!(
             after_recovery.active_tasks[0].task.phase,
             Phase::RecoveredReserved
@@ -3330,10 +3274,7 @@ mod tests {
         assert!(migrated.starts_with(HEADER));
         let text = String::from_utf8(migrated).unwrap();
         assert!(!text.contains("\nv3\t0\t"));
-        assert_eq!(
-            Ledger::at(&path).unwrap().snapshot().unwrap(),
-            claimed
-        );
+        assert_eq!(Ledger::at(&path).unwrap().snapshot().unwrap(), claimed);
     }
 
     #[test]
@@ -3549,13 +3490,7 @@ mod tests {
             Err(LedgerError::Stale)
         ));
         ledger
-            .cancel_reservation_exact(
-                "project-a",
-                "owner-a",
-                "active-a",
-                1,
-                promoted.revision,
-            )
+            .cancel_reservation_exact("project-a", "owner-a", "active-a", 1, promoted.revision)
             .unwrap();
 
         let after_cancel = ledger.full_snapshot().unwrap();
