@@ -1,7 +1,7 @@
 # 外部会话只读发现（任务 77）
 
-- 状态：独立 [PR #260](https://github.com/SophiaData/AgentTerm/pull/260) 已创建，待验证；本任务不自行合并或发布。
-- 实现提交：`941bfe72951272782dbff33a3bdbe6f0564443d6`；文档回填后的精确 head 的 GitHub Actions 未运行、未等待、未核验。
+- 状态：独立 [PR #260](https://github.com/SophiaData/AgentTerm/pull/260) 未合并、未发布；本任务不自行合并或发布。
+- 精确代码 head：`858ff66256c5f047805891ed1207ea7ad5412690`；其下的 Project quality 与 Windows Build packages 验证证据见“验证证据与主审结论”。
 - 负责人：执行代理负责隔离工作树实现、测试源码、文档、提交、推送与创建 PR；主会话负责规划、审查和合并决策。
 - 分支与基线：`feat/task77-external-session-discovery-20261231`，基于 `origin/main` `f29d7a8d84263088cae8da128f70d7c835ee6e7`（任务 76 / PR #259 已合入）。
 - 修改前备份：`backups/task77-external-session-discovery-20261231/`，不提交。
@@ -55,13 +55,23 @@
 4. **历史记录**：既有 `session_history` 历史记录只保留在历史入口，不能提升为 `externalAlive`，也不能作为绑定外部进程的候选来源。
 5. **刷新语义**：每次刷新都重新读取进程快照，不缓存旧 PID；已退出进程不会残留，多个结果使用确定性排序。
 
+## 验证证据与主审结论
+
+以下验证均绑定精确代码 head `858ff66256c5f047805891ed1207ea7ad5412690`：
+
+- Project quality：[run 52906160882](https://github.com/SophiaData/AgentTerm/actions/runs/52906160882) 完整成功，覆盖 frontend、Windows Rust 629 项测试、真实 CLI 与 HTTPS/远程验收。
+- Build packages：[run 52907832690](https://github.com/SophiaData/AgentTerm/actions/runs/52907832690) 完整成功，5 个 job 全部通过，仅使用 `windows-latest`；未运行 `tui`、`publish-prerelease`、`publish-npm` job，对应 dispatch 参数为 `platform=windows`、`include_tui=false`、`publish_prerelease=false`、`publish_npm=false`。
+- 当前主审结论：任务 77 的代码质量门禁与 Windows 打包验收已通过；[PR #260](https://github.com/SophiaData/AgentTerm/pull/260) 仍未合并、未发布，后续合入决策不属于本任务。
+- 尚未完成的核实：真实安装态下的 Windows Terminal、沙箱/提权进程和跨用户进程字段可用性仍待人工核实；当前不宣称完成终端窗口与会话映射。
+- rollout 限制：当前不读取 CLI rollout 元数据或历史文件，只接受命令行中显式且无冲突的会话 ID；没有显式 ID 的交互会话仍为不可发现。
+
 ## 待核实项
 
 - Windows 非本地终端/窗口句柄与 Windows Terminal pane 标识当前没有稳定只读 API 映射，本轮固定 fail-closed 为不可发现；真实 Windows Terminal、Windows 沙箱/提权进程和跨用户进程的字段可用性仍需在真实安装态核实。
 - Windows 进程 PEB 读取可能因权限、保护进程或架构限制失败；此类进程的 cwd/命令行/会话标识返回固定不可发现原因，不尝试提权或调用外部命令补齐。
 - Linux `/proc` 仅 best-effort；macOS 本轮不伪造进程枚举结果，明确平台不支持。
 - CLI 新建交互会话通常只在启动后才生成 session ID，命令行没有显式 ID 时会话标识保持不可发现；当前不读取 CLI 元数据，不能以“最新 rollout”猜测绑定。
-- 真实 Claude Code / Codex 在线账号、真实 Windows Terminal 会话与 CI 结果尚未验证，等待独立 PR 的 GitHub Actions 与后续人工核实。
+- GitHub Actions 与 Windows 打包已在上文按精确 head 验证；真实 Claude Code / Codex 在线账号与真实安装态 Windows Terminal 会话仍待后续人工核实。
 
 ## 验收
 
