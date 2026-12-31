@@ -971,6 +971,31 @@ fn task_ledger_state_notifies_real_writes_without_read_or_idempotent_loops() {
 }
 
 #[test]
+fn ordinary_queue_cancel_rejects_workflow_projection_items() {
+    let (_workdir, state, _projects, project) = configured();
+    let ledger = state.ledger().unwrap();
+    let queued = ledger
+        .enqueue_with_source(
+            "workflow-task",
+            &project,
+            "request-workflow",
+            "workflow:issue-1",
+            None,
+        )
+        .unwrap();
+    let error = state
+        .cancel_queued("workflow-task", "request-workflow", queued.revision)
+        .unwrap_err();
+    assert!(error.contains("工作流队列项"));
+    let after = ledger.queue_snapshot().unwrap();
+    assert_eq!(after.revision, queued.revision);
+    assert_eq!(after.queue.len(), 1);
+    assert_eq!(after.queue[0].task_id, "workflow-task");
+    assert_eq!(after.queue[0].request_id, "request-workflow");
+    assert_eq!(after.queue[0].summary, "workflow:issue-1");
+}
+
+#[test]
 fn task_ledger_state_notifies_once_on_explicit_initialization() {
     let state = TaskLedgerState::default();
     let (changes, _wake) = state.take_workbench_change_receiver().unwrap();

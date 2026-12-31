@@ -602,6 +602,37 @@ describe("task workbench", () => {
     expect(onCancel).not.toHaveBeenCalled();
   });
 
+  it("disables ordinary cancellation and promotion for workflow projections", () => {
+    const onCancel = vi.fn();
+    const onPromote = vi.fn();
+    render(
+      <QueueList
+        queue={[
+          {
+            position: 1,
+            state: "queued",
+            taskId: "workflow-task",
+            requestId: "request-workflow",
+            summary: "workflow:issue-1",
+          },
+        ]}
+        onCancel={onCancel}
+        onPromote={onPromote}
+      />,
+    );
+    const button = screen.getByRole("button", {
+      name: "取消排队",
+    }) as HTMLButtonElement;
+    expect(button.disabled).toBe(true);
+    expect(button.title).toBe("工作流队列项需在工作流入口取消");
+    button.click();
+    expect(onCancel).not.toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name: "补全计划并预留" })).toBeNull();
+    expect(
+      screen.getByText("工作流队列项需在工作流入口取消。"),
+    ).toBeTruthy();
+  });
+
   it("clears promotion progress after the queue item is consumed", async () => {
     const onPromote = vi.fn().mockResolvedValue(true);
     const { rerender } = render(

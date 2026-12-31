@@ -78,6 +78,29 @@ function queuedView(revision = 7): WorkbenchView {
   };
 }
 
+function activeQueuedView(revision = 7): WorkbenchView {
+  const queued = queuedView(revision);
+  const active = {
+    taskId: "task-1",
+    projectId: "/project",
+    generation: 1,
+    phase: "waitingInput",
+    recoveryRequired: false,
+    dispatchActive: false,
+  };
+  return {
+    ...queued,
+    ledger: {
+      ...queued.ledger,
+      generation: 1,
+      activeCount: 1,
+      active,
+      activeTasks: [active],
+    },
+    selectedTaskId: "task-1",
+  };
+}
+
 function Harness() {
   const [draft, setDraft] = useState(emptyPlan);
   return (
@@ -182,9 +205,15 @@ describe("TaskWorkbench mounted render boundaries", () => {
   });
 
   it("keeps TaskCard and QueueList renders out while PlanForm edits the draft", async () => {
-    invoke.mockImplementation(async () => queuedView());
+    invoke.mockImplementation(async () => activeQueuedView());
     await act(async () => {
       render(<Harness />);
+    });
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "加入排队" })).toBeTruthy(),
+    );
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "加入排队" }));
     });
     await waitFor(() => expect(screen.getByLabelText("任务目标")).toBeTruthy());
     expect(counts.cardRenders).toBeGreaterThan(0);

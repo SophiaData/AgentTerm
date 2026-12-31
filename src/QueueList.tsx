@@ -4,12 +4,16 @@ import { queueStateLabel, type QueueItem } from "./workbenchState";
 /** Stable empty fallback: `queue ?? []` would re-run the reset effect every render. */
 const EMPTY_QUEUE: QueueItem[] = [];
 
+function isWorkflowQueueItem(item: QueueItem): boolean {
+  return item.summary?.trim().startsWith("workflow:") === true;
+}
+
 function externalQueueOwner(item: QueueItem): string | null {
   if (item.taskId.startsWith("teambition-plan:")) {
     return "来源任务需从看板来源入口处理后再预留。";
   }
-  if (item.summary?.trim().startsWith("workflow:")) {
-    return "工作流队列项需在工作流入口显式晋升。";
+  if (isWorkflowQueueItem(item)) {
+    return "工作流队列项需在工作流入口取消。";
   }
   return null;
 }
@@ -70,11 +74,21 @@ function QueueListView({
   }
 
   function requestCancel(item: QueueItem) {
-    if (busy || item.state !== "queued" || !onCancel) return;
+    if (
+      busy ||
+      item.state !== "queued" ||
+      !onCancel ||
+      isWorkflowQueueItem(item)
+    )
+      return;
     setConfirmation(item);
   }
 
   function confirmCancel(item: QueueItem) {
+    if (isWorkflowQueueItem(item)) {
+      setConfirmation(null);
+      return;
+    }
     setConfirmation(null);
     const key = queueKey(item);
     setPendingKey(key);
@@ -106,8 +120,11 @@ function QueueListView({
           {items.map((item) => {
             const pending = pendingKey === queueKey(item);
             const promoting = promotingKey === queueKey(item);
-            const cancellable = item.state === "queued" && !!onCancel;
             const externalOwner = externalQueueOwner(item);
+            const cancellable =
+              item.state === "queued" &&
+              !!onCancel &&
+              !isWorkflowQueueItem(item);
             const promotable =
               item.position === 1 &&
               item.state === "queued" &&
@@ -139,7 +156,9 @@ function QueueListView({
                       title={
                         cancellable
                           ? "取消排队后仍保留任务历史"
-                          : "状态未核实，暂不能操作"
+                          : isWorkflowQueueItem(item)
+                            ? "工作流队列项需在工作流入口取消"
+                            : "状态未核实，暂不能操作"
                       }
                       onClick={() => requestCancel(item)}
                     >

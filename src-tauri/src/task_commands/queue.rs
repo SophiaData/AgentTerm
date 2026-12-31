@@ -126,7 +126,18 @@ impl TaskLedgerState {
         request_id: &str,
         expected_revision: u64,
     ) -> Result<WorkbenchView, String> {
-        self.ledger()?
+        let ledger = self.ledger()?;
+        let snapshot = ledger.queue_snapshot().map_err(|error| error.to_string())?;
+        let expected_item = snapshot
+            .queue
+            .iter()
+            .find(|item| item.task_id == task_id && item.request_id == request_id)
+            .cloned()
+            .ok_or_else(|| "排队任务不存在或已被取消".to_string())?;
+        if expected_item.summary.trim().starts_with("workflow:") {
+            return Err("工作流队列项需在工作流入口取消".into());
+        }
+        ledger
             .cancel_queued(task_id, request_id, expected_revision)
             .map_err(|error| error.to_string())?;
         self.workbench_selected(Some(task_id))

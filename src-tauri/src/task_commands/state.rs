@@ -164,6 +164,7 @@ impl TaskLedgerState {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn view(&self, snapshot: Snapshot) -> TaskLedgerView {
         if let Ok(queue_snapshot) = self
             .ledger()
@@ -537,6 +538,7 @@ impl TaskLedgerState {
         store.preview_history(&document, artifact_id)
     }
 
+    #[cfg(test)]
     pub(crate) fn workbench(&self) -> Result<WorkbenchView, String> {
         self.workbench_selected(None)
     }

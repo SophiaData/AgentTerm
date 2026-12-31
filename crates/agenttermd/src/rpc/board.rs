@@ -80,21 +80,6 @@ impl BoardService {
             .expect("test capacity must update");
     }
 
-    pub(super) fn open_with_runtime(
-        database_path: &Path,
-        legacy_path: &Path,
-        daemon_instance_id: &str,
-        workflow_runtime_enabled: bool,
-    ) -> Result<Self, RepositoryError> {
-        Self::open_with_runtime_and_ledger(
-            database_path,
-            legacy_path,
-            daemon_instance_id,
-            workflow_runtime_enabled,
-            database_path.with_file_name("agentterm-main-task-ledger.log"),
-        )
-    }
-
     fn open_with_runtime_and_ledger(
         database_path: &Path,
         legacy_path: &Path,

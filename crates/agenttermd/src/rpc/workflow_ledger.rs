@@ -22,6 +22,12 @@ pub(super) struct ClaimedWorkflowSlot {
     pub(super) intent: WorkflowMainIntent,
 }
 
+struct WorkflowMainSlotReconcileData {
+    mappings: Vec<WorkflowMainSlot>,
+    occupied_tasks: Vec<(String, String)>,
+    task_occupied: Vec<(String, bool)>,
+}
+
 impl BoardService {
     pub(super) fn main_task_ledger(&self) -> Result<Ledger, RpcError> {
         let ledger = Ledger::at(&self.main_ledger_path).map_err(ledger_rpc_error)?;
@@ -175,23 +181,6 @@ impl BoardService {
             ChangeKind::None,
             |_| Vec::new(),
             move |repository| repository.save_workflow_main_intent(&intent, now_millis()),
-        )
-    }
-
-    fn replace_workflow_main_intent(
-        &self,
-        expected: &WorkflowMainIntent,
-        next: &WorkflowMainIntent,
-    ) -> Result<(), RpcError> {
-        let expected = expected.clone();
-        let next = next.clone();
-        self.execute(
-            None,
-            ChangeKind::None,
-            |_| Vec::new(),
-            move |repository| {
-                repository.replace_workflow_main_intent(&expected, &next, now_millis())
-            },
         )
     }
 
@@ -1048,10 +1037,9 @@ impl BoardService {
         };
 
         let run_exists = self.workflow_run_exists(&dispatch.run_id)?;
-        if projection_sequence.is_some() {
+        if let Some(sequence) = projection_sequence {
             if !run_exists {
                 let dispatch_for_db = dispatch.clone();
-                let sequence = projection_sequence.expect("checked above");
                 self.execute(
                     None,
                     ChangeKind::Workflow,
@@ -1062,10 +1050,8 @@ impl BoardService {
                     },
                 )?;
             }
-            let _ = self.remove_workflow_queue_projection_if_present(
-                &persisted.task_id,
-                projection_sequence.expect("checked above"),
-            )?;
+            let _ =
+                self.remove_workflow_queue_projection_if_present(&persisted.task_id, sequence)?;
         } else if !run_exists {
             return Err(protocol::error(
                 "CONFLICT",
@@ -1118,25 +1104,29 @@ impl BoardService {
     /// global capacity. Legacy active work is migrated if capacity permits;
     /// otherwise this method fails closed.
     pub(super) fn reconcile_workflow_main_slots(&self) -> Result<(), RpcError> {
-        let (mappings, occupied_tasks, task_occupied): (
-            Vec<WorkflowMainSlot>,
-            Vec<(String, String)>,
-            Vec<(String, bool)>,
-        ) = self.execute(
+        let WorkflowMainSlotReconcileData {
+            mappings,
+            occupied_tasks,
+            task_occupied,
+        } = self.execute(
             None,
             ChangeKind::None,
             |_| Vec::new(),
             |repository| {
                 let mappings = repository.workflow_main_slots()?;
                 let occupied_tasks = repository.occupied_workflow_tasks()?;
-                let mut states = Vec::with_capacity(mappings.len());
+                let mut task_occupied = Vec::with_capacity(mappings.len());
                 for slot in &mappings {
-                    states.push((
+                    task_occupied.push((
                         slot.task_id.clone(),
                         repository.workflow_task_occupied(&slot.task_id)?,
                     ));
                 }
-                Ok((mappings, occupied_tasks, states))
+                Ok(WorkflowMainSlotReconcileData {
+                    mappings,
+                    occupied_tasks,
+                    task_occupied,
+                })
             },
         )?;
         let active_intents = self.workflow_main_intents()?;

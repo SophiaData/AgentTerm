@@ -66,7 +66,7 @@ impl DispatchRuntime {
     }
 
     #[cfg(test)]
-    fn activate(&self, dispatch: ActiveDispatch) -> Result<(), String> {
+    pub(crate) fn activate(&self, dispatch: ActiveDispatch) -> Result<(), String> {
         {
             let mut active = self.lock_active();
             self.activate_holding(&mut active, dispatch)?;
@@ -112,10 +112,6 @@ impl Drop for DispatchLease {
 impl TaskLedgerState {
     pub(crate) fn is_dispatch_active(&self) -> bool {
         !self.runtime.lock_active().is_empty()
-    }
-
-    pub(crate) fn is_task_dispatch_active(&self, task_id: &str) -> bool {
-        self.runtime.lock_active().contains_key(task_id)
     }
 
     pub(crate) fn stop_controlled_dispatches(&self, timeout: Duration) -> Result<(), String> {
