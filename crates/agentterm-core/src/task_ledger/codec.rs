@@ -507,8 +507,7 @@ fn validate_transition(before: &LedgerState, after: &LedgerState) -> Result<(), 
         && new.task.phase == Phase::RecoveredReserved)
         || (old.task.owner_id == new.task.owner_id
             && old.task.phase != Phase::RecoveryRequired
-            && !new.task.phase.is_reserved()
-            && old.task.phase != new.task.phase);
+            && !new.task.phase.is_reserved());
     if valid_update {
         Ok(())
     } else {

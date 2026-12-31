@@ -88,6 +88,16 @@ pub struct ActiveTaskSlot {
     pub generation: u64,
 }
 
+/// Exact identity and expected revision of one active main-task slot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ActiveTaskTarget<'a> {
+    pub project_id: &'a str,
+    pub owner_id: &'a str,
+    pub task_id: &'a str,
+    pub generation: u64,
+    pub revision: u64,
+}
+
 /// A durable FIFO entry waiting for a bounded main-task slot.
 ///
 /// `request_id` is the caller's idempotency key. `summary` is retained as an
@@ -150,6 +160,33 @@ impl Default for LedgerState {
             max_active_main_tasks: DEFAULT_MAX_ACTIVE_MAIN_TASKS,
             active: Vec::new(),
             queue: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct SlotTarget<'a> {
+    project_id: Option<&'a str>,
+    owner_id: &'a str,
+    task_id: &'a str,
+    generation: u64,
+    revision: u64,
+}
+
+impl<'a> SlotTarget<'a> {
+    fn new(
+        project_id: Option<&'a str>,
+        owner_id: &'a str,
+        task_id: &'a str,
+        generation: u64,
+        revision: u64,
+    ) -> Self {
+        Self {
+            project_id,
+            owner_id,
+            task_id,
+            generation,
+            revision,
         }
     }
 }
@@ -1268,11 +1305,7 @@ impl Ledger {
         F: FnOnce(&ActiveTask) -> Result<(), LedgerError>,
     {
         self.release_completed_or_recovered_inner(
-            None,
-            new_owner,
-            task_id,
-            generation,
-            expected_revision,
+            SlotTarget::new(None, new_owner, task_id, generation, expected_revision),
             verify,
             append,
         )
@@ -1292,11 +1325,13 @@ impl Ledger {
     {
         validate_field(project_id)?;
         self.release_completed_or_recovered_inner(
-            Some(project_id),
-            new_owner,
-            task_id,
-            generation,
-            expected_revision,
+            SlotTarget::new(
+                Some(project_id),
+                new_owner,
+                task_id,
+                generation,
+                expected_revision,
+            ),
             verify,
             append,
         )
@@ -1315,11 +1350,7 @@ impl Ledger {
         F: FnOnce(&ActiveTask) -> Result<(), LedgerError>,
     {
         self.release_completed_or_recovered_inner(
-            None,
-            new_owner,
-            task_id,
-            generation,
-            expected_revision,
+            SlotTarget::new(None, new_owner, task_id, generation, expected_revision),
             verify,
             |_, _| {
                 Err(LedgerError::Io(std::io::Error::other(
@@ -1344,11 +1375,13 @@ impl Ledger {
     {
         validate_field(project_id)?;
         self.release_completed_or_recovered_inner(
-            Some(project_id),
-            new_owner,
-            task_id,
-            generation,
-            expected_revision,
+            SlotTarget::new(
+                Some(project_id),
+                new_owner,
+                task_id,
+                generation,
+                expected_revision,
+            ),
             verify,
             |_, _| {
                 Err(LedgerError::Io(std::io::Error::other(
@@ -1358,14 +1391,9 @@ impl Ledger {
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn release_completed_or_recovered_inner<F, A>(
         &self,
-        project_id: Option<&str>,
-        new_owner: &str,
-        task_id: &str,
-        generation: u64,
-        expected_revision: u64,
+        target: SlotTarget<'_>,
         verify: F,
         append_state: A,
     ) -> Result<Snapshot, LedgerError>
@@ -1373,15 +1401,15 @@ impl Ledger {
         F: FnOnce(&ActiveTask) -> Result<(), LedgerError>,
         A: FnOnce(&mut File, &LedgerState) -> Result<(), LedgerError>,
     {
-        validate_field(new_owner)?;
-        validate_field(task_id)?;
+        validate_field(target.owner_id)?;
+        validate_field(target.task_id)?;
         self.with_locked_change(|file| {
             let mut state = read_state(file)?;
-            if state.revision != expected_revision {
+            if state.revision != target.revision {
                 return Err(LedgerError::CannotRelease);
             }
             let index = state
-                .active_slot_index(project_id, task_id, generation)
+                .active_slot_index(target.project_id, target.task_id, target.generation)
                 .map_err(|error| match error {
                     LedgerError::Stale => LedgerError::CannotRelease,
                     other => other,
@@ -1393,14 +1421,14 @@ impl Ledger {
             ) {
                 return Err(LedgerError::CannotRelease);
             }
-            if task.owner_id != new_owner && !owner_has_exited(&task.owner_id) {
+            if task.owner_id != target.owner_id && !owner_has_exited(&task.owner_id) {
                 return Err(LedgerError::RecoveryRequired);
             }
             verify(&task)?;
             state.active.remove(index);
             state.revision = next(state.revision)?;
             append_state(file, &state)?;
-            Ok((state.released_snapshot(generation), true))
+            Ok((state.released_snapshot(target.generation), true))
         })
     }
 
@@ -1436,11 +1464,7 @@ impl Ledger {
     ) -> Result<Snapshot, LedgerError> {
         validate_field(project_id)?;
         self.recover_with_inner(
-            Some(project_id),
-            new_owner,
-            task_id,
-            generation,
-            revision,
+            SlotTarget::new(Some(project_id), new_owner, task_id, generation, revision),
             release,
             owner_has_exited,
         )
@@ -1461,11 +1485,7 @@ impl Ledger {
         F: FnOnce(&ActiveTask) -> Result<(), LedgerError>,
     {
         self.recover_with_checked_inner(
-            None,
-            new_owner,
-            task_id,
-            generation,
-            revision,
+            SlotTarget::new(None, new_owner, task_id, generation, revision),
             release,
             |active| {
                 if active.owner_id == new_owner || !owner_has_exited(&active.owner_id) {
@@ -1476,30 +1496,29 @@ impl Ledger {
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub fn recover_reservation_checked_exact<F>(
         &self,
-        project_id: &str,
-        new_owner: &str,
-        task_id: &str,
-        generation: u64,
-        revision: u64,
+        target: ActiveTaskTarget<'_>,
         release: bool,
         verify: F,
     ) -> Result<Snapshot, LedgerError>
     where
         F: FnOnce(&ActiveTask) -> Result<(), LedgerError>,
     {
-        validate_field(project_id)?;
+        validate_field(target.project_id)?;
+        let owner_id = target.owner_id;
+        let slot = SlotTarget::new(
+            Some(target.project_id),
+            target.owner_id,
+            target.task_id,
+            target.generation,
+            target.revision,
+        );
         self.recover_with_checked_inner(
-            Some(project_id),
-            new_owner,
-            task_id,
-            generation,
-            revision,
+            slot,
             release,
             |active| {
-                if active.owner_id == new_owner || !owner_has_exited(&active.owner_id) {
+                if active.owner_id == owner_id || !owner_has_exited(&active.owner_id) {
                     return Err(LedgerError::RecoveryRequired);
                 }
                 verify(active)
@@ -1517,30 +1536,24 @@ impl Ledger {
         stopped: impl FnOnce(&str) -> bool,
     ) -> Result<Snapshot, LedgerError> {
         self.recover_with_inner(
-            None, new_owner, task_id, generation, revision, release, stopped,
+            SlotTarget::new(None, new_owner, task_id, generation, revision),
+            release,
+            stopped,
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn recover_with_inner(
         &self,
-        project_id: Option<&str>,
-        new_owner: &str,
-        task_id: &str,
-        generation: u64,
-        revision: u64,
+        target: SlotTarget<'_>,
         release: bool,
         stopped: impl FnOnce(&str) -> bool,
     ) -> Result<Snapshot, LedgerError> {
+        let owner_id = target.owner_id;
         self.recover_with_checked_inner(
-            project_id,
-            new_owner,
-            task_id,
-            generation,
-            revision,
+            target,
             release,
             |active| {
-                if active.owner_id == new_owner || !stopped(&active.owner_id) {
+                if active.owner_id == owner_id || !stopped(&active.owner_id) {
                     Err(LedgerError::RecoveryRequired)
                 } else {
                     Ok(())
@@ -1549,40 +1562,21 @@ impl Ledger {
         )
     }
 
-    #[cfg(test)]
-    fn recover_with_checked(
-        &self,
-        new_owner: &str,
-        task_id: &str,
-        generation: u64,
-        revision: u64,
-        release: bool,
-        check: impl FnOnce(&ActiveTask) -> Result<(), LedgerError>,
-    ) -> Result<Snapshot, LedgerError> {
-        self.recover_with_checked_inner(
-            None, new_owner, task_id, generation, revision, release, check,
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
     fn recover_with_checked_inner(
         &self,
-        project_id: Option<&str>,
-        new_owner: &str,
-        task_id: &str,
-        generation: u64,
-        revision: u64,
+        target: SlotTarget<'_>,
         release: bool,
         check: impl FnOnce(&ActiveTask) -> Result<(), LedgerError>,
     ) -> Result<Snapshot, LedgerError> {
-        validate_field(new_owner)?;
-        validate_field(task_id)?;
+        validate_field(target.owner_id)?;
+        validate_field(target.task_id)?;
         self.with_locked_change(|file| {
             let mut state = read_state(file)?;
-            if state.revision != revision {
+            if state.revision != target.revision {
                 return Err(LedgerError::Stale);
             }
-            let index = state.active_slot_index(project_id, task_id, generation)?;
+            let index =
+                state.active_slot_index(target.project_id, target.task_id, target.generation)?;
             let old = state.active[index].task.clone();
             if !old.phase.is_reserved() {
                 return Err(LedgerError::CannotRelease);
@@ -1592,10 +1586,10 @@ impl Ledger {
                 state.active.remove(index);
                 state.revision = next(state.revision)?;
                 append(file, &state)?;
-                Ok((state.released_snapshot(generation), true))
+                Ok((state.released_snapshot(target.generation), true))
             } else {
                 let task = &mut state.active[index].task;
-                task.owner_id = new_owner.into();
+                task.owner_id = target.owner_id.into();
                 task.phase = Phase::RecoveredReserved;
                 state.revision = next(state.revision)?;
                 append(file, &state)?;
@@ -2373,28 +2367,36 @@ mod tests {
         let claimed = ledger.claim("task-1", "project-1", "old").unwrap();
         let checked = std::cell::Cell::new(false);
         let failed = ledger
-            .recover_with_checked("new", "task-1", 1, claimed.revision, true, |active| {
-                checked.set(true);
-                assert_eq!(active.owner_id, "old");
-                assert!(matches!(
-                    ledger.snapshot(),
-                    Err(LedgerError::LockUnavailable)
-                ));
-                Err(LedgerError::DocumentGate)
-            })
+            .recover_with_checked_inner(
+                SlotTarget::new(None, "new", "task-1", 1, claimed.revision),
+                true,
+                |active| {
+                    checked.set(true);
+                    assert_eq!(active.owner_id, "old");
+                    assert!(matches!(
+                        ledger.snapshot(),
+                        Err(LedgerError::LockUnavailable)
+                    ));
+                    Err(LedgerError::DocumentGate)
+                },
+            )
             .unwrap_err();
         assert!(matches!(failed, LedgerError::DocumentGate));
         assert!(checked.get());
         assert_eq!(ledger.snapshot().unwrap(), claimed);
 
         let released = ledger
-            .recover_with_checked("new", "task-1", 1, claimed.revision, true, |_| {
-                assert!(matches!(
-                    ledger.snapshot(),
-                    Err(LedgerError::LockUnavailable)
-                ));
-                Ok(())
-            })
+            .recover_with_checked_inner(
+                SlotTarget::new(None, "new", "task-1", 1, claimed.revision),
+                true,
+                |_| {
+                    assert!(matches!(
+                        ledger.snapshot(),
+                        Err(LedgerError::LockUnavailable)
+                    ));
+                    Ok(())
+                },
+            )
             .unwrap();
         assert!(released.active.is_none());
         assert_eq!(released.revision, claimed.revision + 1);
