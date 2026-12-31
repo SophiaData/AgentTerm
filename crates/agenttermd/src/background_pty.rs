@@ -44,6 +44,7 @@ const MAX_ARGUMENT_COUNT: usize = 64;
 const MAX_ARGUMENT_BYTES: usize = 4096;
 const MAX_ARGUMENT_TOTAL_BYTES: usize = 16 * 1024;
 const MAX_TERMINAL_DIMENSION: u16 = 500;
+const SCHEDULE_TOKEN_ENV: &str = "AGENTTERM_SCHEDULE_TOKEN";
 
 const INPUT_BLOCKED_MESSAGE: &str =
     "输入送达状态未确认，该后台会话已封锁输入；请读取快照并显式停止会话，不要重试原输入";
@@ -98,6 +99,7 @@ pub struct StartRequest {
     pub cwd: String,
     pub rows: u16,
     pub cols: u16,
+    pub schedule_token: Option<String>,
 }
 
 pub struct BackgroundPtyStream {
@@ -185,6 +187,7 @@ impl BackgroundPtyService {
             .map_err(|_| BackgroundPtyError::internal("后台 PTY 会话表暂时不可用"))?;
         let rows = validate_dimension(request.rows, "rows")?;
         let cols = validate_dimension(request.cols, "cols")?;
+        let schedule_token = validate_schedule_token(request.schedule_token.as_deref())?;
         let program = validate_program(&request.program)?;
         let args = validate_arguments(&request.args)?;
         let cwd = validate_cwd(&request.cwd)?;
@@ -239,6 +242,10 @@ impl BackgroundPtyService {
         command.env("COLORTERM", "truecolor");
         command.env("PYTHONUTF8", "1");
         command.env("PYTHONIOENCODING", "utf-8");
+        command.env_remove(SCHEDULE_TOKEN_ENV);
+        if let Some(schedule_token) = schedule_token.as_deref() {
+            command.env(SCHEDULE_TOKEN_ENV, schedule_token);
+        }
 
         #[cfg(windows)]
         let (child, job) = spawn_in_job(&*pair.slave, command)?;
@@ -1429,6 +1436,18 @@ fn validate_session_id(session_id: &str) -> Result<(), BackgroundPtyError> {
     Ok(())
 }
 
+fn validate_schedule_token(token: Option<&str>) -> Result<Option<String>, BackgroundPtyError> {
+    let Some(token) = token else {
+        return Ok(None);
+    };
+    if token.len() != 64 || !token.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err(BackgroundPtyError::invalid(
+            "scheduleToken 必须是 64 位十六进制令牌",
+        ));
+    }
+    Ok(Some(token.to_string()))
+}
+
 fn validate_input(data: &str) -> Result<(), BackgroundPtyError> {
     if data.is_empty() {
         return Err(BackgroundPtyError::invalid("data 不能为空"));
@@ -1723,6 +1742,30 @@ mod tests {
     }
 
     #[test]
+    fn schedule_token_is_optional_and_strictly_sixty_four_hex_characters() {
+        assert_eq!(validate_schedule_token(None).unwrap(), None);
+        let token = "AbCdEf0123456789".repeat(4);
+        assert_eq!(
+            validate_schedule_token(Some(&token)).unwrap(),
+            Some(token)
+        );
+        for invalid in [
+            String::new(),
+            "a".repeat(63),
+            "a".repeat(65),
+            format!("{}g", "a".repeat(63)),
+            format!(" {} ", "a".repeat(62)),
+        ] {
+            let error = validate_schedule_token(Some(&invalid)).unwrap_err();
+            assert_eq!(error.code, "INVALID_PARAMS");
+            assert!(error.message.contains("scheduleToken"));
+            if !invalid.is_empty() {
+                assert!(!error.message.contains(&invalid));
+            }
+        }
+    }
+
+    #[test]
     fn output_buffer_trims_but_keeps_monotonic_offsets_and_replay_ranges() {
         let mut output = OutputBuffer::default();
         output.append("pty-test", &vec![b'a'; MAX_REPLAY_BYTES + 10]);
@@ -1915,6 +1958,7 @@ mod tests {
                 cwd,
                 rows: 24,
                 cols: 80,
+                schedule_token: None,
             })
             .expect("a full table with an exited session must allow the seventeenth start");
         assert!(started.session_id.starts_with("pty-"));
@@ -1965,6 +2009,7 @@ mod tests {
                 cwd,
                 rows: 24,
                 cols: 80,
+                schedule_token: None,
             })
             .unwrap_err();
         assert_eq!(error.code, "LIMIT_EXCEEDED");
@@ -2007,6 +2052,7 @@ mod tests {
                 cwd,
                 rows: 24,
                 cols: 80,
+                schedule_token: None,
             })
             .unwrap_err();
         assert_eq!(error.code, "INTERNAL");
@@ -2051,6 +2097,7 @@ mod tests {
                 cwd: cwd.clone(),
                 rows: 24,
                 cols: 80,
+                schedule_token: None,
             })
             .unwrap_err();
         assert_eq!(duplicate.code, "SESSION_EXISTS");
@@ -2065,6 +2112,7 @@ mod tests {
                 cwd,
                 rows: 24,
                 cols: 80,
+                schedule_token: None,
             })
             .unwrap_err();
         assert_eq!(invalid.code, "INVALID_PARAMS");
@@ -2159,6 +2207,7 @@ mod tests {
                 cwd,
                 rows: 24,
                 cols: 80,
+                schedule_token: None,
             })
             .unwrap();
         assert!(started.session_id.starts_with("pty-"));

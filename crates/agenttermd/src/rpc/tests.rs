@@ -164,6 +164,46 @@ fn background_pty_rpc_is_hidden_until_the_service_is_configured() {
     );
     assert_eq!(unknown_start_field.error.unwrap().code, "INVALID_PARAMS");
 
+    let invalid_schedule_token = handle_with_board(
+        RpcRequest {
+            jsonrpc: "2.0".into(),
+            id: "pty-start-invalid-schedule-token".into(),
+            method: protocol::BACKGROUND_PTY_START.into(),
+            params: json!({
+                "program": "unused",
+                "cwd": "unused",
+                "scheduleToken": "a".repeat(63)
+            }),
+        },
+        &state,
+        None,
+        "daemon-test",
+    );
+    assert_eq!(
+        invalid_schedule_token.error.unwrap().code,
+        "INVALID_PARAMS"
+    );
+
+    let arbitrary_environment = handle_with_board(
+        RpcRequest {
+            jsonrpc: "2.0".into(),
+            id: "pty-start-arbitrary-environment".into(),
+            method: protocol::BACKGROUND_PTY_START.into(),
+            params: json!({
+                "program": "unused",
+                "cwd": "unused",
+                "env": {"AGENTTERM_SCHEDULE_TOKEN": "a".repeat(64)}
+            }),
+        },
+        &state,
+        None,
+        "daemon-test",
+    );
+    assert_eq!(
+        arbitrary_environment.error.unwrap().code,
+        "INVALID_PARAMS"
+    );
+
     for (method, params) in [
         (
             protocol::BACKGROUND_PTY_SUBSCRIBE,

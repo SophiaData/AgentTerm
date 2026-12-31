@@ -25,6 +25,7 @@ use super::{
 use crate::daemon_client::{
     self, DaemonPtyConnection, DaemonPtyStreamError, DaemonPtyStreamErrorKind,
 };
+use crate::schedule_mcp::ScheduleSessionGuard;
 use crate::tools::{is_windows_batch, windows_cmd_executable};
 
 pub(super) const DAEMON_PTY_ENV: &str = "AGENTTERM_DESKTOP_DAEMON_PTY";
@@ -161,6 +162,8 @@ pub(super) struct DaemonPtyStartRequest {
     pub title: Option<String>,
     pub worktree_id: Option<String>,
     pub daemon_id: Option<String>,
+    pub schedule_token: Option<String>,
+    pub schedule_guard: Option<ScheduleSessionGuard>,
 }
 
 #[derive(Default)]
@@ -206,6 +209,15 @@ struct DaemonSession {
     stop: Arc<AtomicBool>,
     thread_finished: AtomicBool,
     thread: Mutex<Option<JoinHandle<()>>>,
+    schedule_guard: Option<Arc<ScheduleSessionGuard>>,
+}
+
+impl DaemonSession {
+    fn revoke_schedule(&self) {
+        if let Some(guard) = &self.schedule_guard {
+            guard.revoke();
+        }
+    }
 }
 
 struct SubscriptionFinishGuard {
@@ -214,6 +226,7 @@ struct SubscriptionFinishGuard {
 
 impl Drop for SubscriptionFinishGuard {
     fn drop(&mut self) {
+        self.session.revoke_schedule();
         self.session.thread_finished.store(true, Ordering::Release);
         let _state = self.session.shared.state.lock();
         self.session.shared.changed.notify_all();
@@ -334,6 +347,7 @@ impl DaemonPtySessions {
         mut request: DaemonPtyStartRequest,
         sink: Arc<dyn SessionEventSink>,
     ) -> Result<SessionInfo, String> {
+        let schedule_guard = request.schedule_guard.take().map(Arc::new);
         let _ = self.configure_event_sink(Arc::clone(&sink));
         let daemon_id = self.backend.ensure_capability()?;
         request.daemon_id = Some(daemon_id);
@@ -342,19 +356,20 @@ impl DaemonPtySessions {
         }
 
         let (program, args) = prepare_command(&request.binary, request.args.clone());
+        let mut start_params = json!({
+            "sessionId": request.session_id,
+            "program": program,
+            "args": args,
+            "cwd": request.cwd.to_string_lossy(),
+            "rows": request.rows.max(1),
+            "cols": request.cols.max(1),
+        });
+        if let Some(schedule_token) = request.schedule_token.as_deref() {
+            start_params["scheduleToken"] = json!(schedule_token);
+        }
         let started_value = self
             .backend
-            .rpc(
-                protocol::BACKGROUND_PTY_START,
-                json!({
-                    "sessionId": request.session_id,
-                    "program": program,
-                    "args": args,
-                    "cwd": request.cwd.to_string_lossy(),
-                    "rows": request.rows.max(1),
-                    "cols": request.cols.max(1),
-                }),
-            )
+            .rpc(protocol::BACKGROUND_PTY_START, start_params)
             .map_err(|error| format!("无法在后台 daemon 启动会话：{error}"))?;
         let started: BackgroundPtySession =
             match decode_rpc_result(started_value, "BackgroundPtySession") {
@@ -379,7 +394,7 @@ impl DaemonPtySessions {
         let subscribed = match self.backend.subscribe(&request.session_id, 0) {
             Ok(subscribed) => subscribed,
             Err(error) if is_exited_subscription_error(&error) => {
-                return self.finish_fast_exit(request, started, error, sink);
+                return self.finish_fast_exit(request, started, error, sink, schedule_guard);
             }
             Err(error) => {
                 let failure = format!("无法订阅后台 PTY 输出流：{error}");
@@ -458,6 +473,7 @@ impl DaemonPtySessions {
         let mut state = new_session_state(&request, BackgroundPtyState::Running);
         let initial_text = state.decoder.push(&initial_bytes);
         append_output(&mut state, &initial_text);
+        state.info.schedule_task_available = Some(schedule_guard.is_some());
         state.raw_offset = subscription.output_end_offset;
         state.daemon_state = subscription.session.state;
         state.checkpoint.daemon_pid = started.pid;
@@ -474,6 +490,7 @@ impl DaemonPtySessions {
             stop: Arc::new(AtomicBool::new(false)),
             thread_finished: AtomicBool::new(false),
             thread: Mutex::new(None),
+            schedule_guard: schedule_guard.clone(),
         });
         self.sessions
             .lock()
@@ -536,7 +553,11 @@ impl DaemonPtySessions {
         started: BackgroundPtySession,
         subscribe_error: DaemonPtyStreamError,
         sink: Arc<dyn SessionEventSink>,
+        schedule_guard: Option<Arc<ScheduleSessionGuard>>,
     ) -> Result<SessionInfo, String> {
+        if let Some(schedule_guard) = &schedule_guard {
+            schedule_guard.revoke();
+        }
         let snapshot_value = match self.backend.rpc(
             protocol::BACKGROUND_PTY_SNAPSHOT,
             json!({ "sessionId": request.session_id }),
@@ -643,6 +664,7 @@ impl DaemonPtySessions {
             ));
         }
         let mut state = new_session_state(&request, BackgroundPtyState::Exited);
+        state.info.schedule_task_available = Some(false);
         let text = state.decoder.push(&bytes);
         append_output(&mut state, &text);
         let tail = state.decoder.finish();
@@ -670,6 +692,7 @@ impl DaemonPtySessions {
             stop: Arc::new(AtomicBool::new(false)),
             thread_finished: AtomicBool::new(true),
             thread: Mutex::new(None),
+            schedule_guard: None,
         });
         self.sessions
             .lock()
@@ -695,6 +718,7 @@ impl DaemonPtySessions {
         startup_failure: String,
         update_existing: bool,
     ) -> String {
+        self.revoke_tracked_schedule(daemon_session_id);
         let block_error = self
             .backend
             .rpc(
@@ -808,12 +832,22 @@ impl DaemonPtySessions {
             stop: Arc::new(AtomicBool::new(false)),
             thread_finished: AtomicBool::new(true),
             thread: Mutex::new(None),
+            schedule_guard: None,
         });
         self.sessions
             .lock()
             .map_err(|_| "后台 PTY 会话表暂时不可用，请重试".to_string())?
             .insert(session_id.to_string(), session);
         Ok(())
+    }
+
+    fn revoke_tracked_schedule(&self, session_id: &str) {
+        if let Ok(Some(session)) = self.get(session_id) {
+            session.revoke_schedule();
+            if let Ok(mut state) = session.shared.state.lock() {
+                state.info.schedule_task_available = Some(false);
+            }
+        }
     }
 
     fn checkpoint_store(&self) -> Option<DaemonCheckpointStore> {
@@ -993,6 +1027,7 @@ impl DaemonPtySessions {
             stop: Arc::new(AtomicBool::new(false)),
             thread_finished: AtomicBool::new(true),
             thread: Mutex::new(None),
+            schedule_guard: None,
         }))
     }
 
@@ -1025,6 +1060,7 @@ impl DaemonPtySessions {
             stop: Arc::new(AtomicBool::new(false)),
             thread_finished: AtomicBool::new(true),
             thread: Mutex::new(None),
+            schedule_guard: None,
         }))
     }
 
@@ -1370,6 +1406,7 @@ impl DaemonPtySessions {
                         stop: Arc::new(AtomicBool::new(false)),
                         thread_finished: AtomicBool::new(false),
                         thread: Mutex::new(None),
+                        schedule_guard: None,
                     });
                     installed.push((
                         checkpoint.session_id.clone(),
@@ -1505,6 +1542,10 @@ impl DaemonPtySessions {
             .state
             .lock()
             .map_err(|_| "无法读取后台 PTY 会话状态".to_string())?;
+        if daemon_snapshot.session.state != BackgroundPtyState::Running {
+            session.revoke_schedule();
+            state.info.schedule_task_available = Some(false);
+        }
         if daemon_snapshot.session.state == BackgroundPtyState::Exited
             && matches!(&state.local_status, LocalStatus::Running)
         {
@@ -1588,12 +1629,16 @@ impl DaemonPtySessions {
             });
         let mut result = Vec::new();
         for (session_id, session) in entries {
-            let Ok(state) = session.shared.state.lock() else {
+            let Ok(mut state) = session.shared.state.lock() else {
                 continue;
             };
             let daemon_state = daemon_live
                 .as_ref()
                 .and_then(|states| states.get(&session_id).copied());
+            if daemon_live.is_some() && daemon_state != Some(BackgroundPtyState::Running) {
+                session.revoke_schedule();
+                state.info.schedule_task_available = Some(false);
+            }
             let failed = matches!(&state.local_status, LocalStatus::Failed(_));
             if !failed
                 && (daemon_state == Some(BackgroundPtyState::Exited)
@@ -1862,17 +1907,19 @@ impl DaemonPtySessions {
         let Some(session) = self.get(session_id)? else {
             return Err("会话不存在或已结束".to_string());
         };
+        session.revoke_schedule();
         let has_thread = session
             .thread
             .lock()
             .map(|slot| slot.is_some())
             .unwrap_or(false);
         {
-            let state = session
+            let mut state = session
                 .shared
                 .state
                 .lock()
                 .map_err(|_| "无法读取后台 PTY 会话状态".to_string())?;
+            state.info.schedule_task_available = Some(false);
             if matches!(&state.local_status, LocalStatus::Exited) {
                 return Err("会话不存在或已结束".to_string());
             }
@@ -1982,6 +2029,10 @@ impl DaemonPtySessions {
         let Some(session) = self.get(session_id)? else {
             return Ok(());
         };
+        session.revoke_schedule();
+        if let Ok(mut state) = session.shared.state.lock() {
+            state.info.schedule_task_available = Some(false);
+        }
         match self.backend.rpc(
             protocol::BACKGROUND_PTY_FORGET,
             json!({ "sessionId": session_id }),
@@ -2065,12 +2116,14 @@ impl DaemonPtySessions {
         let Some(session) = self.get(session_id)? else {
             return Err("后台 PTY 会话不存在，无法确认原受管进程树已退出".to_string());
         };
+        session.revoke_schedule();
         let (local_status, expected_daemon_id) = {
-            let state = session
+            let mut state = session
                 .shared
                 .state
                 .lock()
                 .map_err(|_| "无法读取后台 PTY 会话状态".to_string())?;
+            state.info.schedule_task_available = Some(false);
             (
                 matches!(&state.local_status, LocalStatus::Exited),
                 state.checkpoint.daemon_id.clone(),
@@ -2188,6 +2241,7 @@ fn mark_failed_state(state: &mut DaemonSessionState, reason: &str) {
     state.local_status = LocalStatus::Failed(reason.to_string());
     state.daemon_state = BackgroundPtyState::StopFailed;
     state.input_blocked = true;
+    state.info.schedule_task_available = Some(false);
     state.info.daemon_failure_reason = Some(reason.to_string());
     state.checkpoint.lifecycle_state = DaemonCheckpointLifecycle::StopFailed;
     state.checkpoint.error_summary = safe_error_summary(reason);
@@ -2196,6 +2250,7 @@ fn mark_failed_state(state: &mut DaemonSessionState, reason: &str) {
 }
 
 fn mark_unresolved_stop(session: &Arc<DaemonSession>, reason: &str) {
+    session.revoke_schedule();
     let Ok(mut state) = session.shared.state.lock() else {
         return;
     };
@@ -2205,6 +2260,7 @@ fn mark_unresolved_stop(session: &Arc<DaemonSession>, reason: &str) {
     state.local_status = LocalStatus::Failed(reason.to_string());
     state.daemon_state = BackgroundPtyState::StopFailed;
     state.input_blocked = true;
+    state.info.schedule_task_available = Some(false);
     state.snapshot_trusted = false;
     state.info.daemon_failure_reason = Some(reason.to_string());
     state.info.replay_gap = Some(true);
@@ -2600,6 +2656,7 @@ fn apply_exit_event(
     if params.session.state != BackgroundPtyState::Exited {
         return Err(stream_failure("后台 PTY 退出事件状态无效", false));
     }
+    session.revoke_schedule();
     let reason = daemon_exit_reason(&params.session);
     let (tail_event, output_bytes, ended_at_ms) = {
         let mut state = session
@@ -2622,6 +2679,7 @@ fn apply_exit_event(
         state.local_status = LocalStatus::Exited;
         state.input_blocked = true;
         state.exit_emitted = true;
+        state.info.schedule_task_available = Some(false);
         state.checkpoint.lifecycle_state = DaemonCheckpointLifecycle::Exited;
         let ended_at_ms =
             crate::session_history::now_ms().max(state.checkpoint.lifecycle_started_at_ms);
@@ -2665,6 +2723,7 @@ fn fail_session(
     session_id: &str,
     failure: StreamFailure,
 ) {
+    session.revoke_schedule();
     let tail_event = {
         let Ok(mut state) = session.shared.state.lock() else {
             return;
@@ -2675,6 +2734,7 @@ fn fail_session(
         let tail = state.decoder.finish();
         append_output(&mut state, &tail);
         state.local_status = LocalStatus::Failed(failure.message.clone());
+        state.info.schedule_task_available = Some(false);
         state.info.daemon_failure_reason = Some(failure.message.clone());
         state.input_blocked = true;
         state.exit_emitted = true;
@@ -2744,8 +2804,40 @@ mod tests {
     use std::sync::mpsc::{self, Receiver, Sender};
 
     use agentterm_core::protocol::{BackgroundPtyInputResult, RpcResult};
+    use crate::schedule_mcp::{ScheduleMcp, ScheduleSessionGuard};
 
     type FakeStreamEvent = Result<Option<RpcEvent>, DaemonPtyStreamError>;
+
+    fn schedule_mcp_for_test(port: u16, agy_config_path: Option<PathBuf>) -> ScheduleMcp {
+        let mcp = ScheduleMcp::default();
+        mcp.configure_sessions_for_test(port, agy_config_path)
+            .unwrap();
+        mcp
+    }
+
+    fn attach_schedule(
+        mcp: &ScheduleMcp,
+        request: &mut DaemonPtyStartRequest,
+        tool_id: &str,
+    ) -> String {
+        let bridge = mcp
+            .issue_session(
+                &request.session_id,
+                &request.checkpoint_project_path,
+                tool_id,
+                None,
+            )
+            .unwrap();
+        request.tool_id = tool_id.to_string();
+        request.args = bridge.command_args(tool_id).unwrap();
+        let token = bridge.token().to_string();
+        request.schedule_token = Some(token.clone());
+        request.schedule_guard = Some(ScheduleSessionGuard::new(
+            mcp.handle(),
+            &request.session_id,
+        ));
+        token
+    }
 
     #[derive(Clone)]
     struct RecordedHistoryEnd {
@@ -3109,6 +3201,8 @@ mod tests {
             title: Some("测试会话".to_string()),
             worktree_id: None,
             daemon_id: Some("daemon-test".to_string()),
+            schedule_token: None,
+            schedule_guard: None,
         }
     }
 
@@ -3294,11 +3388,128 @@ mod tests {
         Arc::get_mut(&mut backend).unwrap().capability = Err("缺少 pty/direct".to_string());
         let sessions = DaemonPtySessions::with_backend(backend.clone());
         let sink = RecordingSink::new();
+        let mcp = schedule_mcp_for_test(43216, None);
+        let mut request = start_request("pty-no-capability");
+        attach_schedule(&mcp, &mut request, "codex");
         let error = sessions
-            .start_with_sink(start_request("pty-no-capability"), sink)
+            .start_with_sink(request, sink)
             .unwrap_err();
         assert!(error.contains("pty/direct"));
         assert!(backend.calls().is_empty());
+        assert!(!mcp.has_session_for_test("pty-no-capability"));
+    }
+
+    #[test]
+    fn daemon_live_start_reuses_schedule_bridge_args_and_reports_availability() {
+        for tool_id in ["claude", "codex", "agy"] {
+            let backend = FakeBackend::new(Vec::new());
+            let sessions = DaemonPtySessions::with_backend(backend.clone());
+            let agy_path = (tool_id == "agy").then(|| {
+                let path = std::env::temp_dir().join(format!(
+                    "agentterm-daemon-schedule-agy-{}-{tool_id}.json",
+                    std::process::id()
+                ));
+                std::fs::write(&path, "{}").unwrap();
+                path
+            });
+            let mcp = schedule_mcp_for_test(43210, agy_path.clone());
+            let session_id = format!("session-schedule-{tool_id}");
+            let mut request = start_request(&session_id);
+            let token = attach_schedule(&mcp, &mut request, tool_id);
+
+            let info = sessions
+                .start_with_sink(request, RecordingSink::new())
+                .unwrap();
+            assert_eq!(info.schedule_task_available, Some(true), "{tool_id}");
+            let info_json = serde_json::to_value(&info).unwrap();
+            assert_eq!(info_json["scheduleTaskAvailable"], true, "{tool_id}");
+            assert!(!info_json.to_string().contains(&token));
+
+            let start_params = backend
+                .calls()
+                .into_iter()
+                .find(|(method, _)| method == protocol::BACKGROUND_PTY_START)
+                .expect("pty/start call")
+                .1;
+            assert_eq!(start_params["scheduleToken"], token, "{tool_id}");
+            let args = start_params["args"].as_array().expect("start args");
+            assert!(
+                !args
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .any(|arg| arg.contains(&token)),
+                "{tool_id} token leaked into argv"
+            );
+            if tool_id == "agy" {
+                assert!(args.is_empty());
+                let config = std::fs::read_to_string(agy_path.as_ref().unwrap()).unwrap();
+                assert!(config.contains("\"agentterm_scheduler\""));
+                assert!(config.contains("${AGENTTERM_SCHEDULE_TOKEN}"));
+                assert!(!config.contains(&token));
+            } else {
+                assert!(
+                    args.iter()
+                        .filter_map(Value::as_str)
+                        .any(|arg| arg.contains("AGENTTERM_SCHEDULE_TOKEN"))
+                );
+                assert!(
+                    args.iter()
+                        .filter_map(Value::as_str)
+                        .any(|arg| arg.contains("http://127.0.0.1:43210/mcp"))
+                );
+            }
+
+            assert!(mcp.has_session_for_test(&session_id));
+            sessions.forget(&session_id).unwrap();
+            assert!(!mcp.has_session_for_test(&session_id));
+            if let Some(path) = agy_path {
+                let after_forget: Value =
+                    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+                assert!(
+                    after_forget["mcpServers"]
+                        .get("agentterm_scheduler")
+                        .is_none()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn daemon_start_without_schedule_token_stays_unavailable_and_omits_protocol_field() {
+        let backend = FakeBackend::new(Vec::new());
+        let sessions = DaemonPtySessions::with_backend(backend.clone());
+        let info = sessions
+            .start_with_sink(start_request("session-no-schedule"), RecordingSink::new())
+            .unwrap();
+        assert_eq!(info.schedule_task_available, Some(false));
+        let start_params = backend
+            .calls()
+            .into_iter()
+            .find(|(method, _)| method == protocol::BACKGROUND_PTY_START)
+            .expect("pty/start call")
+            .1;
+        assert!(start_params.get("scheduleToken").is_none());
+        assert!(start_params.get("env").is_none());
+    }
+
+    #[test]
+    fn daemon_schedule_token_is_never_persisted_in_checkpoint() {
+        let (store, path) = checkpoint_store("schedule-token-not-persisted");
+        let backend = FakeBackend::new(Vec::new());
+        let sessions = DaemonPtySessions::with_backend(backend);
+        sessions.configure_checkpoint(store).unwrap();
+        let mcp = schedule_mcp_for_test(43215, None);
+        let mut request = start_request("session-schedule-checkpoint");
+        let token = attach_schedule(&mcp, &mut request, "codex");
+        sessions
+            .start_with_sink(request, RecordingSink::new())
+            .unwrap();
+
+        let persisted = std::fs::read_to_string(path).unwrap();
+        assert!(!persisted.contains(&token));
+        assert!(!persisted.contains("scheduleToken"));
+        assert!(!persisted.contains("AGENTTERM_SCHEDULE_TOKEN"));
+        sessions.forget("session-schedule-checkpoint").unwrap();
     }
 
     #[test]
@@ -3465,8 +3676,11 @@ mod tests {
         Arc::get_mut(&mut backend).unwrap().reset_required = true;
         let sessions = DaemonPtySessions::with_backend(backend.clone());
         let sink = RecordingSink::new();
+        let mcp = schedule_mcp_for_test(43217, None);
+        let mut request = start_request("session-reset");
+        attach_schedule(&mcp, &mut request, "codex");
         let error = sessions
-            .start_with_sink(start_request("session-reset"), sink)
+            .start_with_sink(request, sink)
             .unwrap_err();
         assert!(error.contains("重置"));
         assert_eq!(backend.subscribe_count(), 1);
@@ -3488,6 +3702,7 @@ mod tests {
         );
         assert!(!sessions.contains("session-reset"));
         assert!(sessions.list_live().is_empty());
+        assert!(!mcp.has_session_for_test("session-reset"));
     }
 
     #[test]
@@ -3528,11 +3743,11 @@ mod tests {
             "无法确认整个受管进程树退出（STOP_UNCONFIRMED）",
         );
         let sessions = DaemonPtySessions::with_backend(backend.clone());
+        let mcp = schedule_mcp_for_test(43211, None);
+        let mut request = start_request("session-cleanup-failed");
+        attach_schedule(&mcp, &mut request, "codex");
         let error = sessions
-            .start_with_sink(
-                start_request("session-cleanup-failed"),
-                RecordingSink::new(),
-            )
+            .start_with_sink(request, RecordingSink::new())
             .unwrap_err();
         assert!(error.contains("重置"));
         assert!(error.contains("清理未确认"));
@@ -3544,12 +3759,14 @@ mod tests {
             .iter()
             .find(|info| info.id == "session-cleanup-failed")
             .expect("failed cleanup session is discoverable");
+        assert_eq!(failed.schedule_task_available, Some(false));
         assert!(
             failed
                 .daemon_failure_reason
                 .as_deref()
                 .is_some_and(|reason| reason.contains("清理未确认"))
         );
+        assert!(!mcp.has_session_for_test("session-cleanup-failed"));
 
         let snapshot_error = sessions.snapshot("session-cleanup-failed").unwrap_err();
         assert!(snapshot_error.contains("快照不可信"));
@@ -3635,8 +3852,11 @@ mod tests {
         let backend = FakeBackend::new(Vec::new());
         let sessions = DaemonPtySessions::with_backend(backend.clone());
         let sink = RecordingSink::new();
+        let mcp = schedule_mcp_for_test(43212, None);
+        let mut request = start_request("session-exit");
+        attach_schedule(&mcp, &mut request, "codex");
         sessions
-            .start_with_sink(start_request("session-exit"), sink.clone())
+            .start_with_sink(request, sink.clone())
             .unwrap();
         backend.send_event(Ok(Some(output_event(
             "session-exit",
@@ -3658,6 +3878,18 @@ mod tests {
             }),
         })));
         wait_until(|| sink.exits().len() == 1);
+        assert!(!mcp.has_session_for_test("session-exit"));
+        let session = sessions.get("session-exit").unwrap().unwrap();
+        assert_eq!(
+            session
+                .shared
+                .state
+                .lock()
+                .unwrap()
+                .info
+                .schedule_task_available,
+            Some(false)
+        );
         assert_eq!(sink.exits().remove(0).reason, "exit code: 0");
         assert_eq!(sink.outputs().last().unwrap().data, "bye");
         let ends = sink.history_ends();
@@ -3679,8 +3911,11 @@ mod tests {
         let sessions = DaemonPtySessions::with_backend(backend.clone());
         sessions.configure_checkpoint(store.clone()).unwrap();
         let sink = RecordingSink::new();
+        let mcp = schedule_mcp_for_test(43219, None);
+        let mut request = start_request("session-stop-tail");
+        attach_schedule(&mcp, &mut request, "codex");
         sessions
-            .start_with_sink(start_request("session-stop-tail"), sink.clone())
+            .start_with_sink(request, sink.clone())
             .unwrap();
         {
             let mut snapshot = backend.snapshot_state.lock().unwrap();
@@ -3703,6 +3938,7 @@ mod tests {
                 .iter()
                 .any(|(method, _)| method == protocol::BACKGROUND_PTY_STOP)
         });
+        assert!(!mcp.has_session_for_test("session-stop-tail"));
         assert!(done_rx.try_recv().is_err());
 
         backend.send_event(Ok(Some(output_event(
@@ -3738,6 +3974,58 @@ mod tests {
         let (_, saved) = store.snapshot().unwrap();
         assert_eq!(saved[0].lifecycle_state, DaemonCheckpointLifecycle::Exited);
         assert_eq!(saved[0].output_offset, 4);
+    }
+
+    #[test]
+    fn explicit_stop_and_forget_revoke_schedule_for_retained_unconfirmed_sessions() {
+        let backend = FakeBackend::new(Vec::new());
+        let sessions = DaemonPtySessions::with_backend(backend.clone());
+        let mcp = schedule_mcp_for_test(43213, None);
+        let mut request = start_request("session-stop-unconfirmed");
+        attach_schedule(&mcp, &mut request, "codex");
+        sessions
+            .start_with_sink(request, RecordingSink::new())
+            .unwrap();
+        assert!(mcp.has_session_for_test("session-stop-unconfirmed"));
+
+        backend.fail_next_rpc(
+            protocol::BACKGROUND_PTY_STOP,
+            "无法确认整个受管进程树退出（STOP_UNCONFIRMED）",
+        );
+        let error = sessions.stop("session-stop-unconfirmed").unwrap_err();
+        assert!(error.contains("STOP_UNCONFIRMED"));
+        assert!(!mcp.has_session_for_test("session-stop-unconfirmed"));
+        let failed = sessions
+            .list_live()
+            .into_iter()
+            .find(|info| info.id == "session-stop-unconfirmed")
+            .expect("unconfirmed stop session remains addressable");
+        assert_eq!(failed.schedule_task_available, Some(false));
+        assert!(
+            failed
+                .daemon_failure_reason
+                .as_deref()
+                .is_some_and(|reason| reason.contains("后台状态待核实"))
+        );
+
+        backend.fail_next_rpc(protocol::BACKGROUND_PTY_FORGET, "SESSION_RUNNING");
+        let error = sessions.forget("session-stop-unconfirmed").unwrap_err();
+        assert!(error.contains("仍在运行"));
+        assert!(sessions.contains("session-stop-unconfirmed"));
+        let session = sessions.get("session-stop-unconfirmed").unwrap().unwrap();
+        assert_eq!(
+            session
+                .shared
+                .state
+                .lock()
+                .unwrap()
+                .info
+                .schedule_task_available,
+            Some(false)
+        );
+
+        sessions.forget("session-stop-unconfirmed").unwrap();
+        assert!(!sessions.contains("session-stop-unconfirmed"));
     }
 
     #[test]
@@ -3895,16 +4183,17 @@ mod tests {
         wait_until(|| !sessions.is_running("session-stop-all-not-found"));
         sessions.forget("session-stop-all-not-found").unwrap();
 
+        let restarted_mcp = schedule_mcp_for_test(43220, None);
+        let mut restarted_request = start_request("session-stop-all-restarted");
+        attach_schedule(&restarted_mcp, &mut restarted_request, "codex");
         sessions
-            .start_with_sink(
-                start_request("session-stop-all-restarted"),
-                RecordingSink::new(),
-            )
+            .start_with_sink(restarted_request, RecordingSink::new())
             .unwrap();
         *backend.subsequent_capability.lock().unwrap() = Some(Ok("daemon-restarted".to_string()));
         let error = manager.stop_all().unwrap_err();
         assert!(error.contains("无法安全结束所有终端"), "{error}");
         assert!(error.contains("daemonId 已变化"), "{error}");
+        assert!(!restarted_mcp.has_session_for_test("session-stop-all-restarted"));
         assert!(
             backend
                 .calls()
@@ -3948,16 +4237,24 @@ mod tests {
             daemon_pty: sessions.clone(),
             ..Default::default()
         };
+        let mcp = schedule_mcp_for_test(43214, None);
+        let mut request = start_request("session-stop-all-unconfirmed");
+        attach_schedule(&mcp, &mut request, "codex");
         sessions
-            .start_with_sink(
-                start_request("session-stop-all-unconfirmed"),
-                RecordingSink::new(),
-            )
+            .start_with_sink(request, RecordingSink::new())
             .unwrap();
         backend.fail_next_rpc(protocol::BACKGROUND_PTY_STOP, "无法确认整个受管进程树退出");
         let error = manager.stop_all().unwrap_err();
         assert!(error.contains("无法安全结束所有终端"), "{error}");
         assert!(error.contains("无法确认整个受管进程树退出"), "{error}");
+        assert!(!mcp.has_session_for_test("session-stop-all-unconfirmed"));
+        let failed = sessions
+            .list_live()
+            .into_iter()
+            .find(|info| info.id == "session-stop-all-unconfirmed")
+            .expect("stop_all leaves the unconfirmed session visible");
+        assert_eq!(failed.schedule_task_available, Some(false));
+        assert!(failed.daemon_failure_reason.is_some());
         backend.fail_next_rpc(protocol::BACKGROUND_PTY_STOP, "无法确认整个受管进程树退出");
         assert!(manager.stop_all().is_err());
         backend.send_event(Err(DaemonPtyStreamError::new(
@@ -4181,9 +4478,14 @@ mod tests {
         let backend = fast_exit_backend();
         let sessions = DaemonPtySessions::with_backend(backend.clone());
         let sink = RecordingSink::new();
-        sessions
-            .start_with_sink(start_request("session-fast-exit"), sink)
+        let mcp = schedule_mcp_for_test(43218, None);
+        let mut request = start_request("session-fast-exit");
+        attach_schedule(&mcp, &mut request, "codex");
+        let info = sessions
+            .start_with_sink(request, sink)
             .unwrap();
+        assert_eq!(info.schedule_task_available, Some(false));
+        assert!(!mcp.has_session_for_test("session-fast-exit"));
         let snapshot = sessions.snapshot("session-fast-exit").unwrap().unwrap();
         assert!(!snapshot.running);
         assert!(snapshot.input_blocked);
@@ -4289,6 +4591,7 @@ mod tests {
         let info = sessions.info("session-reattach").unwrap().unwrap();
         assert_eq!(info.project_path, launch_path().display().to_string());
         assert_eq!(info.reattached, Some(true));
+        assert_eq!(info.schedule_task_available, Some(false));
         assert_eq!(info.replay_gap, Some(false));
         assert!(
             info.reattach_notice
@@ -4569,6 +4872,7 @@ mod tests {
             sessions.reattach(&store, |_| Ok(launch_path())).unwrap();
             let info = sessions.info(&session_id).unwrap().unwrap();
             assert_eq!(info.reattached, Some(false), "{label}");
+            assert_eq!(info.schedule_task_available, Some(false), "{label}");
             assert!(
                 info.daemon_failure_reason
                     .as_deref()
@@ -4773,6 +5077,7 @@ mod tests {
         sessions.reattach(&store, |_| Ok(launch_path())).unwrap();
         let info = sessions.info("session-stop-failed").unwrap().unwrap();
         assert_eq!(info.reattached, Some(true));
+        assert_eq!(info.schedule_task_available, Some(false));
         assert!(
             info.daemon_failure_reason
                 .as_deref()

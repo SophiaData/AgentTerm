@@ -2,6 +2,15 @@
 
 > 给老板看的白话流水账：每完成一个功能记一条，新条目在最上面。
 
+## 未发布：daemon 会话定时任务能力（任务 76，待验证）
+
+- 当前桌面进程内新建的 Claude Code、Codex、Agy daemon 会话会在调用 daemon 前获得既有 `ScheduleMcp` 定时任务能力。Claude/Codex 命令行只写 `AGENTTERM_SCHEDULE_TOKEN` 环境变量引用和本机 MCP 地址，不写令牌值；Agy 继续使用共享配置和按会话引用计数。任务 73/75 遗留的“daemon 会话不能使用 `schedule_task`”限制由此解除到当前桌面生命周期。
+- `agenttermd` 的 `pty/start` 新增向后兼容的可选 `scheduleToken`，只接受严格 64 位十六进制，缺失保持旧行为，非法值返回 `INVALID_PARAMS`。daemon 不接受任意环境变量映射，只清除继承值后把该字段注入子进程 `AGENTTERM_SCHEDULE_TOKEN`；令牌不出现在启动响应、`SessionInfo`、checkpoint、错误日志或文档示例中。
+- 成功签发且仍存活的 daemon 会话在 `SessionInfo` 中明确为 `scheduleTaskAvailable=true`；未签发、启动失败、停止未确认、`StopFailed`、`Unknown`、`Exited` 和桌面重启重附着均为 `false`。停止未确认而保留的会话仍可列表、继续停止或移除，并显示“定时任务不可用”和既有“后台状态待核实”提示。
+- 会话持有一次性撤销守卫：启动任何失败路径与清理、显式停止/全部停止（即使后端停止未确认）、自然退出、daemon 报告退出、流失败、`StopFailed`/`Unknown`、`forget` 和订阅线程结束都会立即撤销令牌。重复撤销幂等，多 Agy 会话只在最后一路撤销时移除共享配置；正常移除仍要求停止已确认。
+- 调度令牌不持久化、不迁移进 checkpoint。桌面重启后重附着的 daemon 会话继续标记定时任务不可用，不会伪造或恢复旧令牌，用户需新建会话才能重新获得能力。本地 PTY/ACP、Scheduler 派发、远程/移动白名单和 ACP 审批语义不变。
+- 新增 daemon 协议与真实 helper 子进程 env/argv 回归、Claude/Codex/Agy 签发配置、live/reattach 可用性、启动失败/停止/`stop_all`/自然退出/`forget` 撤销、多 Agy 引用计数、checkpoint 不含令牌及前端重附着文案测试。本机未运行测试、构建、lint、格式、检查、安装或打包（含 `git diff --check`）；完整验证交由独立 PR 的 GitHub Actions，macOS 保持暂停，精确 head 结果待回填。
+
 ## 未发布：默认后台 PTY 与安全退出（任务 75，待审核）
 
 - `agenttermd` 的后台直接 PTY 改为默认能力：`AGENTTERM_BACKGROUND_PTY` 未设置、为空、`1` 或 `true` 时发布 `pty/direct` 与 `pty/*`，显式设为 `0`/`false` 才关闭，非法值启动失败。桌面 `AGENTTERM_DESKTOP_DAEMON_PTY` 同样默认启用受支持的非 ACP 直接手动会话路由；显式设为 `0`/`false` 才回退本地 PTY、保留原 checkpoint 且不联系 daemon。桌面启动默认配置 checkpoint 与事件通道并执行一次互斥重附着。

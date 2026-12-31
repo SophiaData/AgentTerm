@@ -369,7 +369,8 @@ impl Harness {
             .env("AGENTTERM_MAX_CONCURRENT_WORKERS", "1")
             .env("AGENTTERM_CODER_BIN", &self.sleeper)
             .env("AGENTTERM_CODER_ARGS_JSON", "[]")
-            .env_remove("AGENTTERM_BACKGROUND_PTY");
+            .env_remove("AGENTTERM_BACKGROUND_PTY")
+            .env_remove("AGENTTERM_SCHEDULE_TOKEN");
         for (key, value) in extra_env {
             command.env(key, value);
         }
@@ -1556,6 +1557,16 @@ fn pty_fixture_args() -> Vec<String> {
     ]
 }
 
+fn schedule_env_fixture_args() -> Vec<String> {
+    vec![
+        "--ignored".to_string(),
+        "--exact".to_string(),
+        "background_pty_schedule_env_fixture".to_string(),
+        "--nocapture".to_string(),
+        "--quiet".to_string(),
+    ]
+}
+
 fn read_pty_pids(path: &Path) -> Option<(u32, u32)> {
     let text = fs::read_to_string(path).ok()?;
     let mut parts = text.split_whitespace();
@@ -1701,6 +1712,140 @@ fn background_pty_is_default_on_can_be_disabled_and_only_local_admin_can_call_it
     let subscribe_http: Value =
         serde_json::from_str(&subscribe_http.body).expect("subscribe HTTP response JSON");
     assert_eq!(subscribe_http["error"]["code"], "INVALID_REQUEST");
+    daemon.stop();
+}
+
+#[test]
+fn background_pty_schedule_token_is_optional_env_only_and_not_returned() {
+    let harness = Harness::new("background-pty-schedule");
+    let mut daemon = harness.start_daemon();
+    let client = daemon.client();
+
+    let start_missing = client.ok(
+        protocol::BACKGROUND_PTY_START,
+        json!({
+            "program": pty_fixture_program(),
+            "args": schedule_env_fixture_args(),
+            "cwd": harness.project_id(),
+            "rows": 24,
+            "cols": 80,
+        }),
+    );
+    assert!(!start_missing.to_string().contains("scheduleToken"));
+    let missing_id = start_missing["sessionId"]
+        .as_str()
+        .expect("missing-token sessionId")
+        .to_owned();
+    let missing_output = wait_until(
+        "schedule fixture without token",
+        WAIT_TIMEOUT,
+        || {
+            let snapshot = client.ok(
+                protocol::BACKGROUND_PTY_SNAPSHOT,
+                json!({"sessionId": missing_id}),
+            );
+            let bytes = decode_base64(&snapshot);
+            let text = String::from_utf8_lossy(&bytes);
+            text.contains("SCHEDULE_TOKEN_PRESENT=false")
+                .then(|| text.into_owned())
+        },
+    );
+    assert!(missing_output.contains("SCHEDULE_TOKEN_VALID=false"));
+    assert!(missing_output.contains("SCHEDULE_TOKEN_IN_ARGV=false"));
+    client.ok(
+        protocol::BACKGROUND_PTY_INPUT,
+        json!({"sessionId": missing_id, "data": "quit\r"}),
+    );
+    wait_until("missing-token fixture exit", WAIT_TIMEOUT, || {
+        let snapshot = client.ok(
+            protocol::BACKGROUND_PTY_SNAPSHOT,
+            json!({"sessionId": missing_id}),
+        );
+        (snapshot["session"]["state"] == "exited").then_some(())
+    });
+    client.ok(
+        protocol::BACKGROUND_PTY_FORGET,
+        json!({"sessionId": missing_id}),
+    );
+
+    let token = "0123456789abcdef".repeat(4);
+    let start_valid = client.ok(
+        protocol::BACKGROUND_PTY_START,
+        json!({
+            "program": pty_fixture_program(),
+            "args": schedule_env_fixture_args(),
+            "cwd": harness.project_id(),
+            "rows": 24,
+            "cols": 80,
+            "scheduleToken": token,
+        }),
+    );
+    assert!(!start_valid.to_string().contains(&token));
+    assert!(!start_valid.to_string().contains("scheduleToken"));
+    let valid_id = start_valid["sessionId"]
+        .as_str()
+        .expect("valid-token sessionId")
+        .to_owned();
+    let valid_output = wait_until("schedule fixture with token", WAIT_TIMEOUT, || {
+        let snapshot = client.ok(
+            protocol::BACKGROUND_PTY_SNAPSHOT,
+            json!({"sessionId": valid_id}),
+        );
+        let bytes = decode_base64(&snapshot);
+        let text = String::from_utf8_lossy(&bytes);
+        text.contains("SCHEDULE_TOKEN_IN_ARGV=")
+            .then(|| text.into_owned())
+    });
+    assert!(valid_output.contains("SCHEDULE_TOKEN_PRESENT=true"));
+    assert!(valid_output.contains("SCHEDULE_TOKEN_VALID=true"));
+    assert!(valid_output.contains("SCHEDULE_TOKEN_IN_ARGV=false"));
+    assert!(!valid_output.contains(&token));
+
+    let snapshot = client.ok(
+        protocol::BACKGROUND_PTY_SNAPSHOT,
+        json!({"sessionId": valid_id}),
+    );
+    assert!(!snapshot.to_string().contains(&token));
+    let listed = client.ok(protocol::BACKGROUND_PTY_LIST, json!({}));
+    assert!(!listed.to_string().contains(&token));
+    client.ok(
+        protocol::BACKGROUND_PTY_INPUT,
+        json!({"sessionId": valid_id, "data": "quit\r"}),
+    );
+    wait_until("valid-token fixture exit", WAIT_TIMEOUT, || {
+        let snapshot = client.ok(
+            protocol::BACKGROUND_PTY_SNAPSHOT,
+            json!({"sessionId": valid_id}),
+        );
+        (snapshot["session"]["state"] == "exited").then_some(())
+    });
+    client.ok(
+        protocol::BACKGROUND_PTY_FORGET,
+        json!({"sessionId": valid_id}),
+    );
+
+    let invalid = client.error(
+        protocol::BACKGROUND_PTY_START,
+        json!({
+            "program": "unused",
+            "cwd": "unused",
+            "scheduleToken": "not-a-valid-token",
+        }),
+    );
+    assert_eq!(invalid["code"], "INVALID_PARAMS");
+    assert!(!invalid.to_string().contains("not-a-valid-token"));
+
+    let env_attempt = client.error(
+        protocol::BACKGROUND_PTY_START,
+        json!({
+            "program": "unused",
+            "cwd": "unused",
+            "scheduleToken": "f".repeat(64),
+            "env": {"AGENTTERM_SCHEDULE_TOKEN": "g".repeat(64)},
+        }),
+    );
+    assert_eq!(env_attempt["code"], "INVALID_PARAMS");
+    assert!(!env_attempt.to_string().contains("gggg"));
     daemon.stop();
 }
 
@@ -2675,6 +2820,40 @@ fn background_pty_adapter_contract_preserves_utf8_and_explicit_offsets() {
     );
     assert!(forgot.get("error").is_none(), "{forgot}");
     daemon.stop();
+}
+
+#[test]
+#[ignore = "controlled PTY fixture launched by daemon E2E"]
+fn background_pty_schedule_env_fixture() {
+    let token = std::env::var("AGENTTERM_SCHEDULE_TOKEN").ok();
+    let present = token.is_some();
+    let valid = token.as_deref().is_some_and(|value| {
+        value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+    });
+    let in_argv = token
+        .as_deref()
+        .is_some_and(|value| std::env::args().any(|arg| arg.contains(value)));
+    let stdout = io::stdout();
+    let mut output = stdout.lock();
+    writeln!(output, "SCHEDULE_TOKEN_PRESENT={present}").expect("write token presence");
+    writeln!(output, "SCHEDULE_TOKEN_VALID={valid}").expect("write token validity");
+    writeln!(output, "SCHEDULE_TOKEN_IN_ARGV={in_argv}").expect("write argv check");
+    output.flush().expect("flush schedule fixture markers");
+
+    let stdin = io::stdin();
+    let mut input = stdin.lock();
+    let mut line = String::new();
+    loop {
+        line.clear();
+        let count = input.read_line(&mut line).expect("read schedule fixture line");
+        if count == 0 {
+            thread::sleep(Duration::from_millis(20));
+            continue;
+        }
+        if line.trim() == "quit" {
+            return;
+        }
+    }
 }
 
 #[test]

@@ -2227,13 +2227,21 @@ pub fn start_session(
                 .filter(|value| !value.trim().is_empty())
                 .map(normalize_session_title)
                 .transpose()?;
-            let (resolved_cli_id, tool_args) = build_tool_launch_args(
-                &tool_id,
-                Vec::new(),
-                cli_session_id.as_deref(),
-                resume,
-                model_override.as_deref(),
-            )?;
+            let bridge = schedule_mcp.issue_session(&session_id, &project_path, &tool_id, None)?;
+            let schedule_guard =
+                crate::schedule_mcp::ScheduleSessionGuard::new(schedule_mcp.handle(), &session_id);
+            let (resolved_cli_id, tool_args) = bridge
+                .command_args(&tool_id)
+                .and_then(|args| {
+                    build_tool_launch_args(
+                        &tool_id,
+                        args,
+                        cli_session_id.as_deref(),
+                        resume,
+                        model_override.as_deref(),
+                    )
+                })?;
+            let schedule_token = Some(bridge.token().to_string());
             let session_project_path = launch_dir.to_string_lossy().into_owned();
             state.configure_daemon_event_sink(app.clone())?;
             let info = state.daemon_pty.start(DaemonPtyStartRequest {
@@ -2251,6 +2259,8 @@ pub fn start_session(
                 title: normalized_title,
                 worktree_id,
                 daemon_id: None,
+                schedule_token,
+                schedule_guard: Some(schedule_guard),
             })?;
             drop(reservation);
             if let Some(source_id) = confirmed_recovery_source_id {
