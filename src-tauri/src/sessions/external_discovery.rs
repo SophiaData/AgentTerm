@@ -154,8 +154,9 @@ impl ObservedProcess {
     }
 }
 
-#[tauri::command(async)]
-pub fn list_external_sessions(state: tauri::State<'_, SessionManager>) -> ExternalSessionDiscovery {
+pub(super) fn list_external_sessions(
+    state: tauri::State<'_, SessionManager>,
+) -> ExternalSessionDiscovery {
     let captured_at_ms = now_ms();
     let platform = current_platform();
     let managed = state.managed_process_identities();
@@ -455,12 +456,12 @@ fn verify_parent(
     parent_pid: Option<u32>,
     parent: Option<&ObservedProcess>,
 ) -> (bool, Option<DiscoveryUnavailableReason>) {
-    let Some(parent_pid) = parent_pid else {
+    if parent_pid.is_none() {
         return (
             false,
             Some(DiscoveryUnavailableReason::ParentProcessUnavailable),
         );
-    };
+    }
     let Some(parent) = parent else {
         return (false, Some(DiscoveryUnavailableReason::ParentNotObserved));
     };

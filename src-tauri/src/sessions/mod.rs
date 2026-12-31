@@ -24,6 +24,7 @@ mod cli_history;
 mod daemon_adapter;
 mod daemon_checkpoint;
 mod external_discovery;
+pub use external_discovery::ExternalSessionDiscovery;
 #[cfg(test)]
 mod native_claude_tests;
 mod pty_process;
@@ -35,7 +36,6 @@ use daemon_adapter::{
 };
 pub(crate) use daemon_checkpoint::DaemonCheckpointStore;
 use daemon_checkpoint::DaemonSessionCheckpoint;
-pub use external_discovery::list_external_sessions;
 #[cfg(windows)]
 pub(crate) use pty_process::WinJob;
 #[cfg(unix)]
@@ -90,7 +90,7 @@ pub struct SessionInfo {
     pub reattach_notice: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ManagedRuntimeKind {
     LocalPty,
@@ -2414,6 +2414,13 @@ pub fn session_snapshot(
 #[tauri::command(async)]
 pub fn list_sessions(state: tauri::State<'_, SessionManager>) -> Result<Vec<SessionInfo>, String> {
     state.list_live()
+}
+
+#[tauri::command(async)]
+pub fn list_external_sessions(
+    state: tauri::State<'_, SessionManager>,
+) -> ExternalSessionDiscovery {
+    external_discovery::list_external_sessions(state)
 }
 
 #[tauri::command]
