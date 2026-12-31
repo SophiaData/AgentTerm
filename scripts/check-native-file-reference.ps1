@@ -939,14 +939,14 @@ function Test-DataWorkbench($window) {
 
   Invoke-DataButton $window '加入排队'
   [void] (Wait-Button $window '保存任务计划' 30)
-  Select-ProjectByKeyboard $window 'project-two' 2
+  Select-ProjectByKeyboard $window 'project' 1
   Set-FormText $window '任务目标' 'Verify FIFO queued task one'
   Set-FormText $window '工作范围' 'Queued behind two active slots'
   Invoke-DataButton $window '保存任务计划'
   Wait-WorkbenchTextContaining $window '当前 2/2 占用 · 1 项排队' 30
   Invoke-DataButton $window '加入排队'
   [void] (Wait-Button $window '保存任务计划' 30)
-  Select-ProjectByKeyboard $window 'project-two' 2
+  Select-ProjectByKeyboard $window 'project' 1
   Set-FormText $window '任务目标' 'Verify FIFO queued task two'
   Set-FormText $window '工作范围' 'Second queued FIFO task'
   Invoke-DataButton $window '保存任务计划'
