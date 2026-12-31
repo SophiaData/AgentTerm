@@ -4720,9 +4720,7 @@ fn dispatch_runtime_allows_different_projects_and_keeps_documents_independent() 
             .iter()
             .all(|task| task.dispatch_active)
     );
-    let first_store = state
-        .document_store(&first_task, first_generation)
-        .unwrap();
+    let first_store = state.document_store(&first_task, first_generation).unwrap();
     let second_store = state
         .document_store(&second_task, second_generation)
         .unwrap();
