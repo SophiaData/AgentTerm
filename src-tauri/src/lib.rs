@@ -414,6 +414,8 @@ pub fn run() {
                     if std::env::var_os("AGENTTERM_NATIVE_ACCEPTANCE_EXIT").is_some() {
                         return;
                     }
+                    // Closing the window only hides it; backend daemon sessions
+                    // keep running until the explicit quit path confirms stop.
                     api.prevent_close();
                     if let Err(error) = close_window.hide() {
                         eprintln!("Unable to hide AgentTerm after close: {error}");
@@ -441,14 +443,26 @@ pub fn run() {
                 }
                 _ => return,
             };
-            if let Err(error) = stop_desktop_work(app) {
-                if let Some(api) = request {
-                    api.prevent_exit();
-                    tray::report_shutdown_error(app, &error);
+            let work_error = stop_desktop_work(app).err();
+            match shutdown_decision(request.is_some(), work_error.as_deref()) {
+                ShutdownDecision::Complete => {}
+                ShutdownDecision::PreventExit => {
+                    if let Some(api) = request {
+                        api.prevent_exit();
+                    }
+                    if let Some(error) = work_error.as_deref() {
+                        tray::report_shutdown_error(app, error);
+                    }
                     return;
                 }
-                // The OS has committed to exiting. Still release the sidecar.
-                eprintln!("AgentTerm shutdown: work cleanup failed");
+                ShutdownDecision::PreserveDaemon => {
+                    if let Some(error) = work_error.as_deref() {
+                        eprintln!(
+                            "AgentTerm shutdown: work cleanup failed; preserving daemon sidecar: {error}"
+                        );
+                    }
+                    return;
+                }
             }
             shutdown_complete = true;
             if let Some(worker) = app.try_state::<WorkbenchChangeWorker>() {
@@ -462,6 +476,21 @@ pub fn run() {
                 Err(_) => eprintln!("AgentTerm shutdown: daemon stop failed"),
             }
         });
+}
+
+#[derive(Debug, Eq, PartialEq)]
+enum ShutdownDecision {
+    Complete,
+    PreventExit,
+    PreserveDaemon,
+}
+
+fn shutdown_decision(can_prevent_exit: bool, work_error: Option<&str>) -> ShutdownDecision {
+    match (can_prevent_exit, work_error) {
+        (_, None) => ShutdownDecision::Complete,
+        (true, Some(_)) => ShutdownDecision::PreventExit,
+        (false, Some(_)) => ShutdownDecision::PreserveDaemon,
+    }
 }
 
 fn stop_desktop_work(app: &tauri::AppHandle) -> Result<(), String> {
@@ -487,10 +516,24 @@ fn stop_desktop_work(app: &tauri::AppHandle) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::PRODUCT_NAME;
+    use super::{PRODUCT_NAME, ShutdownDecision, shutdown_decision};
 
     #[test]
     fn product_name_is_stable() {
         assert_eq!(PRODUCT_NAME, "AgentTerm");
+    }
+
+    #[test]
+    fn daemon_sidecar_stops_only_after_all_desktop_work_is_confirmed() {
+        assert_eq!(shutdown_decision(true, None), ShutdownDecision::Complete);
+        assert_eq!(shutdown_decision(false, None), ShutdownDecision::Complete);
+        assert_eq!(
+            shutdown_decision(true, Some("会话停止未确认")),
+            ShutdownDecision::PreventExit
+        );
+        assert_eq!(
+            shutdown_decision(false, Some("会话停止未确认")),
+            ShutdownDecision::PreserveDaemon
+        );
     }
 }

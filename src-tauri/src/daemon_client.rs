@@ -1047,7 +1047,7 @@ pub fn require_background_pty() -> Result<String, String> {
         .any(|feature| feature == protocol::FEATURE_BACKGROUND_PTY)
     {
         return Err(
-            "agenttermd 未发布 pty/direct 能力，请确认 daemon 支持后台 PTY 且已显式启用"
+            "agenttermd 未发布 pty/direct 能力，请升级 daemon 或确认未通过 AGENTTERM_BACKGROUND_PTY=0/false 关闭后台 PTY"
                 .to_string(),
         );
     }

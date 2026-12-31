@@ -43,6 +43,12 @@ use pty_process::*;
 
 const READ_BUFFER_SIZE: usize = 8192;
 
+pub(crate) fn equivalent_project_path(left: &str, right: &str) -> bool {
+    let left = cli_history::normalize_comparable_path(left);
+    let right = cli_history::normalize_comparable_path(right);
+    left == right
+}
+
 /// Environment variables that point child tools at an unrelated parent
 /// terminal (multiplexers) or at a server port. Inheriting them makes tools
 /// like Claude Code attach to the wrong pane or try to bind a taken port.
@@ -1106,7 +1112,7 @@ impl SessionManager {
                 .iter()
                 .filter(|record| {
                     record.tool_id == tool_id
-                        && record.project_path == project_path
+                        && equivalent_project_path(&record.project_path, project_path)
                         && record.cli_session_id.as_deref() == Some(cli_id)
                 })
                 .collect::<Vec<_>>();
@@ -2136,11 +2142,19 @@ impl SessionManager {
                 .keys()
                 .cloned(),
         );
+        let daemon_ids = self.daemon_pty.tracked_ids();
         let mut failures = Vec::new();
         for id in ids {
             match self.stop_with_reason(&id, "应用退出") {
                 Ok(()) => {}
                 Err(error) if error == "会话不存在或已结束" => {}
+                Err(error) => failures.push(format!("{id}: {error}")),
+            }
+        }
+        for id in daemon_ids {
+            match self.daemon_pty.stop_for_exit(&id) {
+                Ok(true) => self.record_end(&id, Some("应用退出".to_string()), None),
+                Ok(false) => {}
                 Err(error) => failures.push(format!("{id}: {error}")),
             }
         }
@@ -2585,7 +2599,7 @@ mod tests {
         let projects = crate::projects::ProjectStore::default();
         let worktrees = crate::worktree::WorktreeManager::default();
 
-        for value in [None, Some(""), Some("0"), Some("false"), Some(" FALSE ")] {
+        for value in [Some("0"), Some("false"), Some(" FALSE ")] {
             let enabled = super::daemon_adapter::daemon_reattach_gate(value).unwrap();
             assert!(!enabled);
             manager
@@ -2606,7 +2620,7 @@ mod tests {
     }
 
     #[test]
-    fn daemon_reattach_gate_runs_reconciliation_only_when_explicitly_enabled() {
+    fn daemon_reattach_gate_runs_reconciliation_by_default() {
         let backend = CountingDaemonBackend::new();
         let manager = SessionManager {
             daemon_pty: DaemonPtySessions::with_backend(backend.clone()),
@@ -2622,7 +2636,7 @@ mod tests {
         let projects = crate::projects::ProjectStore::default();
         let worktrees = crate::worktree::WorktreeManager::default();
 
-        let enabled = super::daemon_adapter::daemon_reattach_gate(Some("true")).unwrap();
+        let enabled = super::daemon_adapter::daemon_reattach_gate(None).unwrap();
         assert!(enabled);
         manager
             .reattach_daemon_sessions_gated(&projects, &worktrees, enabled)
@@ -4645,6 +4659,44 @@ mod tests {
         assert!(start("second", &project).is_err());
         drop(first);
         assert!(start("third", &project).is_ok());
+    }
+
+    #[test]
+    fn resume_matches_equivalent_windows_project_paths() {
+        let manager = SessionManager::default();
+        manager
+            .configure_history(history_store("resume-equivalent-path"))
+            .unwrap();
+        let project = history_project();
+        let requested_path = if cfg!(windows) {
+            format!(r"\\?\{}", project)
+        } else {
+            format!("{project}/")
+        };
+        manager.record_start(super::SessionRecord {
+            id: "source".into(),
+            tool_id: "dsh".into(),
+            tool_name: "DSH".into(),
+            project_path: project,
+            title: None,
+            cli_session_id: Some("sess_original".into()),
+            started_at_ms: 1,
+            ended_at_ms: Some(2),
+            exit_reason: None,
+            output_bytes: None,
+            ..Default::default()
+        });
+
+        let reservation = manager
+            .reserve_start(
+                "resumed",
+                "dsh",
+                &requested_path,
+                Some("sess_original"),
+                None,
+            )
+            .unwrap();
+        assert_eq!(reservation.id, "resumed");
     }
 
     #[test]

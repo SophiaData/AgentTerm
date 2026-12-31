@@ -2,6 +2,15 @@
 
 > 给老板看的白话流水账：每完成一个功能记一条，新条目在最上面。
 
+## 未发布：默认后台 PTY 与安全退出（任务 75，待审核）
+
+- `agenttermd` 的后台直接 PTY 改为默认能力：`AGENTTERM_BACKGROUND_PTY` 未设置、为空、`1` 或 `true` 时发布 `pty/direct` 与 `pty/*`，显式设为 `0`/`false` 才关闭，非法值启动失败。桌面 `AGENTTERM_DESKTOP_DAEMON_PTY` 同样默认启用受支持的非 ACP 直接手动会话路由；显式设为 `0`/`false` 才回退本地 PTY、保留原 checkpoint 且不联系 daemon。桌面启动默认配置 checkpoint 与事件通道并执行一次互斥重附着。
+- 关闭窗口只隐藏界面，后台会话继续运行。托盘菜单明确区分为“关闭窗口（会话继续运行）”和“结束全部会话并退出”，同时兼容旧 `hide-window` 菜单 ID。
+- `SessionManager::stop_all` 覆盖本地 PTY、ACP 与 daemon 会话。daemon 会话停止前核对当前 daemonId；只有本地已确认 `Exited` 可幂等忽略，`Running`、`StopFailed` 或 `Unknown` 遇到 `NOT_FOUND`、`SESSION_EXITED`、daemonId 变化、停止未确认或输出流失败都失败关闭，不把“当前 daemon 找不到”或“已被淘汰”当成原受管进程树已退出。
+- 任一会话未确认停止时，正常退出请求会取消退出并显示错误，最终系统退出路径也不会停止 daemon sidecar；只有全部会话确认停止后才停止受控任务、Scheduler 并释放 daemon。daemon 会话仍不注入 `schedule_task` MCP 参数、令牌或 Agy 配置，Scheduler、ACP 审批、远程/移动边界和旧本地/ACP 会话不迁移保持原样。
+- 修复 Windows daemon 会话恢复因 `\\?\` verbatim 前缀与历史项目根字符串形式不同而丢失 `cliSessionId`、自动恢复标签缺失的问题：恢复历史匹配、活跃历史覆盖判断和续接历史核对统一使用等价路径归一化，并补充 Windows verbatim 路径回归。Windows 安装态真实 Codex 0.180 验收夹具同时收窄为只放行带可信 `thread_title` 元数据、无工具、严格 `title` schema 和标题提示词的官方自动标题请求，引用断言未放宽，其他未知 Responses 请求仍失败。
+- 回归覆盖默认/显式关闭解析、真实 daemon 子进程默认能力与显式关闭、默认门禁重附着、`stop_all` 成功、仅本地 `Exited` 幂等、`NOT_FOUND`/`SESSION_EXITED`/daemonId 变化/`StopFailed`/`Unknown` 失败关闭、退出状态机、托盘 ID/文案、Windows 等价路径恢复及 Codex 标题夹具正负向边界。`988a53c` 的 Windows `Build packages` run `52870785489` 在标题夹具、引用和审批通过后，`windows-codex-reference --desktop-codex-recovery` 因探针未显式关闭 daemon、仍硬断言强杀桌面后旧 Codex 退出而确定性失败；默认 daemon 保留后台会话是任务 75 设计，旧断言不改。该 legacy recovery 探针现仅在自己的子进程 env 显式设置 `AGENTTERM_DESKTOP_DAEMON_PTY=0`，仍严格验证 opt-out 路径。`89caf96` 的 `Build packages` run `52872992896` 是已知 Claude timeout，不作为通过证据；本次修复提交后的精确 head CI 尚未运行。本机未运行测试、构建、lint、格式、检查、安装或打包（含 `git diff --check`），完整验证交由独立 PR 的 GitHub Actions，macOS 保持暂停。
+
 ## 未发布：桌面重启后的 daemon 会话重附着（任务 74，待审核）
 
 - 桌面新增严格的 daemon 会话 checkpoint 存储，文件为 `agentterm-daemon-sessions.json`，按 schema 1、revision CAS、伴随锁文件、SHA-256、4 MiB 与 128 条上限保存最小会话元数据。`error_summary` 只保存固定分类白名单摘要，不落盘任意后端错误原文；输出期间由单一 writer 每 250 ms 合并输出偏移，退出、确认停止和 `forget` 前同步落盘；首次写入通过临时文件刷盘后原子无覆盖安装。空 store 上移除不创建任何文件，首次写入失败或崩溃留下的空伴随锁且无数据文件可恢复为未初始化状态；未知字段、损坏/篡改、缺少锁文件、非空孤立锁、非普通文件与符号链接均失败关闭，原文件不会被自动覆盖或重置。checkpoint 不保存终端输出、输入、argv、环境、模型覆盖、MCP/Scheduler 令牌或 Cookie。
