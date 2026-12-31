@@ -1,4 +1,6 @@
-use super::{MAX_PROCESSES, ProcessEntry, ProcessIdentity, ProcessSample};
+#[cfg(any(windows, target_os = "macos"))]
+use super::{MAX_PROCESSES, ProcessIdentity};
+use super::{ProcessEntry, ProcessSample};
 use std::collections::HashMap;
 
 #[cfg(windows)]
@@ -61,6 +63,10 @@ mod windows {
                 .saturating_add(ticks(user))
                 .saturating_mul(100),
         })
+    }
+
+    pub(super) fn process_birth(pid: u32) -> Option<u64> {
+        process_sample(pid).map(|sample| sample.identity.started_at)
     }
 
     pub(super) fn process_table() -> Result<HashMap<u32, ProcessEntry>, String> {
@@ -149,6 +155,10 @@ mod macos {
         })
     }
 
+    pub(super) fn process_birth(pid: u32) -> Option<u64> {
+        process_sample(pid).map(|sample| sample.identity.started_at)
+    }
+
     pub(super) fn process_table() -> Result<HashMap<u32, ProcessEntry>, String> {
         let mut pids = vec![0_i32; MAX_PROCESSES];
         let bytes = std::mem::size_of_val(pids.as_slice()) as i32;
@@ -172,10 +182,67 @@ mod macos {
     }
 }
 
+#[cfg(target_os = "linux")]
+mod linux {
+    use super::*;
+
+    fn boot_time_ms() -> Option<u64> {
+        let stat = std::fs::read_to_string("/proc/stat").ok()?;
+        for line in stat.lines() {
+            if let Some(value) = line.strip_prefix("btime ")
+                && let Ok(seconds) = value.trim().parse::<u64>()
+            {
+                return seconds.checked_mul(1_000);
+            }
+        }
+        None
+    }
+
+    fn clock_ticks() -> Option<u64> {
+        let ticks = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
+        (ticks > 0).then_some(ticks as u64)
+    }
+
+    fn start_ticks(text: &str) -> Option<u64> {
+        let open = text.find('(')?;
+        let close = text.rfind(')')?;
+        if close <= open {
+            return None;
+        }
+        text.get(close + 1..)?
+            .split_whitespace()
+            .nth(19)?
+            .parse::<u64>()
+            .ok()
+    }
+
+    pub(super) fn process_birth(pid: u32) -> Option<u64> {
+        let boot_time_ms = boot_time_ms()?;
+        let clock_ticks = clock_ticks()?;
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        let ticks = start_ticks(&stat)?;
+        boot_time_ms.checked_add(ticks.saturating_mul(1_000) / clock_ticks)
+    }
+
+    pub(super) fn process_sample(_pid: u32) -> Option<ProcessSample> {
+        None
+    }
+
+    pub(super) fn process_table() -> Result<HashMap<u32, ProcessEntry>, String> {
+        Err("当前操作系统暂不支持资源采样".into())
+    }
+}
+
+#[cfg(target_os = "linux")]
+use linux as imp;
 #[cfg(target_os = "macos")]
 use macos as imp;
 #[cfg(windows)]
 use windows as imp;
+
+pub(super) fn process_birth(pid: u32) -> Option<u64> {
+    imp::process_birth(pid)
+}
 
 pub(super) fn process_sample(pid: u32) -> Option<ProcessSample> {
     imp::process_sample(pid)

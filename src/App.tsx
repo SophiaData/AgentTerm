@@ -53,6 +53,7 @@ import WorkspaceNotices from "./WorkspaceNotices";
 import WorkspaceSidebar from "./WorkspaceSidebar";
 import SessionTabStrip from "./SessionTabStrip";
 import CloseSessionDialog from "./CloseSessionDialog";
+import ExternalSessionsDialog from "./ExternalSessionsDialog";
 import { useDaemonCompatibilityIssues } from "./shared/useDaemonCompatibilityIssues";
 import ManualHandoffDialog from "./handoff/ManualHandoffDialog";
 import {
@@ -91,6 +92,7 @@ function DesktopApp() {
   const [themeId, setThemeId] = useState<ThemeId>(() => loadStoredTheme());
   const [closeConfirmation, setCloseConfirmation] =
     useState<ActiveSession | null>(null);
+  const [externalSessionsOpen, setExternalSessionsOpen] = useState(false);
   const [taskNotice, setTaskNotice] = useState<string | null>(null);
   const [fileReference, setFileReference] = useState<
     FileReferenceRequest | undefined
@@ -626,6 +628,13 @@ function DesktopApp() {
         },
       },
       {
+        id: "external-sessions",
+        label: "外部会话 · 只读发现",
+        detail: "查看本机外部 Claude Code / Codex 进程，不接管",
+        keywords: "external session claude codex 外部 会话 只读 发现",
+        run: () => setExternalSessionsOpen(true),
+      },
+      {
         id: "ask-orchestrator",
         label: "编排助手 · 自然语言派发或插话",
         detail: "解析为结构化任务派发，或对活跃 Run 安全插话",
@@ -685,6 +694,7 @@ function DesktopApp() {
             void tools.refresh();
             void launcher.reconcile();
           }}
+          onOpenExternalSessions={() => setExternalSessionsOpen(true)}
           onRequestRemove={(projectId) => projects.requestRemove(projectId)}
           onCancelRemove={projects.cancelRemove}
           onConfirmRemove={() => void projects.confirmRemove()}
@@ -1026,6 +1036,11 @@ function DesktopApp() {
           onInstallUpdate={(status, allowStopActive) =>
             void handleInstallUpdate(status, allowStopActive)
           }
+        />
+      ) : null}
+      {externalSessionsOpen ? (
+        <ExternalSessionsDialog
+          onClose={() => setExternalSessionsOpen(false)}
         />
       ) : null}
     </AppShell>

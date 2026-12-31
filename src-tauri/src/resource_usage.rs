@@ -8,9 +8,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::sessions::{SessionInfo, SessionManager};
 
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 mod platform;
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 mod platform {
     use super::*;
     pub(super) fn process_table(
@@ -19,6 +19,9 @@ mod platform {
         Err("当前操作系统暂不支持资源采样".into())
     }
     pub(super) fn process_sample(_pid: u32) -> Option<ProcessSample> {
+        None
+    }
+    pub(super) fn process_birth(_pid: u32) -> Option<u64> {
         None
     }
 }
@@ -101,7 +104,7 @@ struct PreviousSample {
 }
 
 pub(crate) fn process_birth(pid: u32) -> Option<u64> {
-    platform::process_sample(pid).map(|sample| sample.identity.started_at)
+    platform::process_birth(pid)
 }
 
 impl ResourceSampler {

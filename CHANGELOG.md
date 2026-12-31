@@ -2,6 +2,14 @@
 
 > 给老板看的白话流水账：每完成一个功能记一条，新条目在最上面。
 
+## 未发布：外部会话只读发现（任务 77，待验证）
+
+- 侧栏新增「外部会话」入口，命令面板也可打开同一只读面板；已有项目和运行会话时仍能查看本机外部 Claude Code / Codex 进程，只提供刷新与关闭，不接管、不输入、不 resume、不停止。
+- 后端只读命令 `list_external_sessions` 仅使用本机进程/OS API，不读取 CLI 历史、rollout 文件或外部配置，也不启动 shell、PowerShell、WMI、`tasklist`、`ps` 或 `lsof` 等外部命令。Windows 优先读取 ToolHelp、进程启动时间与只读 PEB/命令行，Linux 为 `/proc` best-effort，macOS 明确返回平台不支持。
+- 每项结果包含 PID、可执行文件、cwd、父 PID/启动时间/可验证父子关系、终端窗口或会话、启动时间、命令行显式给出的 session 标识与来源分类；本地 PTY、ACP、daemon 受管根仅在 PID 与操作系统启动时间均存在且完全一致时排除，后代也只沿每级父子启动时间完整且不倒退的父子链排除，时间缺失或 PID 复用时不隐藏。页面单独列明已排除来源。
+- 字段缺失、权限不足、PID 复用、父链倒置、无显式会话 ID、冲突 ID 或终端映射不可靠时均返回固定不可发现原因；CLI 历史、rollout 元数据与“最新 rollout”不能猜成当前存活会话。刷新不缓存旧 PID，多个外部会话稳定排序。
+- 新增可注入进程快照与受管身份的后端分类回归、前端只读/刷新/不可用原因与侧栏入口回归。本机未运行测试、构建、lint、格式、检查、安装或打包（含 `git diff --check`）；完整验证交由独立 PR 的 GitHub Actions，macOS 保持暂停，精确 head 结果待回填。
+
 ## 未发布：daemon 会话定时任务能力（任务 76，待验证）
 
 - 当前桌面进程内新建的 Claude Code、Codex、Agy daemon 会话会在调用 daemon 前获得既有 `ScheduleMcp` 定时任务能力。Claude/Codex 命令行只写 `AGENTTERM_SCHEDULE_TOKEN` 环境变量引用和本机 MCP 地址，不写令牌值；Agy 继续使用共享配置和按会话引用计数。任务 73/75 遗留的“daemon 会话不能使用 `schedule_task`”限制由此解除到当前桌面生命周期。
