@@ -1,6 +1,6 @@
 # daemon 会话定时任务能力生命周期（任务 76）
 
-- 状态：实现与文档已完成，独立 PR 待创建；精确 head 的 GitHub Actions 结果待回填。本任务不自行合并。
+- 状态：独立 [PR #259](https://github.com/SophiaData/AgentTerm/pull/259) 已创建；实现提交 `809398020135a45063aefa553554d7edfb730833`，文档回填后的精确 head GitHub Actions 结果待回填。本任务不自行合并。
 - 负责人：执行代理负责隔离工作树开发、提交、推送与创建 PR；主会话负责规划、审查和合并决策。
 - 分支与基线：`feat/task76-daemon-schedule-mcp-20261231`，基于 `origin/main` `7a4c07832766608b64270ba751b034ca475e5752`（任务 75 已合入）。
 - 修改前备份：`backups/task76-daemon-schedule-mcp-20261231/`，不提交。
