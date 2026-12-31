@@ -8,7 +8,8 @@
 - 关闭窗口只隐藏界面，后台会话继续运行。托盘菜单明确区分为“关闭窗口（会话继续运行）”和“结束全部会话并退出”，同时兼容旧 `hide-window` 菜单 ID。
 - `SessionManager::stop_all` 覆盖本地 PTY、ACP 与 daemon 会话。daemon 会话停止前核对当前 daemonId；只有本地已确认 `Exited` 可幂等忽略，`Running`、`StopFailed` 或 `Unknown` 遇到 `NOT_FOUND`、`SESSION_EXITED`、daemonId 变化、停止未确认或输出流失败都失败关闭，不把“当前 daemon 找不到”或“已被淘汰”当成原受管进程树已退出。
 - 任一会话未确认停止时，正常退出请求会取消退出并显示错误，最终系统退出路径也不会停止 daemon sidecar；只有全部会话确认停止后才停止受控任务、Scheduler 并释放 daemon。daemon 会话仍不注入 `schedule_task` MCP 参数、令牌或 Agy 配置，Scheduler、ACP 审批、远程/移动边界和旧本地/ACP 会话不迁移保持原样。
-- 回归覆盖默认/显式关闭解析、真实 daemon 子进程默认能力与显式关闭、默认门禁重附着、`stop_all` 成功、仅本地 `Exited` 幂等、`NOT_FOUND`/`SESSION_EXITED`/daemonId 变化/`StopFailed`/`Unknown` 失败关闭、退出状态机和托盘 ID/文案。本机未运行测试、构建、lint、格式、检查、安装或打包（含 `git diff --check`），完整验证交由独立 PR 的 GitHub Actions，macOS 保持暂停。
+- 修复 Windows daemon 会话恢复因 `\\?\` verbatim 前缀与历史项目根字符串形式不同而丢失 `cliSessionId`、自动恢复标签缺失的问题：恢复历史匹配、活跃历史覆盖判断和续接历史核对统一使用等价路径归一化，并补充 Windows verbatim 路径回归。Windows 安装态真实 Codex 0.180 验收夹具同时收窄为只放行带可信 `thread_title` 元数据、空工具、严格 `title` schema 和标题提示词的官方自动标题请求，其他未知 Responses 请求仍失败。
+- 回归覆盖默认/显式关闭解析、真实 daemon 子进程默认能力与显式关闭、默认门禁重附着、`stop_all` 成功、仅本地 `Exited` 幂等、`NOT_FOUND`/`SESSION_EXITED`/daemonId 变化/`StopFailed`/`Unknown` 失败关闭、退出状态机、托盘 ID/文案、Windows 等价路径恢复及 Codex 标题夹具正负向边界。本机未运行测试、构建、lint、格式、检查、安装或打包（含 `git diff --check`），完整验证交由独立 PR 的 GitHub Actions，macOS 保持暂停；`988a53c` 的 Project quality run `52869470298` 已通过，仅 Windows `Build packages` 和最终文档 head 结果待回填。
 
 ## 未发布：桌面重启后的 daemon 会话重附着（任务 74，待审核）
 
