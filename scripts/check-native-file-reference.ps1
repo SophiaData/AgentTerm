@@ -157,6 +157,46 @@ function Wait-TextContaining($window, [string] $text, [int] $seconds = 30) {
   throw "UIA text containing '$text' not found"
 }
 
+function Scroll-WorkbenchToTop($window) {
+  $nameCondition = New-Object System.Windows.Automation.PropertyCondition(
+    [System.Windows.Automation.AutomationElement]::NameProperty,
+    '任务工作台'
+  )
+  $matches = $window.FindAll(
+    [System.Windows.Automation.TreeScope]::Descendants,
+    $nameCondition
+  )
+  $walker = [System.Windows.Automation.TreeWalker]::RawViewWalker
+  foreach ($match in $matches) {
+    $element = $match
+    while ($element) {
+      $scroll = $null
+      if ($element.TryGetCurrentPattern(
+          [System.Windows.Automation.ScrollPattern]::Pattern,
+          [ref]$scroll
+        ) -and $scroll.Current.VerticallyScrollable) {
+        $scroll.SetScrollPercent(-1.0, 0.0)
+        Start-Sleep -Milliseconds 250
+        return
+      }
+      $element = $walker.GetParent($element)
+    }
+  }
+}
+
+function Wait-WorkbenchTextContaining($window, [string] $text, [int] $seconds = 30) {
+  $deadline = (Get-Date).AddSeconds($seconds)
+  do {
+    Scroll-WorkbenchToTop $window
+    try {
+      Wait-TextContaining $window $text 1
+      return
+    } catch {
+    }
+  } while ((Get-Date) -lt $deadline)
+  throw "UIA text containing '$text' not found"
+}
+
 function Wait-ButtonsContaining($window, [string] $text, [int] $count, [int] $seconds = 60) {
   $type = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)
   $deadline = (Get-Date).AddSeconds($seconds)
@@ -792,13 +832,13 @@ function Test-DataWorkbench($window) {
   Set-FormText $window '任务目标' 'Verify second project active task'
   Set-FormText $window '工作范围' 'Second project independent reserved work'
   Invoke-DataButton $window '保存任务计划'
-  Wait-TextContaining $window '当前 2/2 占用 · 0 项排队' 30
+  Wait-WorkbenchTextContaining $window '当前 2/2 占用 · 0 项排队' 30
   $secondTaskId = Get-ActiveTaskIdForProject $ledgerPath (Join-Path $data 'project-two')
   Write-Output 'Windows data workbench occupied two main slots for two different projects'
 
   Set-FormText $window '容量（1–64）' '1'
   Invoke-DataButton $window '保存容量'
-  Wait-TextContaining $window '新容量低于当前活动主任务数' 20
+  Wait-WorkbenchTextContaining $window '新容量低于当前活动主任务数' 20
   if ((Get-LedgerCapacity $ledgerPath) -ne 2) {
     throw 'Capacity below active count changed the task ledger'
   }
@@ -809,24 +849,24 @@ function Test-DataWorkbench($window) {
   Set-FormText $window '任务目标' 'Verify FIFO queued task one'
   Set-FormText $window '工作范围' 'Queued behind two active slots'
   Invoke-DataButton $window '保存任务计划'
-  Wait-TextContaining $window '当前 2/2 占用 · 1 项排队' 30
+  Wait-WorkbenchTextContaining $window '当前 2/2 占用 · 1 项排队' 30
   Invoke-DataButton $window '加入排队'
   [void] (Wait-Button $window '保存任务计划' 30)
   Select-ComboBoxOption $window '所属项目' 'project-two' 2 $true
   Set-FormText $window '任务目标' 'Verify FIFO queued task two'
   Set-FormText $window '工作范围' 'Second queued FIFO task'
   Invoke-DataButton $window '保存任务计划'
-  Wait-TextContaining $window '当前 2/2 占用 · 2 项排队' 30
+  Wait-WorkbenchTextContaining $window '当前 2/2 占用 · 2 项排队' 30
   Write-Output 'Windows data workbench retained two queued tasks in FIFO order while both slots were occupied'
 
   Set-FormText $window '容量（1–64）' '3'
   Invoke-DataButton $window '保存容量'
-  Wait-TextContaining $window '主任务容量已设为 3，当前 2 项运行、2 项排队。' 30
-  Wait-TextContaining $window '当前 2/3 占用 · 2 项排队' 20
+  Wait-WorkbenchTextContaining $window '主任务容量已设为 3，当前 2 项运行、2 项排队。' 30
+  Wait-WorkbenchTextContaining $window '当前 2/3 占用 · 2 项排队' 20
   Set-FormText $window '容量（1–64）' '2'
   Invoke-DataButton $window '保存容量'
-  Wait-TextContaining $window '主任务容量已设为 2，当前 2 项运行、2 项排队。' 30
-  Wait-TextContaining $window '当前 2/2 占用 · 2 项排队' 20
+  Wait-WorkbenchTextContaining $window '主任务容量已设为 2，当前 2 项运行、2 项排队。' 30
+  Wait-WorkbenchTextContaining $window '当前 2/2 占用 · 2 项排队' 20
   Write-Output 'Windows data workbench increasing capacity did not auto-promote the FIFO queue'
 
   Invoke-DataButton $window '会话：会话与 Worktree'
@@ -854,7 +894,7 @@ function Test-DataWorkbench($window) {
   Invoke-DataButton $window '看板：多 Worktree 看板'
   Wait-Text $window '任务工作台' 30
   Select-ActiveSlot $window $sourceTaskId 'Verify Teambition read-only query evidence'
-  Wait-TextContaining $window '当前 2/2 占用 · 2 项排队' 20
+  Wait-WorkbenchTextContaining $window '当前 2/2 占用 · 2 项排队' 20
 
   Set-FormText $window '查询范围' 'Constant expression'
   Set-FormText $window '只读 SQL' 'SELECT 1'
@@ -1059,16 +1099,16 @@ function Test-DataWorkbench($window) {
   Wait-Text $window '任务已确认完成并释放，可以安排下一项任务。' 30
   Write-Output "Windows $CliTool recorded manual completion and released the task"
 
-  Wait-TextContaining $window '当前 1/2 占用 · 2 项排队' 30
+  Wait-WorkbenchTextContaining $window '当前 1/2 占用 · 2 项排队' 30
   Select-ActiveSlot $window $secondTaskId 'Verify second project active task'
   [void] (Wait-Button $window '人工结束并释放任务' 180)
   Invoke-DataButton $window '人工结束并释放任务'
   [void] (Wait-Button $window '确认人工结束并释放' 20)
   Invoke-DataButton $window '确认人工结束并释放'
   Wait-TextContaining $window '已人工结束并释放任务；这不代表步骤或任务验收通过' 30
-  Wait-TextContaining $window '当前 0/2 占用 · 2 项排队' 30
+  Wait-WorkbenchTextContaining $window '当前 0/2 占用 · 2 项排队' 30
   Start-Sleep -Milliseconds 1500
-  Wait-TextContaining $window '当前 0/2 占用 · 2 项排队' 10
+  Wait-WorkbenchTextContaining $window '当前 0/2 占用 · 2 项排队' 10
   Write-Output 'Windows data workbench released both active project slots without auto-promoting the FIFO queue'
 
   Invoke-DataButton $window '补全计划并预留'
@@ -1076,19 +1116,19 @@ function Test-DataWorkbench($window) {
   Set-FormText $window '工作范围' 'Queue promotion explicit'
   Invoke-DataButton $window '补全并预留队首'
   Wait-Text $window '队首计划已核对并预留，尚未启动 CLI。' 45
-  Wait-TextContaining $window '当前 1/2 占用 · 1 项排队' 30
+  Wait-WorkbenchTextContaining $window '当前 1/2 占用 · 1 项排队' 30
   Write-Output 'Windows data workbench explicitly promoted exactly one FIFO item'
 
   Invoke-DataButton $window '取消这项任务'
   [void] (Wait-Button $window '确认取消任务' 20)
   Invoke-DataButton $window '确认取消任务'
   Wait-Text $window '任务已取消，计划和文件记录已保留。' 30
-  Wait-TextContaining $window '当前 0/2 占用 · 1 项排队' 30
+  Wait-WorkbenchTextContaining $window '当前 0/2 占用 · 1 项排队' 30
   Write-Output 'Windows data workbench cancelled the promoted task without auto-promoting the remaining FIFO item'
   Invoke-DataButton $window '取消排队'
   [void] (Wait-Button $window '确认取消排队' 20)
   Invoke-DataButton $window '确认取消排队'
-  Wait-TextContaining $window '当前 0/2 占用 · 0 项排队' 30
+  Wait-WorkbenchTextContaining $window '当前 0/2 占用 · 0 项排队' 30
   Wait-Text $window '当前没有排队任务。' 20
 
   Invoke-DataButton $window '查看历史'
@@ -1113,7 +1153,7 @@ function Verify-CapacityAfterRestart($desktop, $window) {
   if ((Get-LedgerCapacity $ledgerPath) -ne 2) {
     throw 'Restarted desktop ledger capacity was not 2'
   }
-  Wait-TextContaining $window '当前 0/2 占用 · 0 项排队' 20
+  Wait-WorkbenchTextContaining $window '当前 0/2 占用 · 0 项排队' 20
   Wait-Text $window '可以安排新任务' 20
   Write-Output 'Windows installed desktop kept main-task capacity 2 after restart'
 }
