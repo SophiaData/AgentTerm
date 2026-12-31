@@ -716,7 +716,7 @@ function Test-CapacityControl($window, [string] $LedgerPath) {
   }
   Set-FormText $window '容量（1–64）' '2'
   Invoke-DataButton $window '保存容量'
-  Wait-TextContaining $window '主任务容量已设为 2' 30
+  Wait-WorkbenchTextContaining $window '主任务容量已设为 2' 30
   $deadline = (Get-Date).AddSeconds(15)
   do {
     $capacity = Get-LedgerCapacity $LedgerPath
