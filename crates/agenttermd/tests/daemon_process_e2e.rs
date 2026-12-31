@@ -211,12 +211,7 @@ fn wait_for_schedule_fixture_output(
             json!({"sessionId": session_id}),
         );
         let bytes = decode_base64(&snapshot);
-        answer_pty_terminal_queries_in_bytes(
-            client,
-            session_id,
-            &bytes,
-            terminal_queries_answered,
-        );
+        answer_pty_terminal_queries_in_bytes(client, session_id, &bytes, terminal_queries_answered);
         let output = String::from_utf8_lossy(&bytes).into_owned();
         if output.contains(marker) {
             return output;
