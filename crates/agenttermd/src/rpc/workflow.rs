@@ -424,19 +424,11 @@ impl BoardService {
                 }
             }
         } else {
-            let (occupied, already_active) =
-                self.execute(None, ChangeKind::None, |_| Vec::new(), {
-                    let task_id = task_id.clone();
-                    let issue_id = request.issue_id.clone();
-                    move |repository| {
-                        let occupied = repository.workflow_task_occupied(&task_id)?;
-                        let (_, already_active) = repository.workflow_dispatch_counts(&issue_id)?;
-                        Ok((occupied, already_active))
-                    }
-                })?;
-            let newly_claimed = if already_active {
-                None
-            } else if occupied {
+            let occupied = self.execute(None, ChangeKind::None, |_| Vec::new(), {
+                let task_id = task_id.clone();
+                move |repository| repository.workflow_task_occupied(&task_id)
+            })?;
+            let newly_claimed = if occupied {
                 let _ = self.ensure_workflow_main_slot(&task_id, &project_id)?;
                 None
             } else {
@@ -456,9 +448,7 @@ impl BoardService {
                     if let Some(claimed) = &newly_claimed {
                         self.complete_workflow_claim(claimed)?;
                     }
-                    if result.created {
-                        self.reconcile_workflow_task_slot_locked(&task_id)?;
-                    }
+                    self.reconcile_workflow_task_slot_locked(&task_id)?;
                     result
                 }
                 Err(error) => {

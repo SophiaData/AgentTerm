@@ -2244,6 +2244,8 @@ fn workflow_dispatch_counts_active_runs_beyond_the_bounded_snapshot_window() {
             .code,
         protocol::ERR_LIMIT_EXCEEDED
     );
+    // Admit a second main slot before creating the visible active task via RPC.
+    board.set_max_concurrent_workers(2);
 
     // A visible RUNNING run brings the bounded snapshot to its cap, while the
     // same-issue active run is still only visible to the full-store counts.
@@ -2270,27 +2272,18 @@ fn workflow_dispatch_counts_active_runs_beyond_the_bounded_snapshot_window() {
             archived: false,
         })
         .unwrap();
-    let visible = board
-        .repository
-        .lock()
-        .unwrap()
-        .dispatch_workflow(&WorkflowDispatch {
-            run_id: "run-dispatch-visible".into(),
-            issue_id: "issue-dispatch-visible".into(),
-            task_id: visible_task_id.into(),
-            worktree_id: visible_worktree_id.into(),
-            daemon_instance_id: "daemon-test".into(),
-            budgets: agentterm_core::automation::WorkflowBudgets::default(),
-            initial_instruction: None,
-            verification_argv: Vec::new(),
-            coder_cli: None,
-            reviewer_cli: None,
-            child_pid: None,
-            child_start_ts: None,
-            now: base_now + 207 * 40_000,
-        })
-        .unwrap();
-    assert!(visible.created);
+    let visible = board_request(
+        &board,
+        protocol::WORKFLOW_DISPATCH,
+        dispatch_request(
+            "issue-dispatch-visible",
+            visible_task_id,
+            visible_worktree_id,
+            base_now + 207 * 40_000,
+        ),
+    );
+    assert!(visible.error.is_none(), "{:?}", visible.error);
+    assert_eq!(visible.result.unwrap()["value"]["created"], true);
     let window = board.list_bot_comms(BotCommsQuery::default()).unwrap();
     assert_eq!(window.runs.len(), 200);
     assert!(window.runs.iter().all(|run| run.id != hidden_run_id));
