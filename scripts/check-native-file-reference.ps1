@@ -188,42 +188,12 @@ function Get-WorkbenchScrollPattern($window) {
   return $null
 }
 
-function Scroll-WorkbenchToTop($window) {
-  $scroll = Get-WorkbenchScrollPattern $window
-  if ($null -ne $scroll) {
-    $scroll.SetScrollPercent(-1.0, 0.0)
-    Start-Sleep -Milliseconds 250
-  }
-}
-
 function Scroll-WorkbenchToBottom($window) {
   $scroll = Get-WorkbenchScrollPattern $window
   if ($null -ne $scroll) {
     $scroll.SetScrollPercent(-1.0, 100.0)
     Start-Sleep -Milliseconds 250
   }
-}
-
-function Get-WorkbenchScrollState($window) {
-  $scroll = Get-WorkbenchScrollPattern $window
-  if ($null -eq $scroll) { return $null }
-  try {
-    return [pscustomobject]@{
-      VerticalPercent = [double] $scroll.Current.VerticalScrollPercent
-    }
-  } catch [System.Windows.Automation.ElementNotAvailableException] {
-    return $null
-  }
-}
-
-function Restore-WorkbenchScroll($window, $state) {
-  if ($null -eq $state) { return }
-  $verticalPercent = [double] $state.VerticalPercent
-  if ($verticalPercent -lt 0.0 -or $verticalPercent -gt 100.0) { return }
-  $scroll = Get-WorkbenchScrollPattern $window
-  if ($null -eq $scroll) { return }
-  $scroll.SetScrollPercent(-1.0, $verticalPercent)
-  Start-Sleep -Milliseconds 250
 }
 
 function Test-ElementVisibleInWindow($window, $element) {
@@ -449,41 +419,22 @@ function Get-WorkbenchTimeoutTextNames($window) {
 
 function Wait-WorkbenchTextContaining($window, [string] $text, [int] $seconds = 30) {
   $deadline = (Get-Date).AddSeconds($seconds)
-  $scrollAfter = (Get-Date).AddSeconds([Math]::Min(2, $seconds))
-  $scrolled = $false
-  $originalScroll = Get-WorkbenchScrollState $window
   do {
     $documentText = Get-UiaDocumentText $window
     if ($null -ne $documentText) {
-      if ($documentText.Contains($text)) {
-        if ($scrolled) { Restore-WorkbenchScroll $window $originalScroll }
-        return
-      }
+      if ($documentText.Contains($text)) { return }
     } else {
       try {
         Wait-TextContaining $window $text 1
-        if ($scrolled) { Restore-WorkbenchScroll $window $originalScroll }
         return
       } catch {
       }
-    }
-    if (-not $scrolled -and (Get-Date) -ge $scrollAfter) {
-      if ($null -eq $originalScroll) { $originalScroll = Get-WorkbenchScrollState $window }
-      Scroll-WorkbenchToTop $window
-      $scrolled = $true
     }
     Start-Sleep -Milliseconds 250
   } while ((Get-Date) -lt $deadline)
   $names = @(Get-WorkbenchTimeoutTextNames $window)
   Write-Output ("UIA workbench timeout text: expected='{0}'; names={1}" -f $text, ($names -join ' | '))
   Write-Output (Get-LedgerStateDiagnostic)
-  if ($scrolled) {
-    try {
-      Restore-WorkbenchScroll $window $originalScroll
-    } catch {
-      Write-Output ("Workbench scroll restore failed after timeout: {0}" -f $_.Exception.GetType().Name)
-    }
-  }
   throw "UIA text containing '$text' not found"
 }
 
@@ -551,6 +502,34 @@ function Click-DataButtonOnce($window, [string] $name) {
     Start-Sleep -Milliseconds 200
   } while ((Get-Date) -lt $deadline)
   throw "Data workbench button could not be clicked after layout settled: $name"
+}
+
+function Focus-FormField($window, [string] $name) {
+  $field = Find-FormField $window $name
+  $scroll = $null
+  if ($field.TryGetCurrentPattern([System.Windows.Automation.ScrollItemPattern]::Pattern, [ref]$scroll)) {
+    $scroll.ScrollIntoView()
+  }
+  $deadline = (Get-Date).AddSeconds(8)
+  do {
+    if ([ProbeWindow]::GetForegroundWindow() -ne $desktop.MainWindowHandle) {
+      [void] [ProbeWindow]::SetForegroundWindow($desktop.MainWindowHandle)
+    }
+    $point = New-Object System.Windows.Point
+    if ($field.TryGetClickablePoint([ref]$point)) {
+      [void] [ProbeWindow]::ClickWithinWindow($desktop.MainWindowHandle, [int]$point.X, [int]$point.Y)
+    }
+    Start-Sleep -Milliseconds 250
+    $focused = [System.Windows.Automation.AutomationElement]::FocusedElement
+    $focusedType = $focused.Current.ControlType
+    if ([ProbeWindow]::GetForegroundWindow() -eq $desktop.MainWindowHandle -and
+        ($focusedType -eq [System.Windows.Automation.ControlType]::Edit -or
+          $focusedType -eq [System.Windows.Automation.ControlType]::Spinner) -and
+        $focused.Current.Name.Trim() -eq $name) { return }
+    if ((Get-Date) -ge $deadline) {
+      throw "Form field did not retain focus: $name. Focused: $($focused.Current.ControlType.ProgrammaticName) $($focused.Current.Name)"
+    }
+  } while ($true)
 }
 
 function Set-FormText($window, [string] $name, [string] $value) {
@@ -755,7 +734,7 @@ function Select-ProjectByKeyboard($window, [string] $expected, [int] $optionInde
   if (Test-ComboBoxSelection (Get-ComboBoxSelection $combo) $expected $true) { return }
   [void] [ProbeWindow]::SetForegroundWindow($desktop.MainWindowHandle)
   Start-Sleep -Milliseconds 250
-  Set-FormText $window '任务目标' ''
+  Focus-FormField $window '任务目标'
   [System.Windows.Forms.SendKeys]::SendWait('+{TAB}')
   Start-Sleep -Milliseconds 200
   [System.Windows.Forms.SendKeys]::SendWait('+{TAB}')
@@ -1106,7 +1085,9 @@ function Get-ActiveSlotToggleState($button) {
 
 function Test-ActiveTaskConfirmed($window, [string] $Goal) {
   $activeTaskPattern = (
-    '当前任务\s*' + [System.Text.RegularExpressions.Regex]::Escape($Goal)
+    '(?m)^[ \t]*当前任务[ \t]*(?:\r?\n[ \t]*|[ \t]*)' +
+    [System.Text.RegularExpressions.Regex]::Escape($Goal) +
+    '[ \t]*(?=\r?\n|$)'
   )
   foreach ($documentText in @(Get-UiaDocumentTexts $window)) {
     if ($documentText -and
