@@ -23,6 +23,14 @@ use std::sync::Mutex;
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+const WORKBENCH_SELECTION_CHANGED: &str = "任务状态已变化，请刷新";
+const WORKBENCH_SELECTION_RETRIES: usize = 2;
+
+enum WorkbenchSelectionUpdate {
+    Stable,
+    PhaseChanged,
+}
+
 pub struct TaskLedgerState {
     pub(super) path: Mutex<Option<PathBuf>>,
     workflow_database: Mutex<Option<PathBuf>>,
@@ -579,8 +587,25 @@ impl TaskLedgerState {
         &self,
         selected_task_id: Option<&str>,
     ) -> Result<WorkbenchView, String> {
+        for retry in 0..=WORKBENCH_SELECTION_RETRIES {
+            let retryable = retry < WORKBENCH_SELECTION_RETRIES;
+            match self.workbench_selected_once(selected_task_id) {
+                Ok(view) => return Ok(view),
+                Err(error) if retryable && error == WORKBENCH_SELECTION_CHANGED => {
+                    continue;
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        unreachable!("bounded workbench selection retry always returns")
+    }
+
+    fn workbench_selected_once(
+        &self,
+        selected_task_id: Option<&str>,
+    ) -> Result<WorkbenchView, String> {
         let ledger = self.ledger()?;
-        let queue_snapshot = ledger.queue_snapshot().map_err(|error| error.to_string())?;
+        let queue_snapshot = Self::read_workbench_queue_snapshot(&ledger)?;
         #[cfg(test)]
         self.run_after_workbench_queue_read();
         let selected_slot = self
@@ -628,7 +653,7 @@ impl TaskLedgerState {
         };
         // Never combine an old document with a changed selected task. Other
         // slots may advance independently and only refresh their own summary.
-        let queue_snapshot = ledger.queue_snapshot().map_err(|error| error.to_string())?;
+        let queue_snapshot = Self::read_workbench_queue_snapshot(&ledger)?;
         let latest_selected_slot = selected_slot
             .as_ref()
             .and_then(|slot| {
@@ -638,10 +663,15 @@ impl TaskLedgerState {
                     .find(|current| current.task.task_id == slot.task.task_id)
             })
             .cloned();
-        if latest_selected_slot != selected_slot
-            || (selected_slot.is_none() && !queue_snapshot.active_tasks.is_empty())
-        {
-            return Err("任务状态已变化，请刷新".into());
+        match Self::workbench_selection_update(
+            selected_slot.as_ref(),
+            latest_selected_slot.as_ref(),
+            &queue_snapshot,
+        )? {
+            WorkbenchSelectionUpdate::Stable => {}
+            WorkbenchSelectionUpdate::PhaseChanged => {
+                return Err(WORKBENCH_SELECTION_CHANGED.into());
+            }
         }
         if let (Some(snapshot), Some(slot)) = (&mut snapshot, latest_selected_slot.as_ref()) {
             snapshot.revision = queue_snapshot.revision;
@@ -752,6 +782,45 @@ impl TaskLedgerState {
             all_processes_exited,
             external_receipt_reconciliation,
         })
+    }
+
+    fn workbench_selection_update(
+        selected_slot: Option<&ActiveTaskSlot>,
+        latest_selected_slot: Option<&ActiveTaskSlot>,
+        queue_snapshot: &QueueSnapshot,
+    ) -> Result<WorkbenchSelectionUpdate, String> {
+        let Some(selected_slot) = selected_slot else {
+            return if queue_snapshot.active_tasks.is_empty() {
+                Ok(WorkbenchSelectionUpdate::Stable)
+            } else {
+                Err("任务状态已变化，请刷新".into())
+            };
+        };
+        let latest = latest_selected_slot.ok_or_else(|| "任务状态已变化，请刷新".to_string())?;
+        if selected_slot.task.task_id != latest.task.task_id
+            || selected_slot.task.project_id != latest.task.project_id
+            || selected_slot.task.owner_id != latest.task.owner_id
+            || selected_slot.generation != latest.generation
+        {
+            return Err("任务状态已变化，请刷新".into());
+        }
+        if selected_slot.task.phase != latest.task.phase {
+            return Ok(WorkbenchSelectionUpdate::PhaseChanged);
+        }
+        Ok(WorkbenchSelectionUpdate::Stable)
+    }
+
+    fn read_workbench_queue_snapshot(ledger: &Ledger) -> Result<QueueSnapshot, String> {
+        for retry in 0..=8 {
+            match ledger.queue_snapshot() {
+                Ok(snapshot) => return Ok(snapshot),
+                Err(LedgerError::LockUnavailable) if retry < 8 => {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                Err(error) => return Err(error.to_string()),
+            }
+        }
+        unreachable!("bounded ledger lock retry always returns")
     }
 
     pub(super) fn resume_after_recovery(

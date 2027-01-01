@@ -4900,8 +4900,15 @@ fn workbench_selected_returns_exact_task_details_for_multiple_active_slots() {
             )
             .unwrap();
     });
-    let error = state.workbench_selected(Some(&first_task)).unwrap_err();
-    assert!(error.contains("任务状态已变化"), "{error}");
+    let after_target_advance = state.workbench_selected(Some(&first_task)).unwrap();
+    assert_eq!(
+        after_target_advance.selected_task_id.as_deref(),
+        Some(first_task.as_str())
+    );
+    assert_eq!(
+        after_target_advance.ledger.active.as_ref().unwrap().phase,
+        "running"
+    );
 
     let second_view = state.workbench_selected(Some(&second_task)).unwrap();
     assert_eq!(
@@ -4916,6 +4923,39 @@ fn workbench_selected_returns_exact_task_details_for_multiple_active_slots() {
         second_view.document.as_ref().unwrap().plan.project_id,
         second_project
     );
+}
+
+#[test]
+fn workbench_selected_rejects_replaced_generation_after_first_read() {
+    let (_fixture, state, projects, project) = configured();
+    let created = state
+        .create_task(&projects, input(project.clone()))
+        .unwrap();
+    let active = created.ledger.active.unwrap();
+    let task_id = active.task_id;
+    let generation = active.generation;
+    let ledger_path = state.path.lock().unwrap().clone().unwrap();
+    let hook_ledger = Ledger::at(&ledger_path).unwrap();
+    let hook_project = project.clone();
+    let hook_task = task_id.clone();
+    let hook_owner = state.owner_id.clone();
+    state.after_workbench_queue_read_for_test(move || {
+        let revision = hook_ledger.queue_snapshot().unwrap().revision;
+        hook_ledger
+            .cancel_reservation_exact(
+                &hook_project,
+                &hook_owner,
+                &hook_task,
+                generation,
+                revision,
+            )
+            .unwrap();
+        hook_ledger
+            .claim(&hook_task, &hook_project, &hook_owner)
+            .unwrap();
+    });
+    let error = state.workbench_selected(Some(&task_id)).unwrap_err();
+    assert!(error.contains("任务状态已变化"), "{error}");
 }
 
 #[test]
