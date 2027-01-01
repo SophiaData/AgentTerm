@@ -726,12 +726,31 @@ function Ensure-ReportFormOpen($window) {
   [void] (Find-FormField $window '人工排查结论' 20)
 }
 
+function Read-LedgerLines {
+  param(
+    [string] $LedgerPath,
+    [int] $Tail = 0
+  )
+  $maxAttempts = 20
+  for ($attempt = 1; $attempt -le $maxAttempts; $attempt++) {
+    try {
+      if ($Tail -gt 0) {
+        return @(Get-Content -LiteralPath $LedgerPath -Tail $Tail -ErrorAction Stop)
+      }
+      return @(Get-Content -LiteralPath $LedgerPath -ErrorAction Stop)
+    } catch [System.IO.IOException] {
+      if ($attempt -eq $maxAttempts) { throw }
+      Start-Sleep -Milliseconds 50
+    }
+  }
+}
+
 function Get-LedgerTailField {
   param(
     [string] $LedgerPath,
     [int] $Index
   )
-  $tail = [string] (Get-Content -LiteralPath $LedgerPath -Tail 1)
+  $tail = [string] (Read-LedgerLines -LedgerPath $LedgerPath -Tail 1)
   $fields = $tail -split "`t"
   if ($fields.Count -le $Index) {
     throw "Task ledger tail did not have field index $Index"
@@ -740,7 +759,7 @@ function Get-LedgerTailField {
 }
 
 function Get-LedgerCapacity($LedgerPath) {
-  $lines = @(Get-Content -LiteralPath $LedgerPath)
+  $lines = @(Read-LedgerLines -LedgerPath $LedgerPath)
   if ($lines.Count -le 1) { return 1 }
   $fields = ([string] $lines[-1]) -split "`t"
   if ($fields.Count -gt 3 -and $fields[0] -eq 'v3') {
@@ -758,7 +777,7 @@ function ConvertFrom-LedgerField([string] $Value) {
 }
 
 function Get-ActiveSlots($LedgerPath) {
-  $lines = @(Get-Content -LiteralPath $LedgerPath)
+  $lines = @(Read-LedgerLines -LedgerPath $LedgerPath)
   if ($lines.Count -le 1) { return @() }
   $fields = ([string] $lines[-1]) -split "`t"
   if ($fields.Count -ne 7 -or $fields[0] -ne 'v3' -or [string]::IsNullOrEmpty($fields[4])) {
@@ -1465,7 +1484,7 @@ function Test-DataWorkbench($window) {
   [void] (Wait-SessionTabs $window 1)
   Invoke-Button (Wait-Button $window 'project-two' 30)
   Wait-TextContaining $window '在 project-two 中打开 Agent' 20
-  Invoke-Button (Wait-Button $window $cliLauncher 45 $true)
+  Click-DataButtonOnce $window $cliLauncher
   [void] (Wait-SessionTabs $window 2)
   [void] (Wait-SelectedSessionTab $window 1 2)
   Invoke-DataButton $window '看板：多 Worktree 看板'
@@ -1627,7 +1646,7 @@ function Test-DataWorkbench($window) {
   Invoke-DataButton $window '提交回复并重试当前步骤'
   [void] (Wait-Button $window '确认完成并释放任务' 180)
   Wait-TextContaining $window '最终审查已回报，等待人工核对' 30
-  $ledgerTail = [string] (Get-Content -LiteralPath $ledgerPath -Tail 1)
+  $ledgerTail = [string] (Read-LedgerLines -LedgerPath $ledgerPath -Tail 1)
   $ledgerTailFields = $ledgerTail -split "`t"
   $ledgerPhase = $null
   if ($ledgerTailFields[0] -eq 'v3') {
