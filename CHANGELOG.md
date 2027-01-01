@@ -4,13 +4,9 @@
 
 ## 未发布：跨项目多槽主任务产品化（任务 79，PR #262 代码验证通过、未合并）
 
-- 主任务工作台新增独立于项目或会话的容量入口，默认 1、合法范围 1..=64；daemon 新增本机 `mainTask.capacity` / `mainTask.setCapacity` revision CAS RPC，Tauri 只转发本机命令，不扩大远程或移动白名单。容量低于 active 数、0/65 或未知 revision 都被拒绝。
-- 主任务账本 v3 继续作为唯一容量、FIFO 和 active 来源。受管 workflow regular run 与 parallel group 通过共享账本占槽并逐条精确释放，SQLite `workflow_queue` 只保存投影载荷；容量增加或槽位释放不自动提升，用户只能通过对应入口显式晋升队首一项，工作流投影与来源任务不能借普通队列入口保留不同身份。
-- `DispatchRuntime` 改为按任务键登记，不同项目任务可在容量内并行，同一任务不能并发；relay/recovery/team 使用带 `project_id` 的精确票据。`WorkbenchView` 返回完整 active 列表、容量、队列数和选中任务独立详情，不再用单个 active 表示全部状态。
-- 多槽并发补丁修复团队内部 phase 的精确 CAS、dispatch 按选中槽精确激活、账本 phase/共享快照的 `LockUnavailable` 有界重试，以及工作台选中任务同 generation 正常 phase 变化重试且身份变化拒绝。
-- Teambition 来源预留移除按全局工作流队列、并行组和受管 workflow 直接拒绝的旧准入，并删除 `workflowAdmission` 在 Rust 快照、TS 类型与前端中的旧权威。来源状态、执行占用、任务与 worktree 写者租约、依赖终审和当前任务自身并行组检查继续保留；同项目写冲突仍由 Worktree/写者租约阻断，手动终端、外部作业和普通自由文本定时任务不进入主任务账本。
-- Windows 安装态验收以 `max-parallel: 1` 的独立 fresh runner 矩阵分别运行 Claude 与 Codex，保留双项目并发、双会话、容量 0/65/低于 active 数拒绝、重启后容量 2 持久化、两个项目同时占槽、双 planner barrier、两路独立推进、来源任务人工完成、第二项目任务人工结束、释放后 FIFO 不自动提升、显式晋升恰好一项、队列清空与全部硬断言。容量摘要提供完整 `aria-label`，FIFO 确认和关联会话使用真实坐标点击。验收只使用合成数据和本地回环，不访问真实账号、凭据或业务数据。
-- 本机按约束未运行测试、构建、安装、lint、格式或打包；执行过程中曾两次误运行只读 `git diff --check`，均无输出且均不作为验证证据。精确代码 head `7a008b3a24f9a5b7007d28dc11a270650e15840c` 的 Project quality run `53134544234` 与仅 Windows Build packages run `53135675041` 均成功，desktop、windows-codex-reference、windows-data-workbench (claude) 与 windows-data-workbench (codex) 全部通过；macOS 暂停，TUI、publish-prerelease 与 publish-npm 跳过，未发布 npm 或 Release。文档回填 head 由后续 PR CI 再验证，[PR #262](https://github.com/SophiaData/AgentTerm/pull/262) 未合并。
+- 主任务工作台支持独立于项目或会话设置容量 `1..=64`，展示多个并行任务和队列。不同项目任务可在容量内并行，同一任务不可并发；容量增加或槽位释放不自动提升，用户需显式补全并晋升队首一项。
+- 受管 workflow、Autopilot 与 Teambition 来源计划共用同一容量与 FIFO，保留同项目 Worktree/写者租约、来源准入和当前任务并行组检查；手动终端、外部作业和普通自由文本定时任务不进入主任务账本。
+- Windows 安装态已验证容量边界、重启持久化、多项目并行、双会话派发、人工完成或结束和显式队列晋升。当前代码验证通过，未合并、未发布；完整实现、验证证据与边界见[任务 79 交接](docs/handoffs/task-79.md)。
 
 ## 未发布：主任务账本多槽与容量核心（任务 78，验证通过、未合并）
 
