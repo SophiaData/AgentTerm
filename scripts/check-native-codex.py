@@ -3057,13 +3057,22 @@ def check_desktop_data():
     if os.name != "nt" or os.getenv("RUNNER_ENVIRONMENT") != "github-hosted":
         raise RuntimeError("Native data probe requires an isolated GitHub-hosted Windows runner")
     claude_bin, codex_bin = desktop_team_binaries()
+    selected_cli = os.getenv("AGENTTERM_DESKTOP_DATA_CLI", "").strip()
+    if selected_cli:
+        if selected_cli not in ("claude", "codex"):
+            raise RuntimeError(
+                f"Unsupported AGENTTERM_DESKTOP_DATA_CLI: {selected_cli}"
+            )
+        desktop_data_clis = (selected_cli,)
+    else:
+        desktop_data_clis = ("claude", "codex")
     with tempfile.TemporaryDirectory(prefix="at-data-", dir=os.environ["RUNNER_TEMP"]) as temporary:
         base_root = Path(temporary).resolve()
         with ThreadingHTTPServer(("127.0.0.1", 8001), DesktopDataGatewayFixture) as gateway:
             gateway_thread = Thread(target=gateway.serve_forever)
             gateway_thread.start()
             try:
-                for cli_name in ("claude", "codex"):
+                for cli_name in desktop_data_clis:
                     gateway.submissions, gateway.polls, gateway.rejected = 0, 0, 0
                     gateway.model_ddl = []
                     check_desktop_data_for_cli(
@@ -3077,7 +3086,7 @@ def check_desktop_data():
             finally:
                 gateway.shutdown()
                 gateway_thread.join()
-        for cli_name in ("claude", "codex"):
+        for cli_name in desktop_data_clis:
             ledger_path = base_root / cli_name / "agentterm-main-task-ledger.log"
             lines = ledger_path.read_text(encoding="utf-8").splitlines()
             header_version = parse_ledger_header(lines[0])

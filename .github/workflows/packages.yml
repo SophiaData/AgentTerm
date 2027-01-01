@@ -513,6 +513,12 @@ jobs:
     needs: [desktop, windows-codex-reference]
     runs-on: windows-latest
     timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        cli: [claude, codex]
+    name: windows-data-workbench (${{ matrix.cli }})
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
@@ -529,7 +535,7 @@ jobs:
           $setup = Start-Process -FilePath $installers[0].FullName -ArgumentList "/S /D=$install" -WindowStyle Hidden -Wait -PassThru
           if ($setup.ExitCode -ne 0) { throw "NSIS failed with exit code $($setup.ExitCode)" }
           "AGENTTERM_NATIVE_ACCEPTANCE_EXE=$(Join-Path $install 'agentterm.exe')" >> $env:GITHUB_ENV
-      - name: Install official Claude Code and Codex CLIs for data workbench
+      - name: Install official Claude Code and Codex CLIs for data workbench (${{ matrix.cli }})
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -547,9 +553,11 @@ jobs:
           if ($codexVersion -notmatch '0\.180\.0') { throw 'Codex CLI version did not match 0.180.0' }
           "AGENTTERM_TEAM_CLAUDE_BIN=$claude" >> $env:GITHUB_ENV
           "AGENTTERM_TEAM_CODEX_BIN=$codex" >> $env:GITHUB_ENV
-      - name: Verify installed Windows data workbench
+      - name: Verify installed Windows data workbench (${{ matrix.cli }})
         shell: pwsh
         timeout-minutes: 20
+        env:
+          AGENTTERM_DESKTOP_DATA_CLI: ${{ matrix.cli }}
         run: python scripts/check-native-codex.py --desktop-data
 
   publish-npm:
