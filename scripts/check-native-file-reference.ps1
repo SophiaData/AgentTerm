@@ -229,6 +229,35 @@ function Get-UiaDocumentText($window) {
   return $null
 }
 
+function Get-UiaDocumentTexts($window) {
+  $texts = @()
+  $candidates = @($window)
+  $documentType = New-Object System.Windows.Automation.PropertyCondition(
+    [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+    [System.Windows.Automation.ControlType]::Document
+  )
+  $candidates += @($window.FindAll(
+    [System.Windows.Automation.TreeScope]::Descendants,
+    $documentType
+  ))
+  foreach ($candidate in $candidates) {
+    $pattern = $null
+    if ($candidate.TryGetCurrentPattern(
+        [System.Windows.Automation.TextPattern]::Pattern,
+        [ref]$pattern
+      )) {
+      try {
+        $documentText = $pattern.DocumentRange.GetText(-1)
+        if ($documentText -and -not ($texts -contains $documentText)) {
+          $texts += $documentText
+        }
+      } catch [System.Windows.Automation.ElementNotAvailableException] {
+      }
+    }
+  }
+  return $texts
+}
+
 function Wait-WorkbenchTextContaining($window, [string] $text, [int] $seconds = 30) {
   $deadline = (Get-Date).AddSeconds($seconds)
   $scrollAfter = (Get-Date).AddSeconds([Math]::Min(2, $seconds))
@@ -766,54 +795,321 @@ function Get-ActiveTaskIdForProject($LedgerPath, [string] $ProjectPath, [int] $S
   throw "No active task was found for project: $ProjectPath"
 }
 
+function Get-ActiveSlotButtons($window, [string] $TaskId) {
+  $prefix = "$TaskId · "
+  $matchedButtons = @()
+  $type = New-Object System.Windows.Automation.PropertyCondition(
+    [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+    [System.Windows.Automation.ControlType]::Button
+  )
+  $buttons = $window.FindAll(
+    [System.Windows.Automation.TreeScope]::Descendants,
+    $type
+  )
+  foreach ($button in $buttons) {
+    try {
+      $name = [string] $button.Current.Name
+      if ($name -eq $TaskId -or
+          $name.StartsWith(
+            $prefix,
+            [System.StringComparison]::Ordinal
+          )) {
+        $matchedButtons += $button
+      }
+    } catch [System.Windows.Automation.ElementNotAvailableException] {
+    }
+  }
+  return $matchedButtons
+}
+
+function Find-ActiveSlotButton($window, [string] $TaskId) {
+  $buttons = @(Get-ActiveSlotButtons $window $TaskId)
+  if ($buttons.Count -eq 0) { return $null }
+  return $buttons[0]
+}
+
+function Get-ActiveSlotToggleState($button) {
+  if ($null -eq $button) { return $null }
+  $toggle = $null
+  if ($button.TryGetCurrentPattern(
+      [System.Windows.Automation.TogglePattern]::Pattern,
+      [ref]$toggle
+    )) {
+    try {
+      return $toggle.Current.ToggleState
+    } catch [System.Windows.Automation.ElementNotAvailableException] {
+    }
+  }
+  return $null
+}
+
+function Test-ActiveTaskConfirmed($window, [string] $Goal) {
+  $activeTaskPattern = (
+    '当前任务\s*' + [System.Text.RegularExpressions.Regex]::Escape($Goal)
+  )
+  foreach ($documentText in @(Get-UiaDocumentTexts $window)) {
+    if ($documentText -and
+        [System.Text.RegularExpressions.Regex]::IsMatch(
+          $documentText,
+          $activeTaskPattern
+        )) {
+      return $true
+    }
+  }
+  return $false
+}
+
+function Get-ActiveSlotButtonDiagnostic($window, [string] $TaskId) {
+  try {
+    $buttons = @(Get-ActiveSlotButtons $window $TaskId)
+  } catch {
+    return "UIA enum error: $($_.Exception.Message)"
+  }
+  if ($buttons.Count -eq 0) {
+    return 'button=<not found in UIA tree>'
+  }
+  $states = @()
+  foreach ($button in $buttons) {
+    try {
+      $name = [string] $button.Current.Name
+      $enabled = [string] $button.Current.IsEnabled
+      $offscreen = [string] $button.Current.IsOffscreen
+      $toggleState = Get-ActiveSlotToggleState $button
+      $toggle = if ($null -eq $toggleState) {
+        '<unsupported>'
+      } else {
+        $toggleState.ToString()
+      }
+      $states += (
+        "name='$name' enabled=$enabled toggle=$toggle offscreen=$offscreen"
+      )
+    } catch {
+      $states += 'element=<unavailable>'
+    }
+  }
+  return ($states -join '; ')
+}
+
+function Get-ActiveSlotScrollDiagnostic($window) {
+  try {
+    $scroll = Get-WorkbenchScrollPattern $window
+  } catch {
+    return "lookup error: $($_.Exception.Message)"
+  }
+  if ($null -eq $scroll) {
+    return 'found=false'
+  }
+  try {
+    $percent = $scroll.Current.VerticalScrollPercent
+    $vertical = $scroll.Current.VerticallyScrollable
+    $percentText = $percent.ToString(
+      'F2',
+      [System.Globalization.CultureInfo]::InvariantCulture
+    )
+    return "found=true verticallyScrollable=$vertical verticalScrollPercent=$percentText"
+  } catch {
+    return 'found=true verticalScrollPercent=<unavailable>'
+  }
+}
+
+function Get-ActiveTaskTextSummary($window) {
+  $texts = @(Get-UiaDocumentTexts $window)
+  $snippets = @()
+  foreach ($documentText in $texts) {
+    if (-not $documentText) { continue }
+    $found = [System.Text.RegularExpressions.Regex]::Matches(
+      $documentText,
+      '当前任务[\s\S]{0,220}'
+    )
+    foreach ($match in $found) {
+      $snippet = ($match.Value -replace '\s+', ' ').Trim()
+      if ($snippet) {
+        if ($snippet.Length -gt 240) {
+          $snippet = $snippet.Substring(0, 240)
+        }
+        $snippets += $snippet
+      }
+    }
+  }
+  $summary = @($snippets | Select-Object -Unique | Select-Object -First 3)
+  if ($summary.Count -eq 0) {
+    foreach ($documentText in $texts) {
+      if ($documentText -and $documentText.Contains('任务工作台')) {
+        $excerpt = ($documentText -replace '\s+', ' ').Trim()
+        if ($excerpt.Length -gt 240) {
+          $excerpt = $excerpt.Substring(0, 240)
+        }
+        return "no 当前任务 text; workbench excerpt='$excerpt'"
+      }
+    }
+    return 'no 当前任务 text'
+  }
+  return ($summary -join ' | ')
+}
+
 function Select-ActiveSlot($window, [string] $TaskId, [string] $Goal) {
   $deadline = (Get-Date).AddSeconds(60)
   $scroll = Get-WorkbenchScrollPattern $window
   if ($null -ne $scroll) {
-    $scroll.SetScrollPercent(-1.0, 0.0)
-  }
-  $clicked = $false
-  do {
-    $documentText = Get-UiaDocumentText $window
-    if ($null -ne $documentText) {
-      $activeTaskPattern = '当前任务\s*' + [System.Text.RegularExpressions.Regex]::Escape($Goal)
-      if ([System.Text.RegularExpressions.Regex]::IsMatch($documentText, $activeTaskPattern)) {
-        return
-      }
-    } else {
-      $goalCondition = New-Object System.Windows.Automation.PropertyCondition(
-        [System.Windows.Automation.AutomationElement]::NameProperty,
-        $Goal
-      )
-      if ($window.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $goalCondition)) {
-        return
-      }
-    }
-    $button = Find-Button $window "$TaskId · " $true
-    if ($button -and -not $clicked) {
-      Invoke-Button $button
-      $clicked = $true
-      Start-Sleep -Milliseconds 500
-      continue
-    }
-    if ($null -ne $scroll) {
-      $before = $scroll.Current.VerticalScrollPercent
-      $scroll.Scroll(
-        [System.Windows.Automation.ScrollAmount]::NoAmount,
-        [System.Windows.Automation.ScrollAmount]::LargeIncrement
-      )
+    try {
+      $scroll.SetScrollPercent(-1.0, 0.0)
       Start-Sleep -Milliseconds 250
-      $after = $scroll.Current.VerticalScrollPercent
-      if ([Math]::Abs($after - $before) -lt 0.1) {
-        $scroll.SetScrollPercent(-1.0, 0.0)
-        $clicked = $false
+    } catch [System.Windows.Automation.ElementNotAvailableException] {
+    }
+  }
+  $lastSelectionAttempt = $null
+  $lastHiddenScan = $null
+  $selectionAttempts = 0
+  $lastAction = 'none'
+  do {
+    $button = Find-ActiveSlotButton $window $TaskId
+    $toggleState = $null
+    $enabled = $false
+    if ($null -ne $button) {
+      try {
+        $enabled = [bool] $button.Current.IsEnabled
+        $toggleState = Get-ActiveSlotToggleState $button
+      } catch [System.Windows.Automation.ElementNotAvailableException] {
+        $button = $null
+      }
+    }
+    $currentTaskConfirmed = Test-ActiveTaskConfirmed $window $Goal
+    if ($currentTaskConfirmed -and $null -ne $button) {
+      if ($toggleState -eq [System.Windows.Automation.ToggleState]::On) {
+        return
+      }
+      if ($null -eq $toggleState -and -not $enabled) {
+        return
+      }
+    }
+    $canAttemptSelection = (
+      $null -ne $button -and
+      -not $currentTaskConfirmed -and
+      $toggleState -ne [System.Windows.Automation.ToggleState]::On -and
+      $enabled -and
+      ($null -eq $lastSelectionAttempt -or
+        ((Get-Date) - $lastSelectionAttempt).TotalMilliseconds -ge 1500)
+    )
+    if ($canAttemptSelection) {
+      $visibilityAttempted = $false
+      $itemScroll = $null
+      if ($button.TryGetCurrentPattern(
+          [System.Windows.Automation.ScrollItemPattern]::Pattern,
+          [ref]$itemScroll
+        )) {
+        try {
+          $itemScroll.ScrollIntoView()
+          $visibilityAttempted = $true
+        } catch {
+        }
+      }
+      if (-not $visibilityAttempted) {
+        try {
+          $button.SetFocus()
+          $visibilityAttempted = $true
+        } catch {
+        }
+      }
+      if ($visibilityAttempted) {
+        Start-Sleep -Milliseconds 200
+      }
+      # Reacquire after scrolling because the UIA node may be recreated.
+      $button = Find-ActiveSlotButton $window $TaskId
+      $stillOffscreen = $true
+      if ($null -ne $button) {
+        try {
+          $stillOffscreen = [bool] $button.Current.IsOffscreen
+        } catch [System.Windows.Automation.ElementNotAvailableException] {
+          $button = $null
+        }
+      }
+      if ($stillOffscreen) {
+        $scroll = Get-WorkbenchScrollPattern $window
+        if ($null -ne $scroll) {
+          try {
+            $scroll.Scroll(
+              [System.Windows.Automation.ScrollAmount]::NoAmount,
+              [System.Windows.Automation.ScrollAmount]::LargeIncrement
+            )
+            Start-Sleep -Milliseconds 250
+            $button = Find-ActiveSlotButton $window $TaskId
+          } catch [System.Windows.Automation.ElementNotAvailableException] {
+          } catch [System.InvalidOperationException] {
+          }
+        }
+      }
+      if ($null -ne $button) {
+        try {
+          $enabled = [bool] $button.Current.IsEnabled
+          $toggleState = Get-ActiveSlotToggleState $button
+        } catch [System.Windows.Automation.ElementNotAvailableException] {
+          $button = $null
+        }
+      }
+      if ($null -ne $button -and
+          $enabled -and
+          $toggleState -ne [System.Windows.Automation.ToggleState]::On) {
+        try {
+          Invoke-Button $button
+          $lastAction = 'invoke accepted'
+        } catch {
+          $lastAction = "invoke error: $($_.Exception.Message)"
+        }
+        $selectionAttempts++
+        $lastSelectionAttempt = Get-Date
         Start-Sleep -Milliseconds 500
+      } else {
+        Start-Sleep -Milliseconds 250
       }
     } else {
+      if ($null -eq $button) {
+        $lastAction = 'target button absent; waiting for UIA tree'
+      } elseif ($toggleState -eq [System.Windows.Automation.ToggleState]::On) {
+        $lastAction = 'toggle On; waiting for current task confirmation'
+      } elseif (-not $enabled) {
+        $lastAction = 'target button disabled; waiting'
+      } elseif ($currentTaskConfirmed) {
+        $lastAction = 'current task confirmed; waiting for toggle state'
+      }
+      if ($null -eq $button -and
+          ($null -eq $lastHiddenScan -or
+            ((Get-Date) - $lastHiddenScan).TotalMilliseconds -ge 1000)) {
+        if ($null -eq $scroll) {
+          $scroll = Get-WorkbenchScrollPattern $window
+        }
+        if ($null -ne $scroll) {
+          try {
+            $before = $scroll.Current.VerticalScrollPercent
+            $scroll.Scroll(
+              [System.Windows.Automation.ScrollAmount]::NoAmount,
+              [System.Windows.Automation.ScrollAmount]::LargeIncrement
+            )
+            Start-Sleep -Milliseconds 250
+            $after = $scroll.Current.VerticalScrollPercent
+            if ([Math]::Abs($after - $before) -lt 0.1) {
+              $scroll.SetScrollPercent(-1.0, 0.0)
+            }
+          } catch [System.Windows.Automation.ElementNotAvailableException] {
+          } catch [System.InvalidOperationException] {
+          }
+        }
+        $lastHiddenScan = Get-Date
+      }
       Start-Sleep -Milliseconds 250
     }
   } while ((Get-Date) -lt $deadline)
-  throw "Active task slot '$TaskId' did not display goal '$Goal'"
+  $buttonDiagnostic = Get-ActiveSlotButtonDiagnostic $window $TaskId
+  $scrollDiagnostic = Get-ActiveSlotScrollDiagnostic $window
+  $textSummary = Get-ActiveTaskTextSummary $window
+  $message = @(
+    "Active task slot selection failed: taskId='$TaskId', goal='$Goal'; ",
+    "button=[$buttonDiagnostic]; ",
+    "scroll=[$scrollDiagnostic]; ",
+    "attempts=$selectionAttempts; ",
+    "lastAction=$lastAction; ",
+    "currentTask=[$textSummary]"
+  ) -join ''
+  throw $message
 }
 
 function Wait-ActiveSlotPhase($LedgerPath, [string] $TaskId, [string] $Phase, [int] $Seconds = 120) {
