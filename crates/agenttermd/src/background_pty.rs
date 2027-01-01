@@ -1344,10 +1344,12 @@ fn process_group_alive(pgid: libc::pid_t) -> Result<bool, String> {
         return Ok(true);
     }
     let error = std::io::Error::last_os_error();
-    if error.raw_os_error() == Some(libc::ESRCH) {
-        Ok(false)
-    } else {
-        Err(format!("无法确认 Unix 进程组状态：{error}"))
+    match error.raw_os_error() {
+        Some(libc::ESRCH) => Ok(false),
+        // macOS 进程组只剩尚未回收的僵尸进程时，kill(-pgid, 0) 返回 EPERM。
+        // 只要进程组仍存在就继续等待确认退出，超时后仍按停止未确认处理。
+        Some(libc::EPERM) => Ok(true),
+        _ => Err(format!("无法确认 Unix 进程组状态：{error}")),
     }
 }
 
