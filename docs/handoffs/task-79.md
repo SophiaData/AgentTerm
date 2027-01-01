@@ -1,11 +1,11 @@
 # Task 79：跨项目多槽主任务产品化交接
 
 - 负责人：高廷凯 / daemon76_scheduler_flash
-- 工作树：`E:\AgentTerm-task79-multislot-product-20261231`
+- 工作树：任务 79 独立 worktree（文档不记录本机绝对路径）
 - 分支：`feat/task79-multislot-product-20261231`
 - 基线：`origin/main` `49efac801726f67c68db26b49bb440938051eaa1`（PR #261 合并提交）
 - 主线质量门禁：Project quality run `52960253204` 已通过（`changes`、`frontend`、`rust-windows` 成功，macOS skipped）
-- 约束：不合并、不发布、不 force push；本机不执行测试、构建、安装、lint、格式或检查，完整验证只走独立 PR 的 GitHub Actions；不新建子代理；不修改其他 checkout 或 `E:\AgentTerm\source`。
+- 约束：不合并、不发布、不 force push；本机不执行测试、构建、安装、lint、格式或打包，完整验证只走独立 PR 的 GitHub Actions；不新建子代理；不修改其他 checkout 或已弃用的旧源码目录。
 
 ## 目标
 
@@ -139,14 +139,18 @@
 - 同一任务不能并发；取消 / 停止 / 恢复 / 回执 / Teambition 预留 / 团队接力只影响目标票据，其他槽继续运行。
 - 主任务、workflow、parallel group、Autopilot 受管路径共享同一容量和统一 FIFO；不存在独立 `max_workers` 或任一 workflow 即全局阻断。
 - 安装态重启后容量保持；探针解析多槽并完成真实 UI / daemon / 持久化验收。
-- 独立 PR 的 GitHub Actions `Project quality` 与仅 Windows `Build packages` 在精确 head 上通过；不通过时读取精确 job 日志修复，不放宽断言。
+- 独立 PR 的 GitHub Actions `Project quality` 与仅 Windows `Build packages` 必须在精确 head 上通过；不通过时读取精确 job 日志修复，不放宽断言。
 
 ## 最终实现与验证状态
 
 - 共享核心：`task_ledger` v3 为唯一容量、FIFO 和 active 来源；daemon 新增 `mainTask.capacity` / `mainTask.setCapacity` 本机 RPC；workflow regular run 与 parallel group 经主账本占槽和精确释放，SQLite 队列只保存投影载荷。
 - 桌面：`WorkbenchView` 返回完整 active 列表、容量、队列数、选中任务和详情；容量表单接受 `1..=64`、支持 `noValidate` 0/65 禁入、失败回读；不同项目可同时 active，选中任务文档与派发状态互不串扰。
 - 前端队列与来源：队列项携带真实 `projectId`；“补全计划并预留”先进入队首表单，用户显式提交后才调用 `prepare_and_promote_next_queued_workbench_task`；工作流投影和来源任务不能走普通晋升；Teambition 来源在满槽或队列非空时明确阻止，不使用普通 `queued-*` 保留来源身份；后端保留来源状态、执行占用、写者租约和依赖终审检查；当前任务自身 parallel group 仍阻断来源计划，其他项目的 workflow 占槽不再误阻断。
-- Windows 安装态：`scripts/check-native-file-reference.ps1` 作为已安装 app 产品入口，验证容量 0/65、低于 active 数、2 项目同时占槽、两个 FIFO 项、容量调整不自动提升、两个独立会话并行派发且同时显示“派发中”、双 planner 在 loopback fixture barrier 同时到达后分别推进、来源任务人工完成、第二项目任务人工结束、槽位释放不自动提升、显式晋升恰好一项、重启后容量保持 2。`scripts/check-native-codex.py` 逐任务校验团队调用、账本阶段、文档事件和人工决定绑定。
-- 本机静态核查：`ActiveDispatch` 全部构造带 `project_id`；生产主任务路径无账本 `snapshot()` / `while_unoccupied()`；`QueueItemView` 与 TS 队列 fixture 带 `projectId`；`QueueList` 下拉对 `project`/`project-two` 使用精确匹配；Python/PowerShell 探针分支与断言已复读。
-- 本机限制：按约束未执行 `cargo`、npm、测试、构建、安装、lint、格式或检查（含 `git diff --check`）；完整验证由本分支独立 PR 的 GitHub Actions 在精确 head 上完成，失败时读取精确 job 日志修复且不放宽断言。
-- 当前状态：已提交 `bb1380e8ebb8eccf8b4759235b423a48c8772859` 并创建 [PR #262](https://github.com/SophiaData/AgentTerm/pull/262)；首轮 Project quality 中 frontend 与 rust-windows 仅因 Prettier/rustfmt 格式失败，已按精确 CI 日志修正并补做全局 workflow 准入清理。修正后精确 head 的 Project quality 与仅 Windows Build packages 结果待回填，未合并、未发布。
+- 多槽并发修复：团队内部 phase 使用 `advance_phase_exact(project_id, task_id, generation, expected_phase, next_phase)` 精确 CAS，其他槽变化不会误伤或阻断目标槽；dispatch 按选中 task / project / generation 的精确槽激活，不再依赖其他槽推进后的全局 revision；账本 phase 与共享快照对 `LockUnavailable` 做有界重试；工作台选中任务仅对同一 task / project / owner / generation 的普通 phase 变化做有界重试，任务身份或 generation 变化立即拒绝。
+- UI 摘要与真实点击：主任务容量摘要的 `aria-label` 包含完整 active 占用、容量、队列数与 revision。Windows 安装态探针通过真实前景、非离屏坐标点击验证 FIFO 取消确认（`确认取消排队`）、`关联当前会话`、精确 launcher（`Claude Code 打开原生 CLI` / `Codex 打开原生 CLI`）与派发按钮，并保留 `Wait-SessionTabs 2` 硬断言。探针读取 ledger 时仅对文件锁 `IOException` 做 20×50ms 有界重试。
+- Windows 安装态矩阵：`windows-data-workbench` 使用 `cli: [claude, codex]`、`max-parallel: 1`、`fail-fast: false`。每个 CLI 使用独立 fresh GitHub hosted runner，安装两份官方 CLI 后由 `AGENTTERM_DESKTOP_DATA_CLI` 只验证对应矩阵项，保留双项目并发、两独立 session、10 秒静置、现有超时和全部业务断言。
+- Windows 安装态覆盖：`scripts/check-native-file-reference.ps1` 作为已安装 app 产品入口，验证容量 0/65、低于 active 数、2 项目同时占槽、两个 FIFO 项、容量调整不自动提升、两个独立会话并行派发且同时显示“派发中”、双 planner 在 loopback fixture barrier 同时到达后分别推进、来源任务人工完成、第二项目任务人工结束、槽位释放不自动提升、显式晋升恰好一项、重启后容量保持 2。`scripts/check-native-codex.py` 逐任务校验团队调用、账本阶段、文档事件和人工决定绑定。
+- 静态复读（不作为运行验证证据）：`ActiveDispatch` 全部构造带 `project_id`；生产主任务路径无账本 `snapshot()` / `while_unoccupied()`；`QueueItemView` 与 TS 队列 fixture 带 `projectId`；`QueueList` 下拉对 `project`/`project-two` 使用精确匹配；Python/PowerShell 探针分支与断言已复读。
+- 精确代码 head 验证：`7a008b3a24f9a5b7007d28dc11a270650e15840c` 的 [Project quality run `53134544234`](https://github.com/SophiaData/AgentTerm/actions/runs/53134544234) 通过（`changes`、`frontend`、`rust-windows` 成功，`quality (macos-latest)` 跳过）。同 head 的仅 Windows [Build packages run `53135675041`](https://github.com/SophiaData/AgentTerm/actions/runs/53135675041) 通过，`desktop (windows-latest)`、`windows-codex-reference`、`windows-data-workbench (claude)`、`windows-data-workbench (codex)` 全部成功，`tui`、`publish-prerelease`、`publish-npm` 与 macOS 作业跳过。未发布 npm 或 Release，PR #262 未合并。
+- 文档 head 边界：本次文档回填会产生新的 PR head，并由后续 CI 再次验证；本文件不预写尚未产生的文档 head 结果。
+- 本机限制与误操作披露：本机未运行 `cargo`、npm、测试、构建、安装、lint、格式、打包或其它检查。执行过程中曾两次误运行只读 `git diff --check`，两次均无输出，且均不作为验证证据。
