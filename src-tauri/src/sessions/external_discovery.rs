@@ -1044,10 +1044,7 @@ mod platform {
         if length == 0 {
             return None;
         }
-        let bytes: Vec<u8> = raw[..length]
-            .iter()
-            .map(|value| *value as u8)
-            .collect();
+        let bytes: Vec<u8> = raw[..length].iter().map(|value| *value as u8).collect();
         let value = String::from_utf8(bytes).ok()?;
         if value.is_empty() || value.chars().any(char::is_control) {
             return None;
@@ -1133,11 +1130,7 @@ mod platform {
         let pid = i32::try_from(pid).ok()?;
         let mut raw = [0_i8; PROCARGS_EXECUTABLE_BYTES];
         let written = unsafe {
-            libc::proc_pidpath(
-                pid,
-                raw.as_mut_ptr().cast(),
-                u32::try_from(raw.len()).ok()?,
-            )
+            libc::proc_pidpath(pid, raw.as_mut_ptr().cast(), u32::try_from(raw.len()).ok()?)
         };
         if written <= 0 || usize::try_from(written).ok()? > raw.len() {
             return None;
@@ -1791,12 +1784,8 @@ mod tests {
 
     #[test]
     fn macos_process_snapshot_is_available_and_keeps_managed_exclusions() {
-        let macos = discover_from_parts(
-            20,
-            DiscoveryPlatform::MacOs,
-            Ok(Vec::new()),
-            Ok(Vec::new()),
-        );
+        let macos =
+            discover_from_parts(20, DiscoveryPlatform::MacOs, Ok(Vec::new()), Ok(Vec::new()));
         assert!(macos.available);
         assert_eq!(macos.platform, DiscoveryPlatform::MacOs);
         assert!(macos.sessions.is_empty());
