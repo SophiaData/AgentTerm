@@ -30,7 +30,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        platform: ${{ fromJSON((vars.PAUSE_MACOS_QUALITY == 'true' || inputs.platform == 'windows') && '["windows-latest"]' || inputs.platform == 'macos' && '["macos-latest"]' || '["macos-latest","windows-latest"]') }}
+        platform: ${{ fromJSON((vars.PAUSE_MACOS_QUALITY == 'true' || inputs.platform == 'windows') && '["windows-latest"]' || inputs.platform == 'macos' && '["macos-15"]' || '["macos-15","windows-latest"]') }}
     runs-on: ${{ matrix.platform }}
     timeout-minutes: 45
     steps:
@@ -54,7 +54,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
         with:
           toolchain: 1.90.0
-          targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin' || '' }}
+          targets: ${{ matrix.platform == 'macos-15' && 'aarch64-apple-darwin' || '' }}
 
       # Swatinem/rust-cache v2
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
@@ -449,7 +449,7 @@ jobs:
         timeout-minutes: 12
         env:
           AGENTTERM_RESOURCE_ARTIFACT: ${{ runner.temp }}/agentterm-resource-macos.json
-          AGENTTERM_RESOURCE_RUNNER: macos-latest
+          AGENTTERM_RESOURCE_RUNNER: macos-15
         run: |
           set -euo pipefail
           images=(target/aarch64-apple-darwin/release/bundle/dmg/*.dmg)
@@ -476,7 +476,7 @@ jobs:
             --claude "$claude" \
             --artifact "$AGENTTERM_RESOURCE_ARTIFACT" \
             --budgets scripts/resource-budgets.json \
-            --runner-label macos-latest
+            --runner-label macos-15
 
       - name: Upload packaged resource baseline
         if: always()
@@ -655,7 +655,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        platform: ${{ fromJSON((vars.PAUSE_MACOS_QUALITY == 'true' || inputs.platform == 'windows') && '["windows-latest"]' || inputs.platform == 'macos' && '["macos-latest"]' || '["macos-latest","windows-latest"]') }}
+        platform: ${{ fromJSON((vars.PAUSE_MACOS_QUALITY == 'true' || inputs.platform == 'windows') && '["windows-latest"]' || inputs.platform == 'macos' && '["macos-15"]' || '["macos-15","windows-latest"]') }}
     runs-on: ${{ matrix.platform }}
     timeout-minutes: 20
     steps:
@@ -679,8 +679,8 @@ jobs:
         # actions/upload-artifact v4
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: ${{ matrix.platform == 'macos-latest' && 'agentterm-macos-arm64' || 'agentterm-windows-x64' }}
-          path: target/release/${{ matrix.platform == 'macos-latest' && 'agentterm' || 'agentterm.exe' }}
+          name: ${{ matrix.platform == 'macos-15' && 'agentterm-macos-arm64' || 'agentterm-windows-x64' }}
+          path: target/release/${{ matrix.platform == 'macos-15' && 'agentterm' || 'agentterm.exe' }}
           if-no-files-found: error
 
   publish-prerelease:
