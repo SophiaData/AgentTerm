@@ -1710,8 +1710,7 @@ function Test-DataWorkbench($window) {
   Wait-WorkbenchTextContaining $window '当前 0/2 占用 · 1 项排队' 30
   Write-Output 'Windows data workbench cancelled the promoted task without auto-promoting the remaining FIFO item'
   Invoke-DataButton $window '取消排队'
-  [void] (Wait-Button $window '确认取消排队' 20)
-  Invoke-DataButton $window '确认取消排队'
+  Invoke-Button (Wait-Button $window '确认取消排队' 20)
   Wait-WorkbenchTextContaining $window '当前 0/2 占用 · 0 项排队' 30
   Wait-Text $window '当前没有排队任务。' 20
 
