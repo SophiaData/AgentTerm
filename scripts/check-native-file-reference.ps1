@@ -338,8 +338,8 @@ function Invoke-DataButton($window, [string] $name) {
   throw "Data workbench button did not become invokable: $name"
 }
 
-function Click-DataButtonOnce($window, [string] $name, [bool] $Prefix = $false) {
-  $button = Wait-Button $window $name 30 $Prefix
+function Click-DataButtonOnce($window, [string] $name) {
+  $button = Wait-Button $window $name 30
   if ([ProbeWindow]::GetForegroundWindow() -ne $desktop.MainWindowHandle) {
     [void] [ProbeWindow]::SetForegroundWindow($desktop.MainWindowHandle)
     Start-Sleep -Milliseconds 250
@@ -355,7 +355,7 @@ function Click-DataButtonOnce($window, [string] $name, [bool] $Prefix = $false) 
       [void] [ProbeWindow]::SetForegroundWindow($desktop.MainWindowHandle)
       Start-Sleep -Milliseconds 200
     }
-    $button = Find-Button $window $name $Prefix
+    $button = Find-Button $window $name $false
     if ($button -and -not $button.Current.IsOffscreen) {
       $point = New-Object System.Windows.Point
       if ($button.TryGetClickablePoint([ref]$point) -and
@@ -1484,7 +1484,7 @@ function Test-DataWorkbench($window) {
   [void] (Wait-SessionTabs $window 1)
   Invoke-Button (Wait-Button $window 'project-two' 30)
   Wait-TextContaining $window '在 project-two 中打开 Agent' 20
-  Click-DataButtonOnce $window $cliLauncher $true
+  Click-DataButtonOnce $window ("{0} 打开原生 CLI" -f $cliLauncher)
   [void] (Wait-SessionTabs $window 2)
   [void] (Wait-SelectedSessionTab $window 1 2)
   Invoke-DataButton $window '看板：多 Worktree 看板'
