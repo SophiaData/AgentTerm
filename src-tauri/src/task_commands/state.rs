@@ -23,12 +23,16 @@ use std::sync::Mutex;
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-const WORKBENCH_SELECTION_CHANGED: &str = "任务状态已变化，请刷新";
 const WORKBENCH_SELECTION_RETRIES: usize = 2;
 
 enum WorkbenchSelectionUpdate {
     Stable,
     PhaseChanged,
+}
+
+enum WorkbenchSelectedOutcome {
+    Ready(WorkbenchView),
+    Retry,
 }
 
 pub struct TaskLedgerState {
@@ -588,13 +592,12 @@ impl TaskLedgerState {
         selected_task_id: Option<&str>,
     ) -> Result<WorkbenchView, String> {
         for retry in 0..=WORKBENCH_SELECTION_RETRIES {
-            let retryable = retry < WORKBENCH_SELECTION_RETRIES;
-            match self.workbench_selected_once(selected_task_id) {
-                Ok(view) => return Ok(view),
-                Err(error) if retryable && error == WORKBENCH_SELECTION_CHANGED => {
-                    continue;
+            match self.workbench_selected_once(selected_task_id)? {
+                WorkbenchSelectedOutcome::Ready(view) => return Ok(view),
+                WorkbenchSelectedOutcome::Retry if retry < WORKBENCH_SELECTION_RETRIES => continue,
+                WorkbenchSelectedOutcome::Retry => {
+                    return Err("任务状态已变化，请刷新".into());
                 }
-                Err(error) => return Err(error),
             }
         }
         unreachable!("bounded workbench selection retry always returns")
@@ -603,7 +606,7 @@ impl TaskLedgerState {
     fn workbench_selected_once(
         &self,
         selected_task_id: Option<&str>,
-    ) -> Result<WorkbenchView, String> {
+    ) -> Result<WorkbenchSelectedOutcome, String> {
         let ledger = self.ledger()?;
         let queue_snapshot = Self::read_workbench_queue_snapshot(&ledger)?;
         #[cfg(test)]
@@ -670,7 +673,7 @@ impl TaskLedgerState {
         )? {
             WorkbenchSelectionUpdate::Stable => {}
             WorkbenchSelectionUpdate::PhaseChanged => {
-                return Err(WORKBENCH_SELECTION_CHANGED.into());
+                return Ok(WorkbenchSelectedOutcome::Retry);
             }
         }
         if let (Some(snapshot), Some(slot)) = (&mut snapshot, latest_selected_slot.as_ref()) {
@@ -771,7 +774,7 @@ impl TaskLedgerState {
         if interrupted && let Some(active) = &mut ledger_view.active {
             active.recovery_required = true;
         }
-        Ok(WorkbenchView {
+        Ok(WorkbenchSelectedOutcome::Ready(WorkbenchView {
             ledger: ledger_view,
             selected_task_id: selected_slot.as_ref().map(|slot| slot.task.task_id.clone()),
             document,
@@ -781,7 +784,7 @@ impl TaskLedgerState {
             evidence_valid,
             all_processes_exited,
             external_receipt_reconciliation,
-        })
+        }))
     }
 
     fn workbench_selection_update(
