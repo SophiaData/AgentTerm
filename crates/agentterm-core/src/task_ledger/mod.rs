@@ -2473,6 +2473,8 @@ mod tests {
                 Phase::Pausing,
             )
             .unwrap();
+        let paused_full = ledger.full_snapshot().unwrap();
+        assert_eq!(paused_full.revision, paused.revision);
         let paused_bytes = fs::read(&ledger.path).unwrap();
         assert!(matches!(
             ledger.advance_phase_exact(
@@ -2496,7 +2498,7 @@ mod tests {
             ),
             Err(LedgerError::Stale)
         ));
-        assert_eq!(ledger.full_snapshot().unwrap(), paused);
+        assert_eq!(ledger.full_snapshot().unwrap(), paused_full);
         assert_eq!(fs::read(&ledger.path).unwrap(), paused_bytes);
 
         let recovered = ledger
@@ -2509,6 +2511,7 @@ mod tests {
                 Phase::RecoveryRequired,
             )
             .unwrap();
+        let recovered_full = ledger.full_snapshot().unwrap();
         let recovered_bytes = fs::read(&ledger.path).unwrap();
         assert!(matches!(
             ledger.advance_phase_exact(
@@ -2521,7 +2524,7 @@ mod tests {
             ),
             Err(LedgerError::Stale)
         ));
-        assert_eq!(ledger.full_snapshot().unwrap(), recovered);
+        assert_eq!(ledger.full_snapshot().unwrap(), recovered_full);
         assert_eq!(fs::read(&ledger.path).unwrap(), recovered_bytes);
         assert_eq!(recovered.active.unwrap().phase, Phase::RecoveryRequired);
     }
