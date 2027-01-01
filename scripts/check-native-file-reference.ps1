@@ -5,7 +5,8 @@ param(
   [switch] $CodexApprovalOnly,
   [switch] $CodexRecoveryOnly,
   [ValidateSet('claude', 'codex')]
-  [string] $CliTool = 'claude'
+  [string] $CliTool = 'claude',
+  [string] $ResourceScriptDirectory = $PSScriptRoot
 )
 
 $ErrorActionPreference = 'Stop'
@@ -33,7 +34,7 @@ function Get-ResourceStorageOptions([string] $DataDirectory) {
 
 function Invoke-ResourceRecorder([string[]] $Arguments) {
   if (-not $script:ResourceArtifact) { return }
-  $resourceScript = Join-Path $PSScriptRoot 'resource_baseline.py'
+  $resourceScript = Join-Path $ResourceScriptDirectory 'resource_baseline.py'
   & python $resourceScript @Arguments
   if ($LASTEXITCODE -ne 0) {
     throw "Packaged resource recorder failed during $($Arguments[0])"

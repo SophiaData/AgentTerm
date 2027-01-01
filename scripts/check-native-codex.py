@@ -1733,7 +1733,10 @@ def desktop_probe_script(root):
     script = root / "native-probe.ps1"
     source = Path(__file__).with_name("check-native-file-reference.ps1")
     script.write_text(source.read_text(encoding="utf-8"), encoding="utf-8-sig")
-    return ["powershell.exe", "-NoProfile", "-STA", "-ExecutionPolicy", "Bypass", "-File", str(script)]
+    return [
+        "powershell.exe", "-NoProfile", "-STA", "-ExecutionPolicy", "Bypass",
+        "-File", str(script), "-ResourceScriptDirectory", str(source.parent.resolve()),
+    ]
 
 
 def check_modeling_artifacts(project, validated_ddl):
