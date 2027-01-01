@@ -222,6 +222,9 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         timeout-minutes: 8
+        env:
+          AGENTTERM_RESOURCE_ARTIFACT: ${{ runner.temp }}/agentterm-resource-windows.json
+          AGENTTERM_RESOURCE_RUNNER: windows-latest
         run: |
           $probe = Join-Path $env:RUNNER_TEMP 'agentterm-native-file-reference'
           New-Item -ItemType Directory -Force -Path $probe | Out-Null
@@ -440,6 +443,49 @@ jobs:
             -- --exact --ignored --nocapture | tee "$probe/pty-result.log"
           grep -Fq 'claude: real PTY startup' "$probe/pty-result.log"
           grep -Fq 'codex: real PTY startup' "$probe/pty-result.log"
+
+      - name: Verify packaged macOS resource baseline and managed CLI loopback
+        if: runner.os == 'macOS'
+        timeout-minutes: 12
+        env:
+          AGENTTERM_RESOURCE_ARTIFACT: ${{ runner.temp }}/agentterm-resource-macos.json
+          AGENTTERM_RESOURCE_RUNNER: macos-latest
+        run: |
+          set -euo pipefail
+          images=(target/aarch64-apple-darwin/release/bundle/dmg/*.dmg)
+          test "${#images[@]}" -eq 1
+          mount_dir=$(mktemp -d "$RUNNER_TEMP/agentterm-resource-dmg.XXXXXX")
+          hdiutil attach -readonly -nobrowse -mountpoint "$mount_dir" "${images[0]}"
+          trap 'hdiutil detach "$mount_dir"' EXIT
+          apps=("$mount_dir"/*.app)
+          test "${#apps[@]}" -eq 1
+          app="${apps[0]}"
+          executable=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")
+          daemon="$app/Contents/MacOS/agenttermd"
+          probe=$(mktemp -d "$RUNNER_TEMP/agentterm-resource.XXXXXX")
+          npm install --prefix "$probe" --no-audit --no-fund --save-exact \
+            @anthropic-ai/claude-code@2.1.358
+          export PATH="$probe/node_modules/.bin:$PATH"
+          claude=$(command -v claude)
+          claude --version | grep -F '2.1.358'
+          swiftc -parse-as-library scripts/macos-resource-host.swift -o "$probe/macos-resource-host"
+          python3 scripts/check-macos-packaged-resources.py \
+            --app-executable "$app/Contents/MacOS/$executable" \
+            --daemon "$daemon" \
+            --host-helper "$probe/macos-resource-host" \
+            --claude "$claude" \
+            --artifact "$AGENTTERM_RESOURCE_ARTIFACT" \
+            --budgets scripts/resource-budgets.json \
+            --runner-label macos-latest
+
+      - name: Upload packaged resource baseline
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: agentterm-resource-baseline-${{ matrix.platform }}
+          path: ${{ runner.temp }}/agentterm-resource-*.json
+          if-no-files-found: warn
+          retention-days: 14
 
       - name: Package Windows desktop npm artifact
         if: runner.os == 'Windows'

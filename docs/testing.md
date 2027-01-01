@@ -51,6 +51,7 @@
 - 精确代码 head `c31c41c689d4f561203546c7ab632c689cf8de7b` 的 [Project quality run `53178657356`](https://github.com/SophiaData/AgentTerm/actions/runs/53178657356) 全绿：`changes`、`frontend`、`rust-windows` 与 `quality (macos-latest)` 全部成功；macOS job 的 `agentterm` lib 为 `640 passed; 0 failed; 8 ignored`，新增启动时间一致性与 macOS 分类/受管排除回归通过，真实 macOS CLI steering/session resume 验收通过。
 - 最终文档验证 head `dad922413fd290e7428268c780b9b57b947b04d7` 的 [Project quality run `53180890089`](https://github.com/SophiaData/AgentTerm/actions/runs/53180890089) 全绿，`quality (macos-latest)` 实际执行通过；该 head 相对精确代码 head 仅增加文档。
 - 同 head 的仅 macOS [Build packages run `53182374068`](https://github.com/SophiaData/AgentTerm/actions/runs/53182374068) 最终全绿（attempt 2）：`desktop (macos-latest)` 与 `tui (macos-latest)` 均成功，Windows、npm 与发布 job 均 skipped。首次 `desktop (macos-latest)` 未分配到 runner、排队 15 分钟后被取消，同 run attempt 2 重跑成功；未修改代码、超时或断言，也未发布。
+- [PR #267](https://github.com/SophiaData/AgentTerm/pull/267) 已合入 `main`（最终 head `f13321b95020f6ec9075f9f58cc2279e30bbebf8`，merge `9dd621bdeaac5de64af536423df16567fd109677`），未发布。
 
 ## 2026-12-31 · daemon 会话定时任务能力（任务 76，待 PR 验证）
 

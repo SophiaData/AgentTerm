@@ -448,6 +448,27 @@ mod tests {
         assert_eq!(exited[1].cpu_percent, None);
     }
 
+    #[test]
+    fn partial_resource_groups_fail_closed_for_missing_roots_and_inconsistent_births() {
+        let roots = [root("desktop", 10, 100), root("session", 20, 200)];
+        let mut table = HashMap::from([
+            entry(10, 1, 100, 100, 100_000_000),
+            entry(11, 10, 90, 110, 100_000_000),
+            entry(12, 10, 120, 120, 100_000_000),
+        ]);
+        table.get_mut(&12).unwrap().sample = None;
+
+        let (snapshot, _) = summarize(&table, &roots, None);
+
+        assert!(snapshot[0].partial);
+        assert_eq!(snapshot[0].process_count, 1);
+        assert_eq!(snapshot[0].resident_bytes, Some(100));
+        assert_eq!(snapshot[0].cpu_percent, None);
+        assert!(snapshot[1].partial);
+        assert_eq!(snapshot[1].process_count, 0);
+        assert_eq!(snapshot[1].resident_bytes, None);
+    }
+
     #[cfg(any(windows, target_os = "macos"))]
     #[test]
     fn samples_real_owned_process_and_child_without_reading_other_processes() {

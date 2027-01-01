@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "status": "observe",
+  "platformProfile": "github-hosted-calibration-pending",
+  "derivation": {
+    "method": "Observe real Windows and macOS packaged acceptance samples before setting calibrated upper bounds.",
+    "calibrationRuns": {}
+  },
+  "platforms": {
+    "windows": {},
+    "macos": {}
+  }
+}

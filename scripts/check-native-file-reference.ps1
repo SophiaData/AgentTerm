@@ -13,6 +13,88 @@ Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
 Add-Type -AssemblyName System.Windows.Forms
 
+$script:ResourceArtifact = $env:AGENTTERM_RESOURCE_ARTIFACT
+$script:ResourceRunner = if ($env:AGENTTERM_RESOURCE_RUNNER) {
+  $env:AGENTTERM_RESOURCE_RUNNER
+} else {
+  'windows-latest'
+}
+
+function Get-ResourceStorageOptions([string] $DataDirectory) {
+  $options = @('--storage', 'appData', $DataDirectory)
+  if ($env:CLAUDE_CONFIG_DIR) {
+    $options += @('--storage', 'cliProfile', $env:CLAUDE_CONFIG_DIR)
+  }
+  if ($env:USERPROFILE) {
+    $options += @('--storage', 'cliProfile', (Join-Path $env:USERPROFILE '.claude'))
+  }
+  return $options
+}
+
+function Invoke-ResourceRecorder([string[]] $Arguments) {
+  if (-not $script:ResourceArtifact) { return }
+  $resourceScript = Join-Path $PSScriptRoot 'resource_baseline.py'
+  & python $resourceScript @Arguments
+  if ($LASTEXITCODE -ne 0) {
+    throw "Packaged resource recorder failed during $($Arguments[0])"
+  }
+}
+
+function Invoke-ResourceStart {
+  $arguments = @(
+    'start',
+    '--artifact', $script:ResourceArtifact,
+    '--platform', 'windows',
+    '--runner', $script:ResourceRunner
+  )
+  if ($env:GITHUB_SHA) {
+    $arguments += @('--commit', $env:GITHUB_SHA)
+  }
+  $arguments += Get-ResourceStorageOptions $data
+  Invoke-ResourceRecorder $arguments
+}
+
+function Invoke-ResourceSample(
+  [string] $Phase,
+  [int] $RootPid,
+  [int[]] $AgentPids,
+  [switch] $RequireAgent,
+  [switch] $ExpectAgentAbsent
+) {
+  if (-not $script:ResourceArtifact) { return }
+  $arguments = @(
+    'sample',
+    '--artifact', $script:ResourceArtifact,
+    '--phase', $Phase,
+    '--root-pid', [string]$RootPid,
+    '--daemon-data-dir', $data
+  )
+  foreach ($processId in @($AgentPids)) {
+    $arguments += @('--agent-pid', [string]$processId)
+  }
+  if ($RequireAgent) { $arguments += '--require-agent' }
+  if ($ExpectAgentAbsent) { $arguments += '--expect-agent-absent' }
+  $arguments += Get-ResourceStorageOptions $data
+  Invoke-ResourceRecorder $arguments
+}
+
+function Invoke-ResourceExitCheck {
+  if (-not $script:ResourceArtifact) { return }
+  $arguments = @(
+    'verify-exit',
+    '--artifact', $script:ResourceArtifact,
+    '--phase', 'post-exit',
+    '--wait-ms', '10000'
+  )
+  $arguments += Get-ResourceStorageOptions $data
+  Invoke-ResourceRecorder $arguments
+  Invoke-ResourceRecorder @(
+    'evaluate',
+    '--artifact', $script:ResourceArtifact,
+    '--budgets', (Join-Path $PSScriptRoot 'resource-budgets.json')
+  )
+}
+
 function Find-Window($desktop) {
   $desktop.Refresh()
   if ($desktop.HasExited) { throw 'AgentTerm exited before showing its window' }
@@ -69,6 +151,7 @@ function Write-ResourceSample($desktop, [string] $phase) {
     }
   } while ($changed)
   $counts = [ordered]@{ desktop = 0; daemon = 0; webview = 0; cli = 0; other = 0 }
+  $agentProcessIds = [System.Collections.Generic.List[int]]::new()
   foreach ($item in @($rows | Where-Object { $owned.Contains([int]$_.ProcessId) })) {
     $process = Get-Process -Id $item.ProcessId -ErrorAction SilentlyContinue
     if (-not $process) { continue }
@@ -80,6 +163,9 @@ function Write-ResourceSample($desktop, [string] $phase) {
       default { 'other' }
     }
     $counts[$role]++
+    if ($role -eq 'cli') {
+      $agentProcessIds.Add([int]$process.Id)
+    }
     Write-Output ("Windows resource phase={0}, role={1}, pid={2}, rssBytes={3}, cpuSeconds={4:F3}" -f $phase, $role, $process.Id, $process.WorkingSet64, $process.CPU)
   }
   if ($counts.desktop -ne 1 -or $counts.cli -lt 1 -or $counts.webview -lt 1) { throw "Incomplete Windows desktop resource sample: $phase" }
@@ -91,6 +177,20 @@ function Write-ResourceSample($desktop, [string] $phase) {
   })
   $logBytes = ($files | Sort-Object FullName -Unique | Measure-Object -Property Length -Sum).Sum
   Write-Output ("Windows resource phase={0}, trackedLogBytes={1}" -f $phase, [long]$logBytes)
+  if ($script:ResourceArtifact) {
+    $recordedPhase = switch ($phase) {
+      'idle-before-model' { 'cli-ready' }
+      'active-model-start' { 'active-1' }
+      'active-model-end' { 'active-2' }
+      'after-approved-write' { 'active-after-approval' }
+      default { $phase }
+    }
+    Invoke-ResourceSample `
+      -Phase $recordedPhase `
+      -RootPid ([int]$desktop.Id) `
+      -AgentPids ($agentProcessIds.ToArray()) `
+      -RequireAgent
+  }
 }
 
 function Find-Button($window, [string] $name, [bool] $prefix) {
@@ -2609,9 +2709,12 @@ function Test-MinimumWindow($desktop) {
   } while ((Get-Date) -lt $deadline)
   throw "Windows minimum client size did not match the target: $width x $height at $dpi DPI"
 }
+if ($script:ResourceArtifact) { Invoke-ResourceStart }
+$launchWatch = [System.Diagnostics.Stopwatch]::StartNew()
 $desktop = Start-Process -FilePath $exe -WorkingDirectory (Split-Path $exe) -WindowStyle Normal -PassThru
 try {
   $window = Wait-DesktopWindow $desktop
+  $coldStartMs = [int64]$launchWatch.ElapsedMilliseconds
   $launcher = if ($CodexOnly -or $CodexApprovalOnly -or $CodexRecoveryOnly -or ($DataOnly -and $CliTool -eq 'codex')) { 'Codex' } else { 'Claude Code' }
   try {
     [void] (Wait-Button $window $launcher 45 $true)
@@ -2625,9 +2728,22 @@ try {
       Write-Output ("Windows native launcher cleanup failed before retry: {0}" -f $_.Exception.Message)
       Stop-DesktopForRetry $desktop
     }
+    $launchWatch.Restart()
     $desktop = Start-Process -FilePath $exe -WorkingDirectory (Split-Path $exe) -WindowStyle Normal -PassThru
     $window = Wait-DesktopWindow $desktop
+    $coldStartMs = [int64]$launchWatch.ElapsedMilliseconds
     [void] (Wait-Button $window $launcher 45 $true)
+  }
+  if ($script:ResourceArtifact) {
+    Invoke-ResourceRecorder @(
+      'cold-start',
+      '--artifact', $script:ResourceArtifact,
+      '--ms', [string]$coldStartMs
+    )
+    Start-Sleep -Seconds 4
+    Invoke-ResourceSample -Phase 'idle-1' -RootPid ([int]$desktop.Id) -AgentPids @() -ExpectAgentAbsent
+    Start-Sleep -Seconds 5
+    Invoke-ResourceSample -Phase 'idle-2' -RootPid ([int]$desktop.Id) -AgentPids @() -ExpectAgentAbsent
   }
   if ($DataOnly) {
     Test-DataWorkbench $window
@@ -2923,6 +3039,7 @@ try {
   if (Test-Path -LiteralPath $deniedOutput) { throw 'Rejected Claude write appeared after desktop restart' }
   Write-Output 'Windows installed desktop resumed the original Claude conversation after app exit'
   Close-Desktop $desktop
+  Invoke-ResourceExitCheck
 } finally {
   if (-not $desktop.HasExited) {
     [void] $desktop.CloseMainWindow()
