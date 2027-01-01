@@ -196,6 +196,14 @@ function Scroll-WorkbenchToTop($window) {
   }
 }
 
+function Scroll-WorkbenchToBottom($window) {
+  $scroll = Get-WorkbenchScrollPattern $window
+  if ($null -ne $scroll) {
+    $scroll.SetScrollPercent(-1.0, 100.0)
+    Start-Sleep -Milliseconds 250
+  }
+}
+
 function Get-UiaTextPattern($window) {
   $candidates = @($window)
   $documentType = New-Object System.Windows.Automation.PropertyCondition(
@@ -1710,7 +1718,8 @@ function Test-DataWorkbench($window) {
   Wait-WorkbenchTextContaining $window '当前 0/2 占用 · 1 项排队' 30
   Write-Output 'Windows data workbench cancelled the promoted task without auto-promoting the remaining FIFO item'
   Invoke-DataButton $window '取消排队'
-  Invoke-Button (Wait-Button $window '确认取消排队' 20)
+  Scroll-WorkbenchToBottom $window
+  Click-DataButtonOnce $window '确认取消排队'
   Wait-WorkbenchTextContaining $window '当前 0/2 占用 · 0 项排队' 30
   Wait-Text $window '当前没有排队任务。' 20
 
