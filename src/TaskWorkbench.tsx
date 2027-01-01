@@ -990,7 +990,10 @@ export default function TaskWorkbench({
                   projectId: input.projectId,
                   requestId,
                   summary: input.goal,
-                  sourceSessionId: currentSession?.id ?? null,
+                  sourceSessionId:
+                    currentSession?.projectPath === input.projectId
+                      ? currentSession.id
+                      : null,
                 },
                 "当前任务槽已满，任务已加入 FIFO 排队；不会自动预留或派发。",
               );
@@ -1008,6 +1011,7 @@ export default function TaskWorkbench({
       act,
       activeTasks,
       currentSession?.id,
+      currentSession?.projectPath,
       needsAttachPlan,
       onDraftChange,
       planBlocker,

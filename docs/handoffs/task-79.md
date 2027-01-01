@@ -132,6 +132,7 @@
 - Teambition 来源预留后端不再按全局 `queue_pending`、`parallel_occupied` 或 `managed_occupied` 拒绝；`BoardSnapshot`、Rust/TS 类型和前端已删除 `workflowAdmission` 旧协议字段，避免两套准入口径并存。
 - Windows 安装态探针在同一已安装 app 内启动两个项目的 CLI 会话和任务，通过真实 loopback 团队 fixture 的双 planner barrier 证明两个 `dispatch_active` 同时存在、账本两个槽同时运行、两路文档独立推进；释放后 FIFO 不自动提升，用户显式补全并晋升恰好一项。
 - 项目/来源写冲突继续由 Worktree 写者租约和来源任务占用检查阻断；容量只裁决跨任务主槽，不替代同项目写冲突检查。
+- 排队来源会话是可选字段；显式提供时必须存在并属于目标项目，前端只在与目标项目精确匹配时传入当前会话，后端继续拒绝不存在或跨项目的来源会话。
 
 ## 验收
 

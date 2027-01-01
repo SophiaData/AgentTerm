@@ -1535,68 +1535,88 @@ describe("task workbench", () => {
       await screen.findByText("主任务容量已设为 2，当前 1 项运行、0 项排队。"),
     ).toBeTruthy();
   });
-  it("opens a new plan and queues behind two occupied slots", async () => {
-    const current = view();
-    const secondTask = {
-      ...current.ledger.active!,
-      taskId: "task-2",
-      projectId: "/project-two",
-      generation: 2,
-    };
-    const full: WorkbenchView = {
-      ...current,
-      ledger: {
-        ...current.ledger,
-        revision: 9,
-        generation: 2,
-        capacity: 2,
-        activeCount: 2,
-        activeTasks: [current.ledger.active!, secondTask],
-      },
-    };
-    invoke.mockImplementation(async (command: string) => {
-      if (command === "workbench_snapshot") return full;
-      if (command === "enqueue_workbench_task") return full;
-      return {};
-    });
-    await act(async () => {
-      render(
-        <TaskWorkbench
-          projects={[
-            { id: "/project", name: "project", path: "/project" },
-            { id: "/project-two", name: "project-two", path: "/project-two" },
-          ]}
-          projectBusy={false}
-          projectError={null}
-          draft={{
-            ...emptyPlan(),
-            projectId: "/project-two",
-            goal: "第三项排队任务",
-            scope: "只读核对排队入口",
-          }}
-          onDraftChange={() => {}}
-          onAddProject={() => {}}
-          onRefreshProjects={() => {}}
-          currentSession={null}
-          onOpenWorktreeReview={() => {}}
-        />,
-      );
-    });
-    await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "加入排队" }));
-    });
-    expect(screen.getByRole("button", { name: "保存任务计划" })).toBeTruthy();
-    await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "保存任务计划" }));
-    });
-    expect(invoke).toHaveBeenCalledWith(
-      "enqueue_workbench_task",
-      expect.objectContaining({
+  it.each([
+    {
+      name: "without a session",
+      session: null,
+      expectedSourceSessionId: null,
+    },
+    {
+      name: "with a session from another project",
+      session: linkedSession,
+      expectedSourceSessionId: null,
+    },
+    {
+      name: "with a session from the target project",
+      session: { ...linkedSession, projectPath: "/project-two" },
+      expectedSourceSessionId: "session-1",
+    },
+  ])(
+    "opens a new plan and queues behind two occupied slots $name",
+    async ({ session, expectedSourceSessionId }) => {
+      const current = view();
+      const secondTask = {
+        ...current.ledger.active!,
+        taskId: "task-2",
         projectId: "/project-two",
-        summary: "第三项排队任务",
-      }),
-    );
-  });
+        generation: 2,
+      };
+      const full: WorkbenchView = {
+        ...current,
+        ledger: {
+          ...current.ledger,
+          revision: 9,
+          generation: 2,
+          capacity: 2,
+          activeCount: 2,
+          activeTasks: [current.ledger.active!, secondTask],
+        },
+      };
+      invoke.mockImplementation(async (command: string) => {
+        if (command === "workbench_snapshot") return full;
+        if (command === "enqueue_workbench_task") return full;
+        return {};
+      });
+      await act(async () => {
+        render(
+          <TaskWorkbench
+            projects={[
+              { id: "/project", name: "project", path: "/project" },
+              { id: "/project-two", name: "project-two", path: "/project-two" },
+            ]}
+            projectBusy={false}
+            projectError={null}
+            draft={{
+              ...emptyPlan(),
+              projectId: "/project-two",
+              goal: "第三项排队任务",
+              scope: "只读核对排队入口",
+            }}
+            onDraftChange={() => {}}
+            onAddProject={() => {}}
+            onRefreshProjects={() => {}}
+            currentSession={session}
+            onOpenWorktreeReview={() => {}}
+          />,
+        );
+      });
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "加入排队" }));
+      });
+      expect(screen.getByRole("button", { name: "保存任务计划" })).toBeTruthy();
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "保存任务计划" }));
+      });
+      expect(invoke).toHaveBeenCalledWith(
+        "enqueue_workbench_task",
+        expect.objectContaining({
+          projectId: "/project-two",
+          summary: "第三项排队任务",
+          sourceSessionId: expectedSourceSessionId,
+        }),
+      );
+    },
+  );
   it("labels failed worker attempts without misreporting a review failure", () => {
     const current = view();
     current.document!.events = [
