@@ -19,6 +19,7 @@ import time
 from typing import Any
 import urllib.error
 import urllib.request
+import uuid
 
 import resource_baseline as resources
 
@@ -163,26 +164,167 @@ class DaemonClient:
         return result.get("value")
 
 
-def claude_launch_arguments() -> list[str]:
+def claude_launch_arguments(session_id: str) -> list[str]:
     return [
-        "--bare",
-        "--print",
-        "--output-format",
-        "json",
+        "--session-id",
+        session_id,
+        "--permission-mode",
+        "manual",
         "--model",
         "claude-sonnet-4-6",
         "--strict-mcp-config",
         "--mcp-config",
         '{"mcpServers":{}}',
-        "--disable-slash-commands",
         "--tools",
         "",
-        "agentterm-resource-active",
     ]
 
 
 def session_state(value: Any) -> str:
     return str(value or "").lower()
+
+
+TERMINAL_QUERIES = (
+    (b"\x1b[6n", "\x1b[1;1R"),
+    (b"\x1b[c", "\x1b[?1;2c"),
+    (b"\x1b[>c", "\x1b[>0;0;0c"),
+)
+
+
+def decode_snapshot_output(snapshot: dict[str, Any]) -> bytes:
+    encoded = snapshot.get("outputBase64")
+    if not isinstance(encoded, str):
+        return b""
+    try:
+        return base64.b64decode(encoded, validate=True)
+    except (ValueError, TypeError) as error:
+        raise resources.ProbeError("agent_output_invalid") from error
+
+
+def terminal_text(raw: bytes) -> str:
+    text = raw.decode("utf-8", errors="ignore")
+    output: list[str] = []
+    escape = 0
+    for character in text:
+        if escape == 0:
+            if character == "\x1b":
+                escape = 1
+            elif character.isprintable():
+                output.append(character)
+        elif escape == 1:
+            if character == "[":
+                escape = 2
+            elif character == "]":
+                escape = 3
+            else:
+                escape = 0
+        elif escape == 2:
+            if "\x40" <= character <= "\x7e":
+                escape = 0
+        elif escape == 3:
+            if character == "\x07":
+                escape = 0
+            elif character == "\x1b":
+                escape = 4
+        elif character == "\\":
+            escape = 0
+    return "".join(output)
+
+
+def snapshot_session(client: DaemonClient, session_id: str) -> tuple[dict[str, Any], bytes]:
+    snapshot = client.rpc("pty/snapshot", {"sessionId": session_id})
+    if not isinstance(snapshot, dict):
+        raise resources.ProbeError("agent_snapshot_invalid")
+    session = snapshot.get("session")
+    if not isinstance(session, dict):
+        raise resources.ProbeError("agent_snapshot_invalid")
+    return session, decode_snapshot_output(snapshot)
+
+
+def answer_terminal_queries(
+    client: DaemonClient,
+    session_id: str,
+    output: bytes,
+    answered: set[bytes],
+) -> None:
+    for query, response in TERMINAL_QUERIES:
+        if query not in answered and query in output:
+            client.rpc(
+                "pty/input",
+                {"sessionId": session_id, "data": response},
+            )
+            answered.add(query)
+
+
+def wait_for_claude_ready(
+    client: DaemonClient,
+    session_id: str,
+    *,
+    timeout: float = 50,
+) -> None:
+    deadline = time.monotonic() + timeout
+    answered: set[bytes] = set()
+    while time.monotonic() < deadline:
+        session, output = snapshot_session(client, session_id)
+        if session_state(session.get("state")) == "exited":
+            raise resources.ProbeError("agent_ready_not_observed")
+        answer_terminal_queries(client, session_id, output, answered)
+        screen = terminal_text(output)
+        if "Trust this folder" in screen or "No, exit" in screen:
+            raise resources.ProbeError("agent_directory_trust_missing")
+        if "bypass permissions" in screen:
+            raise resources.ProbeError("agent_permission_policy_unexpected")
+        if any(
+            marker in screen
+            for marker in (
+                "for shortcuts",
+                "for help",
+                "? for",
+                'Try "',
+            )
+        ):
+            return
+        time.sleep(0.1)
+    raise resources.ProbeError("agent_ready_not_observed")
+
+
+def wait_for_model_request(
+    client: DaemonClient,
+    session_id: str,
+    model: Any,
+    *,
+    timeout: float = 50,
+) -> None:
+    deadline = time.monotonic() + timeout
+    answered: set[bytes] = set()
+    while time.monotonic() < deadline:
+        if model.started.wait(0.2):
+            return
+        session, output = snapshot_session(client, session_id)
+        if session_state(session.get("state")) == "exited":
+            raise resources.ProbeError("loopback_request_not_observed")
+        answer_terminal_queries(client, session_id, output, answered)
+    raise resources.ProbeError("loopback_request_not_observed")
+
+
+def wait_for_terminal_text(
+    client: DaemonClient,
+    session_id: str,
+    marker: str,
+    *,
+    timeout: float = 20,
+) -> None:
+    deadline = time.monotonic() + timeout
+    answered: set[bytes] = set()
+    while time.monotonic() < deadline:
+        session, output = snapshot_session(client, session_id)
+        answer_terminal_queries(client, session_id, output, answered)
+        if marker in terminal_text(output):
+            return
+        if session_state(session.get("state")) == "exited":
+            raise resources.ProbeError("agent_response_not_observed")
+        time.sleep(0.1)
+    raise resources.ProbeError("agent_response_not_observed")
 
 
 def read_ready(
@@ -389,12 +531,13 @@ def run(arguments: argparse.Namespace) -> int:
                     specifications=storage_specs,
                 )
 
+                session_uuid = str(uuid.uuid4())
                 start = client.rpc(
                     "pty/start",
                     {
                         "sessionId": "resource-probe",
                         "program": str(arguments.claude),
-                        "args": claude_launch_arguments(),
+                        "args": claude_launch_arguments(session_uuid),
                         "cwd": str(project),
                         "rows": 42,
                         "cols": 130,
@@ -412,8 +555,20 @@ def run(arguments: argparse.Namespace) -> int:
                 if not isinstance(start_offset, int) or start_offset < 0:
                     raise resources.ProbeError("agent_output_offset_unavailable")
 
-                if not model.started.wait(45):
-                    raise resources.ProbeError("loopback_request_not_observed")
+                wait_for_claude_ready(client, session_id)
+                client.rpc(
+                    "pty/input",
+                    {
+                        "sessionId": session_id,
+                        "data": "agentterm-resource-active",
+                    },
+                )
+                time.sleep(0.16)
+                client.rpc(
+                    "pty/input",
+                    {"sessionId": session_id, "data": "\r"},
+                )
+                wait_for_model_request(client, session_id, model)
                 resources.record_sample(
                     artifact,
                     phase="cli-ready",
@@ -450,19 +605,28 @@ def run(arguments: argparse.Namespace) -> int:
                 model.release.set()
                 if not model.responded.wait(15):
                     raise resources.ProbeError("loopback_response_not_observed")
+                wait_for_terminal_text(client, session_id, "AT-RESOURCE-OK")
+                time.sleep(0.7)
+                client.rpc(
+                    "pty/input",
+                    {"sessionId": session_id, "data": "/exit"},
+                )
+                time.sleep(0.16)
+                client.rpc(
+                    "pty/input",
+                    {"sessionId": session_id, "data": "\r"},
+                )
 
                 final_snapshot: dict[str, Any] | None = None
                 deadline = time.monotonic() + 30
                 while time.monotonic() < deadline:
-                    snapshot = client.rpc(
-                        "pty/snapshot",
-                        {"sessionId": session_id},
-                    )
-                    if isinstance(snapshot, dict):
-                        session = snapshot.get("session")
-                        if isinstance(session, dict) and session_state(
-                            session.get("state")
-                        ) == "exited":
+                    session, _ = snapshot_session(client, session_id)
+                    if session_state(session.get("state")) == "exited":
+                        snapshot = client.rpc(
+                            "pty/snapshot",
+                            {"sessionId": session_id},
+                        )
+                        if isinstance(snapshot, dict):
                             final_snapshot = snapshot
                             break
                     time.sleep(0.2)
