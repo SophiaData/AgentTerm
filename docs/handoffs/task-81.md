@@ -4,10 +4,11 @@
 - 工作树：任务 81 独立 worktree（文档不记录本机绝对路径）
 - 分支：`fix/task81-queued-source-session-20270101`
 - 基线：`origin/main` `cc83cbc95924bf53334261842a795c2027dca19d`（PR #263 合并提交）
+- 状态：PR #264 已合入 `main`；最终 head `8722824eea39d2bb9d50ded888dc3a4996f30652`，合并提交 `f609a58adc0e8e5811bdf85aac3a59404372f325`，未发布。
 - 修改范围：`src/TaskWorkbench.tsx`、`src/taskWorkbench.test.tsx`、`src-tauri/src/task_commands/commands.rs`、`src-tauri/src/task_commands/tests.rs`、任务 79/81 文档、任务清单与任务日志。
-- 边界：不删除或放宽后端项目归属校验，不做路径归一化，不改其他排队、派发或来源任务功能；不合并、不发布。
-- 验证状态：本机不执行测试、构建、lint、格式、检查或打包（含 `git diff --check`）；完整验证只走独立 PR 当前精确 head 的 GitHub Actions，macOS 保持暂停。
-- 证据权威：本文件是任务 81 缺陷、修改策略、回归覆盖与验证边界的唯一仓库权威；当前精确 head、run 与 job 结果由 PR 描述记录；`docs/tasks.md` 与任务日志只保留摘要并链接本文件。
+- 边界：不删除或放宽后端项目归属校验，不做路径归一化，不改其他排队、派发或来源任务功能；已合入、未发布。
+- 验证状态：本机不执行测试、构建、lint、格式、检查或打包（含 `git diff --check`）；完整验证只走独立 PR 最终精确 head 的 GitHub Actions，macOS 保持暂停。
+- 证据权威：本文件是任务 81 缺陷、修改策略、回归覆盖、验证边界与最终 CI 证据的唯一仓库权威；`docs/tasks.md` 与任务日志只保留摘要并链接本文件。
 
 ## 问题
 
@@ -23,9 +24,10 @@
 
 - 显式提供的来源会话必须存在且属于目标项目；后端拒绝条件不放宽。
 - 排队仍不会自动预留或派发，其他项目、任务和来源计划逻辑不变。
-- 不记录本机绝对路径或凭据，不合并、不发布。
+- 不记录本机绝对路径或凭据；已合入、未发布。
 
 ## 验证与收尾
 
-- 每轮提交推送后，先等待该精确 head 的 `Project quality` 全绿，再按仓库现有方式仅触发 Windows `Build packages`，跳过 TUI、npm、prerelease 与 macOS；失败时读取精确 head 日志修复并重新验证新 head。
-- 当前精确 head、run 与 job 结果以 PR 描述和 GitHub Actions 检查为准；未确认前不宣称通过。
+- 最终代码 head `8722824eea39d2bb9d50ded888dc3a4996f30652` 的 [Project quality run `53152016443`](https://github.com/SophiaData/AgentTerm/actions/runs/53152016443) 通过：`changes`、`frontend`、`rust-windows` 成功，`quality (macos-latest)` 跳过。
+- 同 head 的仅 Windows [Build packages run `53153101566`](https://github.com/SophiaData/AgentTerm/actions/runs/53153101566) 通过：`desktop (windows-latest)`、`windows-codex-reference`、`windows-data-workbench (claude)`、`windows-data-workbench (codex)` 成功；`tui`、`publish-npm`、`publish-prerelease` 与 macOS 作业跳过。
+- PR #264 已合入 `main`（合并提交 `f609a58adc0e8e5811bdf85aac3a59404372f325`），保持未发布。
