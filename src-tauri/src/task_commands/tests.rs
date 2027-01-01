@@ -3024,7 +3024,8 @@ fn dispatch_slot_read_and_activation_ignore_other_slot_revision() {
             }
             Ok(())
         })
-        .unwrap_err();
+        .err()
+        .expect("阶段变化时应拒绝激活");
     assert!(phase_error.contains("阶段"));
     assert!(state.runtime.lock_active().is_empty());
 
@@ -3034,7 +3035,8 @@ fn dispatch_slot_read_and_activation_ignore_other_slot_revision() {
         .unwrap();
     let owner_error = restarted
         .current_dispatch_store(&first_task, first_generation)
-        .unwrap_err();
+        .err()
+        .expect("错误归属应被拒绝");
     assert!(owner_error.contains("归属"), "{owner_error}");
     let restarted_ticket = Ticket {
         task_id: first_task.clone(),
@@ -3050,7 +3052,8 @@ fn dispatch_slot_read_and_activation_ignore_other_slot_revision() {
             &store,
             |_, _| Ok(()),
         )
-        .unwrap_err();
+        .err()
+        .expect("错误归属的激活应被拒绝");
     assert!(!owner_activation_error.is_empty());
     assert!(restarted.runtime.lock_active().is_empty());
     state
