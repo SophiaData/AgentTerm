@@ -2638,15 +2638,9 @@ fn controlled_dispatch_fixture(link: Option<SessionLink>) -> (Snapshot, Document
 #[test]
 fn controlled_dispatch_requires_a_matching_live_session_link() {
     let (snapshot, document, info) = controlled_dispatch_fixture(None);
-    let error = validate_controlled_dispatch(
-        &snapshot,
-        &document,
-        &info,
-        &info.id,
-        "task-controlled",
-        1,
-    )
-    .unwrap_err();
+    let error =
+        validate_controlled_dispatch(&snapshot, &document, &info, &info.id, "task-controlled", 1)
+            .unwrap_err();
     assert!(error.contains("关联"));
 
     let link = SessionLink {
@@ -2657,15 +2651,8 @@ fn controlled_dispatch_requires_a_matching_live_session_link() {
     };
     let (snapshot, document, info) = controlled_dispatch_fixture(Some(link));
     assert_eq!(
-        validate_controlled_dispatch(
-            &snapshot,
-            &document,
-            &info,
-            &info.id,
-            "task-controlled",
-            1,
-        )
-        .unwrap(),
+        validate_controlled_dispatch(&snapshot, &document, &info, &info.id, "task-controlled", 1,)
+            .unwrap(),
         Cli::Claude
     );
 }
@@ -2699,15 +2686,9 @@ fn controlled_dispatch_blocks_effective_unresolved_receipts_until_manual_reconci
         verified_execution: false,
         manual_reconciliation: None,
     });
-    let error = validate_controlled_dispatch(
-        &snapshot,
-        &document,
-        &info,
-        &info.id,
-        "task-controlled",
-        1,
-    )
-    .unwrap_err();
+    let error =
+        validate_controlled_dispatch(&snapshot, &document, &info, &info.id, "task-controlled", 1)
+            .unwrap_err();
     assert!(error.contains("尚未人工核实"), "{error}");
     document.external_receipts[0].manual_reconciliation =
         Some(crate::task_document::ManualReconciliation {
@@ -2716,15 +2697,8 @@ fn controlled_dispatch_blocks_effective_unresolved_receipts_until_manual_reconci
             recorded_at_ms: 2,
         });
     assert_eq!(
-        validate_controlled_dispatch(
-            &snapshot,
-            &document,
-            &info,
-            &info.id,
-            "task-controlled",
-            1,
-        )
-        .unwrap(),
+        validate_controlled_dispatch(&snapshot, &document, &info, &info.id, "task-controlled", 1,)
+            .unwrap(),
         Cli::Claude
     );
 }
@@ -4869,12 +4843,7 @@ fn workbench_selected_returns_exact_task_details_for_multiple_active_slots() {
         Some(first_task.as_str())
     );
     assert_eq!(
-        after_other_advance
-            .document
-            .as_ref()
-            .unwrap()
-            .plan
-            .task_id,
+        after_other_advance.document.as_ref().unwrap().plan.task_id,
         first_task
     );
 

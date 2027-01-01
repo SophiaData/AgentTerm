@@ -105,10 +105,7 @@ impl TaskLedgerState {
     }
 
     #[cfg(test)]
-    pub(crate) fn after_workbench_queue_read_for_test(
-        &self,
-        hook: impl FnOnce() + Send + 'static,
-    ) {
+    pub(crate) fn after_workbench_queue_read_for_test(&self, hook: impl FnOnce() + Send + 'static) {
         *self
             .after_workbench_queue_read
             .lock()
