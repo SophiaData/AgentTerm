@@ -4942,13 +4942,7 @@ fn workbench_selected_rejects_replaced_generation_after_first_read() {
     state.after_workbench_queue_read_for_test(move || {
         let revision = hook_ledger.queue_snapshot().unwrap().revision;
         hook_ledger
-            .cancel_reservation_exact(
-                &hook_project,
-                &hook_owner,
-                &hook_task,
-                generation,
-                revision,
-            )
+            .cancel_reservation_exact(&hook_project, &hook_owner, &hook_task, generation, revision)
             .unwrap();
         hook_ledger
             .claim(&hook_task, &hook_project, &hook_owner)
