@@ -2262,8 +2262,8 @@ def check_task_documents(root, project, second_project, cli_name):
         raise RuntimeError("Two queued tasks were not retained in FIFO order")
     queued_first, queued_second = ledger_records[queue_two_index]["queue"][:2]
     if (
-        queued_first["projectId"] != second_project_id
-        or queued_second["projectId"] != second_project_id
+        queued_first["projectId"] != project_id
+        or queued_second["projectId"] != project_id
         or queued_first["summary"] != QUEUED_FIRST_GOAL
         or queued_second["summary"] != QUEUED_SECOND_GOAL
     ):
@@ -2573,7 +2573,7 @@ def check_task_documents(root, project, second_project, cli_name):
     _, promoted_document = promoted_documents[0]
     if (
         promoted_document["plan"]["taskId"] != queued_first["taskId"]
-        or promoted_document["plan"]["projectId"] != second_project_id
+        or promoted_document["plan"]["projectId"] != project_id
         or promoted_document["plan"]["scope"] != QUEUED_PROMOTION_SCOPE
         or promoted_document["artifacts"]
         or promoted_document["events"]
