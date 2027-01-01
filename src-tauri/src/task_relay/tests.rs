@@ -573,17 +573,12 @@ fn running_phase_retries_five_lock_conflicts_without_triggering_recovery() {
     });
     let conflicts = std::sync::Arc::new(AtomicU64::new(0));
     let observed_conflicts = conflicts.clone();
-    let advanced = phase_with_retry_observer(
-        &ledger,
-        &ticket,
-        &running,
-        Phase::Running,
-        move || {
+    let advanced =
+        phase_with_retry_observer(&ledger, &ticket, &running, Phase::Running, move || {
             observed_conflicts.fetch_add(1, Ordering::Relaxed);
             conflict_tx.send(()).unwrap();
             ack_rx.recv().unwrap();
-        },
-    );
+        });
     holder.join().unwrap();
 
     let advanced = finish_failed_team_run(&ledger, &ticket, advanced.map(|_| ()));
