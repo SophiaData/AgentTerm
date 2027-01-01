@@ -1085,7 +1085,7 @@ function Get-ActiveSlotToggleState($button) {
 
 function Test-ActiveTaskConfirmed($window, [string] $Goal) {
   $activeTaskPattern = (
-    '(?m)^[ \t]*当前任务[ \t]*(?:\r?\n[ \t]*|[ \t]*)' +
+    '(?m)^[ \t]*当前任务[ \t]*\r?\n[ \t]*' +
     [System.Text.RegularExpressions.Regex]::Escape($Goal) +
     '[ \t]*(?=\r?\n|$)'
   )

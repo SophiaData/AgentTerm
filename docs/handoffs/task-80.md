@@ -21,7 +21,7 @@
 
 1. 删除 `Wait-WorkbenchTextContaining` 的定时滚顶分支及仅为其服务的 `Scroll-WorkbenchToTop`、`Get-WorkbenchScrollState`、`Restore-WorkbenchScroll`；保留 `TextPattern` 全文命中、无 `TextPattern` 时的 UIA 文本回退、超时诊断与原断言。
 2. `Select-ComboBoxOption` 在点击前确认目标控件完整位于 AgentTerm 客户区内且可点击：优先调用 `ScrollItemPattern.ScrollIntoView`，未进入视口时按目标与滚动容器 `BoundingRectangle` 计算并调整 `ScrollPattern`。保持“可见→点击展开→在 combo 子项优先查找精确选项→`SelectionItemPattern.Select`→10 秒回读”的顺序；只有点击和 `Expand()` 都未打开时才键盘回退，已打开分支不调用 `SetFocus`。
-3. `Test-ActiveTaskConfirmed` 依据 TaskCard 源码的块级 `<p>当前任务</p><h2>{goal}</h2>` 结构，在不引入未经实测的 UIA 祖先层级假设的前提下收紧 `TextPattern` 判据：要求“当前任务”位于行首，后接空白或换行与精确转义目标，目标后只允许水平空白并到达行尾；不接受旧正则的任意后缀匹配。
+3. `Test-ActiveTaskConfirmed` 依据 TaskCard 源码的块级 `<p>当前任务</p><h2>{goal}</h2>` 结构，在不引入未经实测的 UIA 祖先层级假设的前提下收紧 `TextPattern` 判据：要求“当前任务”位于行首，后必须跨越换行终止符再紧跟精确转义目标，目标后只允许水平空白并到达行尾；不接受同行匹配或旧正则的任意后缀匹配。
 4. 新增最小 `Focus-FormField`，复用既有点击入视口与 UIA focused-element 校验模式，但不发送按键、不写入 `ValuePattern`；`Select-ProjectByKeyboard` 改用该 helper 聚焦“任务目标”后继续现有两次 `Shift+Tab`、键盘选择及 10 秒精确回读。`Set-FormText` 与其他输入操作保持原样。
 5. `Wait-WorkbenchTextContaining` 超时时只追加诊断后继续抛出原异常：输出去重后的当前窗口 UIA `Name` 中包含“占用”“排队”“容量”“请选择”“主任务”的文本，并按主账本 v3 或旧格式输出此刻 active 数、queue 数、capacity、revision。诊断读取失败只记录 `ledger=unavailable`，原超时断言仍失败。
 
