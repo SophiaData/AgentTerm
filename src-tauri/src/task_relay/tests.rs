@@ -507,7 +507,7 @@ fn relay_phase_ignores_other_slot_revision_and_rejects_same_slot_pausing() {
         .active_snapshot_exact(&ticket.project_id, &ticket.task_id, ticket.generation)
         .unwrap();
     assert_eq!(still_paused.revision, paused.revision);
-    assert_eq!(still_paused.active.unwrap().phase, Phase::Pausing);
+    assert_eq!(still_paused.active.as_ref().unwrap().phase, Phase::Pausing);
 
     let recovered = phase(&ledger, &ticket, &still_paused, Phase::RecoveryRequired).unwrap();
     assert_eq!(recovered.active.unwrap().phase, Phase::RecoveryRequired);
@@ -648,7 +648,7 @@ fn late_failure_cleanup_cannot_overwrite_a_new_dispatch_or_owner() {
     recover_after_failure(
         &ledger,
         &ticket,
-        FailureRecoveryMode::DelayedCleanup { last: &last },
+        FailureRecoveryMode::DelayedCleanup { last: last.clone() },
     )
     .unwrap();
     assert_eq!(ledger.snapshot().unwrap(), new_dispatch);
@@ -661,7 +661,7 @@ fn late_failure_cleanup_cannot_overwrite_a_new_dispatch_or_owner() {
         &ledger,
         &wrong_owner,
         FailureRecoveryMode::DelayedCleanup {
-            last: &new_dispatch,
+            last: new_dispatch.clone(),
         },
     )
     .unwrap();
@@ -1182,7 +1182,7 @@ fn recovery_reports_an_uninitialized_ledger_without_releasing_the_active_one() {
         recover_after_failure(
             &missing,
             &ticket,
-            FailureRecoveryMode::DelayedCleanup { last: &last },
+            FailureRecoveryMode::DelayedCleanup { last: last.clone() },
         )
         .is_err()
     );

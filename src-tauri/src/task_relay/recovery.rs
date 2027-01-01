@@ -183,18 +183,18 @@ pub(super) fn phase_from_current(
     phase(ledger, ticket, &current, next)
 }
 
-#[derive(Clone, Copy)]
-pub(super) enum FailureRecoveryMode<'a> {
+pub(super) enum FailureRecoveryMode {
     /// The synchronous owner still holds this task's dispatch lease.
     ActiveDispatch,
     /// A later cleanup may run after a new same-task dispatch has started.
-    DelayedCleanup { last: &'a Snapshot },
+    #[cfg(test)]
+    DelayedCleanup { last: Snapshot },
 }
 
 pub(super) fn recover_after_failure(
     ledger: &Ledger,
     ticket: &Ticket,
-    mode: FailureRecoveryMode<'_>,
+    mode: FailureRecoveryMode,
 ) -> Result<(), crate::task_ledger::LedgerError> {
     use crate::task_ledger::LedgerError;
     for retry in 0..5 {
@@ -221,7 +221,7 @@ pub(super) fn recover_after_failure(
             {
                 return Ok(());
             }
-            match mode {
+            match &mode {
                 FailureRecoveryMode::ActiveDispatch => {
                     match ledger.advance_phase_exact(
                         &ticket.project_id,
@@ -235,6 +235,7 @@ pub(super) fn recover_after_failure(
                         Err(error) => Err(error),
                     }
                 }
+                #[cfg(test)]
                 FailureRecoveryMode::DelayedCleanup { last } => {
                     // Only our last state or one intervening stop/handoff
                     // belongs to this dispatch. Recovery followed by a new
