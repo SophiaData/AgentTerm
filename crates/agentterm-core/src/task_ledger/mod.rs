@@ -84,10 +84,7 @@ impl Phase {
             Self::WaitingInput => matches!(next, Self::Running | Self::Verifying),
             Self::Running => matches!(
                 next,
-                Self::Running
-                    | Self::Verifying
-                    | Self::WaitingInput
-                    | Self::RecoveryRequired
+                Self::Running | Self::Verifying | Self::WaitingInput | Self::RecoveryRequired
             ),
             Self::Verifying => matches!(next, Self::WaitingInput | Self::RecoveryRequired),
             Self::Pausing => next == Self::RecoveryRequired,

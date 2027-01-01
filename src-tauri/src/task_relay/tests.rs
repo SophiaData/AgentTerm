@@ -1,8 +1,7 @@
 use super::cli::resolve_native;
 use super::protocol::{parse, prompt, stop_evidence};
 use super::recovery::{
-    FailureRecoveryMode, phase, recover_after_failure,
-    resume_recorded_after_recovery_with_binaries,
+    FailureRecoveryMode, phase, recover_after_failure, resume_recorded_after_recovery_with_binaries,
 };
 use super::runner::{
     ensure_stop_request, run_observed, run_observed_with_start,
