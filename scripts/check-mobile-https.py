@@ -82,14 +82,27 @@ def main():
         certificate = root / "cert.pem"
         private_key = root / "key.pem"
         csr = root / "server.csr"
+        ca_config = root / "ca.cnf"
         extensions = root / "server-ext.cnf"
+        ca_config.write_text(
+            "[req]\n"
+            "distinguished_name = req_distinguished_name\n"
+            "prompt = no\n"
+            "x509_extensions = v3_ca\n"
+            "\n"
+            "[req_distinguished_name]\n"
+            "CN = AgentTerm test CA\n"
+            "\n"
+            "[v3_ca]\n"
+            "basicConstraints = critical, CA:TRUE\n"
+            "keyUsage = critical, keyCertSign, cRLSign\n"
+            "subjectKeyIdentifier = hash\n",
+            encoding="ascii",
+        )
         subprocess.run(
             ["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
              "-keyout", str(ca_key), "-out", str(ca_certificate), "-days", "1",
-             "-subj", "/CN=AgentTerm test CA",
-             "-addext", "basicConstraints=critical,CA:TRUE",
-             "-addext", "keyUsage=critical,keyCertSign,cRLSign",
-             "-addext", "subjectKeyIdentifier=hash"],
+             "-config", str(ca_config)],
             check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
         subprocess.run(
