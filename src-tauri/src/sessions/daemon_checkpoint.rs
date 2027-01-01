@@ -527,7 +527,7 @@ mod tests {
     static SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
     fn temp_path(label: &str) -> PathBuf {
-        let directory = std::env::temp_dir().join(format!(
+        let directory = std::env::temp_dir().canonicalize().unwrap().join(format!(
             "agentterm-daemon-checkpoint-{label}-{}-{}",
             std::process::id(),
             SEQUENCE.fetch_add(1, Ordering::Relaxed)

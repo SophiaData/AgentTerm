@@ -1799,7 +1799,7 @@ mod tests {
                 .unwrap()
                 .as_nanos();
             let seq = TEST_TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
-            let path = std::env::temp_dir().join(format!(
+            let path = std::env::temp_dir().canonicalize().unwrap().join(format!(
                 "agentterm-worktree-{label}-{}-{nonce}-{seq}",
                 std::process::id()
             ));
