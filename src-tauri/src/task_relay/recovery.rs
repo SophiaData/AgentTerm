@@ -12,22 +12,36 @@ use super::runner::{run_recorded_with_control_with_binaries, validate_plan};
 const LOCK_RETRIES: usize = 8;
 const LOCK_RETRY_DELAY: Duration = Duration::from_millis(20);
 
-fn retry_lock_unavailable<T>(
+fn retry_ledger<T>(
     mut operation: impl FnMut() -> Result<T, LedgerError>,
-    mut on_lock_unavailable: impl FnMut(),
+    mut retryable: impl FnMut(&LedgerError) -> bool,
+    mut on_retry: impl FnMut(),
 ) -> Result<T, LedgerError> {
     for attempt in 0..=LOCK_RETRIES {
-        match operation() {
-            Err(LedgerError::LockUnavailable) if attempt < LOCK_RETRIES => {
-                // Only contention before a transaction may be retried. Never
-                // retry I/O with an unknown commit state, or a CLI invocation.
-                on_lock_unavailable();
-                std::thread::sleep(LOCK_RETRY_DELAY);
-            }
-            result => return result,
+        let result = operation();
+        let should_retry = match &result {
+            Err(error) if attempt < LOCK_RETRIES => retryable(error),
+            _ => false,
+        };
+        if should_retry {
+            on_retry();
+            std::thread::sleep(LOCK_RETRY_DELAY);
+            continue;
         }
+        return result;
     }
-    unreachable!("bounded lock retry loop always returns")
+    unreachable!("bounded ledger retry loop always returns")
+}
+
+fn retry_lock_unavailable<T>(
+    operation: impl FnMut() -> Result<T, LedgerError>,
+    on_lock_unavailable: impl FnMut(),
+) -> Result<T, LedgerError> {
+    retry_ledger(
+        operation,
+        |error| matches!(error, LedgerError::LockUnavailable),
+        on_lock_unavailable,
+    )
 }
 
 /// Read-only assessment for a restarted coordinator. It does not mutate the
@@ -234,7 +248,7 @@ pub(super) fn recover_after_failure(
     mode: FailureRecoveryMode,
 ) -> Result<(), crate::task_ledger::LedgerError> {
     use crate::task_ledger::LedgerError;
-    retry_lock_unavailable(
+    retry_ledger(
         || {
             let current = match ledger.active_snapshot_exact(
                 &ticket.project_id,
@@ -298,6 +312,7 @@ pub(super) fn recover_after_failure(
                 }
             }
         },
+        |error| matches!(error, LedgerError::LockUnavailable | LedgerError::Stale),
         || {},
     )
 }
