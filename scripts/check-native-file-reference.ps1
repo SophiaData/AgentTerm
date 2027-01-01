@@ -984,7 +984,6 @@ function Select-ActiveSlot($window, [string] $TaskId, [string] $Goal) {
     }
     $canAttemptSelection = (
       $null -ne $button -and
-      -not $currentTaskConfirmed -and
       $toggleState -ne [System.Windows.Automation.ToggleState]::On -and
       $enabled -and
       ($null -eq $lastSelectionAttempt -or
