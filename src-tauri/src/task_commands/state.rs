@@ -31,7 +31,7 @@ enum WorkbenchSelectionUpdate {
 }
 
 enum WorkbenchSelectedOutcome {
-    Ready(WorkbenchView),
+    Ready(Box<WorkbenchView>),
     Retry,
 }
 
@@ -593,7 +593,7 @@ impl TaskLedgerState {
     ) -> Result<WorkbenchView, String> {
         for retry in 0..=WORKBENCH_SELECTION_RETRIES {
             match self.workbench_selected_once(selected_task_id)? {
-                WorkbenchSelectedOutcome::Ready(view) => return Ok(view),
+                WorkbenchSelectedOutcome::Ready(view) => return Ok(*view),
                 WorkbenchSelectedOutcome::Retry if retry < WORKBENCH_SELECTION_RETRIES => continue,
                 WorkbenchSelectedOutcome::Retry => {
                     return Err("任务状态已变化，请刷新".into());
@@ -774,7 +774,7 @@ impl TaskLedgerState {
         if interrupted && let Some(active) = &mut ledger_view.active {
             active.recovery_required = true;
         }
-        Ok(WorkbenchSelectedOutcome::Ready(WorkbenchView {
+        Ok(WorkbenchSelectedOutcome::Ready(Box::new(WorkbenchView {
             ledger: ledger_view,
             selected_task_id: selected_slot.as_ref().map(|slot| slot.task.task_id.clone()),
             document,
@@ -784,7 +784,7 @@ impl TaskLedgerState {
             evidence_valid,
             all_processes_exited,
             external_receipt_reconciliation,
-        }))
+        })))
     }
 
     fn workbench_selection_update(
