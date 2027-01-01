@@ -3069,6 +3069,11 @@ def check_desktop_data():
                     check_desktop_data_for_cli(
                         base_root, cli_name, claude_bin, codex_bin, gateway
                     )
+                    print(
+                        f"Windows {cli_name} data workbench completed; waiting 10 seconds for desktop, CLI and WebView helper processes to exit",
+                        flush=True,
+                    )
+                    time.sleep(10)
             finally:
                 gateway.shutdown()
                 gateway_thread.join()
