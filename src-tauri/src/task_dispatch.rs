@@ -150,7 +150,7 @@ impl TaskLedgerState {
         if runtime.contains_key(task_id) {
             return Err("该任务已有受控派发正在运行，请先核对当前状态".into());
         }
-        let (snapshot, store) = self.current_store(task_id, generation, revision, true)?;
+        let (snapshot, store) = self.current_dispatch_store(task_id, generation)?;
         let active = snapshot
             .active
             .as_ref()
@@ -167,7 +167,7 @@ impl TaskLedgerState {
             return Err("任务已进入自动团队流程，不能切换到旧式受控接力".into());
         }
         let cli = validate_controlled_dispatch(
-            &snapshot, &document, &info, session_id, task_id, generation, revision,
+            &snapshot, &document, &info, session_id, task_id, generation,
         )?;
         let project_dir = PathBuf::from(&info.project_path)
             .canonicalize()
@@ -189,7 +189,7 @@ impl TaskLedgerState {
         Ok((ticket, plan, store))
     }
 
-    fn activate_dispatch_holding_runtime<F>(
+    pub(crate) fn activate_dispatch_holding_runtime<F>(
         &self,
         mut runtime: std::sync::MutexGuard<'_, HashMap<String, ActiveDispatch>>,
         ticket: &Ticket,
@@ -203,13 +203,17 @@ impl TaskLedgerState {
             return Err("该任务已有受控派发正在运行，请先核对当前状态".into());
         }
         let ledger = self.ledger()?;
+        let control = crate::task_process::ProcessControl::new();
+        let token = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
         let mut failure = None;
-        let checked = ledger.with_owned_active_task_exact(
+        let checked = ledger.with_owned_active_task_slot(
             &ticket.project_id,
             &self.owner_id,
             &ticket.task_id,
             ticket.generation,
-            ticket.revision,
             |active| {
                 let document = match store.snapshot() {
                     Ok(document) => document,
@@ -218,33 +222,29 @@ impl TaskLedgerState {
                         return Err(LedgerError::DocumentGate);
                     }
                 };
-                match validate(active, &document) {
-                    Ok(()) => Ok(()),
-                    Err(message) => {
-                        failure = Some(message);
-                        Err(LedgerError::DocumentGate)
-                    }
+                if let Err(message) = validate(active, &document) {
+                    failure = Some(message);
+                    return Err(LedgerError::DocumentGate);
                 }
+                if let Err(message) = self.runtime.activate_holding(
+                    &mut runtime,
+                    ActiveDispatch {
+                        token,
+                        task_id: ticket.task_id.clone(),
+                        project_id: ticket.project_id.clone(),
+                        generation: ticket.generation,
+                        control: control.clone(),
+                    },
+                ) {
+                    failure = Some(message);
+                    return Err(LedgerError::DocumentGate);
+                }
+                Ok(())
             },
         );
         if let Err(error) = checked {
             return Err(failure.unwrap_or_else(|| error.to_string()));
         }
-        let control = crate::task_process::ProcessControl::new();
-        let token = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
-        self.runtime.activate_holding(
-            &mut runtime,
-            ActiveDispatch {
-                token,
-                task_id: ticket.task_id.clone(),
-                project_id: ticket.project_id.clone(),
-                generation: ticket.generation,
-                control: control.clone(),
-            },
-        )?;
         drop(runtime);
         self.runtime.notify_change();
         Ok((ledger, token, control))
@@ -256,7 +256,7 @@ impl TaskLedgerState {
         ticket: Ticket,
         plan: RelayPlan,
         store: DocumentStore,
-    ) -> Result<(), String> {
+    ) -> Result<WorkbenchView, String> {
         let task_id = ticket.task_id.clone();
         let generation = ticket.generation;
         let (ledger, token, control) = self.activate_dispatch_holding_runtime(
@@ -274,6 +274,15 @@ impl TaskLedgerState {
                 ensure_dispatch_document(active, document, &task_id, generation)
             },
         )?;
+        // The background thread may advance the ledger immediately after spawn.
+        // Capture the accepted dispatch view before that race can make it stale.
+        let view = match self.workbench_selected(Some(&task_id)) {
+            Ok(view) => view,
+            Err(error) => {
+                self.runtime.clear_active(token, &task_id, generation);
+                return Err(error);
+            }
+        };
         let lease = DispatchLease {
             runtime: self.runtime.clone(),
             token,
@@ -296,7 +305,7 @@ impl TaskLedgerState {
                 self.runtime.clear_active(token, &task_id, generation);
                 "无法启动受控派发线程，任务继续占用".to_string()
             })?;
-        Ok(())
+        Ok(view)
     }
 
     pub(crate) fn start_team_dispatch_holding_runtime(
@@ -445,7 +454,6 @@ pub(crate) fn validate_controlled_dispatch(
     session_id: &str,
     task_id: &str,
     generation: u64,
-    revision: u64,
 ) -> Result<Cli, String> {
     let active = snapshot
         .active
@@ -453,8 +461,7 @@ pub(crate) fn validate_controlled_dispatch(
         .ok_or_else(|| "没有当前主任务，不能受控派发".to_string())?;
     let team_resume = document.events.iter().any(|event| event.team.is_some())
         && matches!(active.phase, Phase::WaitingInput | Phase::RecoveredReserved);
-    if snapshot.revision != revision
-        || snapshot.generation != generation
+    if snapshot.generation != generation
         || active.task_id != task_id
         || (!active.phase.is_reserved() && !team_resume)
     {

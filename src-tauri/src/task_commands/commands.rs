@@ -751,8 +751,7 @@ pub fn dispatch_controlled_task(
         expected_revision,
         &session_id,
     )?;
-    state.start_controlled_dispatch_holding_runtime(runtime, ticket, plan, store)?;
-    state.workbench_selected(Some(&task_id))
+    state.start_controlled_dispatch_holding_runtime(runtime, ticket, plan, store)
 }
 
 #[tauri::command(async)]
@@ -770,7 +769,7 @@ pub fn dispatch_team_task(
     if runtime.contains_key(&task_id) {
         return Err("已有受控派发正在运行，请先核对当前状态".into());
     }
-    let (snapshot, store) = state.current_store(&task_id, generation, expected_revision, true)?;
+    let (snapshot, store) = state.current_dispatch_store(&task_id, generation)?;
     let active = snapshot
         .active
         .as_ref()
@@ -799,7 +798,6 @@ pub fn dispatch_team_task(
         &session_id,
         &task_id,
         generation,
-        expected_revision,
     )?;
     let step = crate::task_relay::team_next_step_for_command(&document, reply.as_deref())?;
     let _ = crate::task_team::prompt(

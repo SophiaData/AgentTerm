@@ -32,6 +32,8 @@ pub struct TaskLedgerState {
     workbench_change_receiver: Mutex<Option<Receiver<()>>>,
     #[cfg(test)]
     test_fail_next_release_append: std::sync::atomic::AtomicBool,
+    #[cfg(test)]
+    after_workbench_queue_read: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 #[derive(Clone, Copy)]
@@ -63,6 +65,8 @@ impl Default for TaskLedgerState {
             workbench_change_receiver: Mutex::new(Some(workbench_change_receiver)),
             #[cfg(test)]
             test_fail_next_release_append: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(test)]
+            after_workbench_queue_read: Mutex::new(None),
         }
     }
 }
@@ -90,6 +94,37 @@ impl TaskLedgerState {
     pub(crate) fn fail_next_release_append_for_test(&self) {
         self.test_fail_next_release_append
             .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_owner_for_test(owner_id: &str) -> Self {
+        Self {
+            owner_id: owner_id.into(),
+            ..Self::default()
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn after_workbench_queue_read_for_test(
+        &self,
+        hook: impl FnOnce() + Send + 'static,
+    ) {
+        *self
+            .after_workbench_queue_read
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Box::new(hook));
+    }
+
+    #[cfg(test)]
+    fn run_after_workbench_queue_read(&self) {
+        let hook = self
+            .after_workbench_queue_read
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        if let Some(hook) = hook {
+            hook();
+        }
     }
 
     /// Backend-only; the frontend cannot choose another ledger or owner ID.
@@ -549,10 +584,15 @@ impl TaskLedgerState {
     ) -> Result<WorkbenchView, String> {
         let ledger = self.ledger()?;
         let queue_snapshot = ledger.queue_snapshot().map_err(|error| error.to_string())?;
+        #[cfg(test)]
+        self.run_after_workbench_queue_read();
         let selected_slot = self
             .selected_slot(&queue_snapshot, selected_task_id)
             .cloned();
-        let snapshot = selected_slot.as_ref().map(|slot| Snapshot {
+        let resolved_selected_task_id = selected_slot
+            .as_ref()
+            .map(|slot| slot.task.task_id.as_str());
+        let mut snapshot = selected_slot.as_ref().map(|slot| Snapshot {
             revision: queue_snapshot.revision,
             generation: slot.generation,
             active: Some(slot.task.clone()),
@@ -589,9 +629,27 @@ impl TaskLedgerState {
         } else {
             (None, false)
         };
-        // Never combine an old document with a new task or another window.
-        if ledger.queue_snapshot().map_err(|error| error.to_string())? != queue_snapshot {
+        // Never combine an old document with a changed selected task. Other
+        // slots may advance independently and only refresh their own summary.
+        let queue_snapshot = ledger.queue_snapshot().map_err(|error| error.to_string())?;
+        let latest_selected_slot = selected_slot
+            .as_ref()
+            .and_then(|slot| {
+                queue_snapshot
+                    .active_tasks
+                    .iter()
+                    .find(|current| current.task.task_id == slot.task.task_id)
+            })
+            .cloned();
+        if latest_selected_slot != selected_slot
+            || (selected_slot.is_none() && !queue_snapshot.active_tasks.is_empty())
+        {
             return Err("任务状态已变化，请刷新".into());
+        }
+        if let (Some(snapshot), Some(slot)) = (&mut snapshot, latest_selected_slot.as_ref()) {
+            snapshot.revision = queue_snapshot.revision;
+            snapshot.generation = slot.generation;
+            snapshot.active = Some(slot.task.clone());
         }
         // A failed relay may be unable to persist its final recovery phase.
         // Reading this state must expose recovery without rewriting the ledger.
@@ -682,7 +740,7 @@ impl TaskLedgerState {
         } else {
             None
         };
-        let mut ledger_view = self.ledger_view(&queue_snapshot, selected_task_id);
+        let mut ledger_view = self.ledger_view(&queue_snapshot, resolved_selected_task_id);
         if interrupted && let Some(active) = &mut ledger_view.active {
             active.recovery_required = true;
         }
@@ -1158,6 +1216,26 @@ impl TaskLedgerState {
         Ok((snapshot, store))
     }
 
+    /// Task-level dispatch reads one exact active slot without gating on the
+    /// global ledger revision, which may advance when another slot changes.
+    pub(crate) fn current_dispatch_store(
+        &self,
+        task_id: &str,
+        generation: u64,
+    ) -> Result<(Snapshot, DocumentStore), String> {
+        let ledger = self.ledger()?;
+        let snapshot = self.exact_dispatch_snapshot(&ledger, task_id, generation)?;
+        let active = snapshot
+            .active
+            .as_ref()
+            .ok_or_else(|| "没有当前主任务".to_string())?;
+        if active.owner_id != self.owner_id || active.phase == Phase::RecoveryRequired {
+            return Err("任务归属或执行状态待核实，当前仅可查看".into());
+        }
+        let store = self.document_store(task_id, generation)?;
+        Ok((snapshot, store))
+    }
+
     fn exact_active_snapshot(
         &self,
         ledger: &Ledger,
@@ -1175,6 +1253,26 @@ impl TaskLedgerState {
             .find(|slot| slot.task.task_id == task_id && slot.generation == generation)
             .cloned()
             .ok_or_else(|| "没有当前主任务".to_string())?;
+        Ok(Snapshot {
+            revision: snapshot.revision,
+            generation: slot.generation,
+            active: Some(slot.task),
+        })
+    }
+
+    fn exact_dispatch_snapshot(
+        &self,
+        ledger: &Ledger,
+        task_id: &str,
+        generation: u64,
+    ) -> Result<Snapshot, String> {
+        let snapshot = ledger.queue_snapshot().map_err(|error| error.to_string())?;
+        let slot = snapshot
+            .active_tasks
+            .iter()
+            .find(|slot| slot.task.task_id == task_id && slot.generation == generation)
+            .cloned()
+            .ok_or_else(|| "任务代次或版本已变化，请刷新".to_string())?;
         Ok(Snapshot {
             revision: snapshot.revision,
             generation: slot.generation,
