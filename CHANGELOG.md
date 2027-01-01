@@ -2,18 +2,18 @@
 
 > 给老板看的白话流水账：每完成一个功能记一条，新条目在最上面。
 
-## 未发布：macOS arm64 GitHub Actions 产品验收恢复（任务 82，PR #266 已验证、未合并）
+## 未发布：macOS arm64 GitHub Actions 产品验收恢复（任务 82，PR #266 已合入、未发布）
 
 - 恢复 macOS arm64 质量门。修复 macOS Clippy 多余返回、测试临时目录和宿主机绝对路径夹具、macOS 僵尸进程组探测返回 `EPERM` 时的停止确认，以及 LibreSSL 下临时 CA 扩展生成。生产路径安全校验、进程树停止确认和 HTTPS 主机名/证书校验都没有放宽。
 - 精确代码 head `56939529bfa92cd0ce7f8719e62baf105848558b` 的 [Project quality run `53166986196`](https://github.com/SophiaData/AgentTerm/actions/runs/53166986196) 全绿，`quality (macos-latest)` 实际执行并通过 Rust 全量回归、真实 Claude CLI 与 HTTPS 控制面验收。
 - 同 head 的仅 macOS [Build packages run `53168771521`](https://github.com/SophiaData/AgentTerm/actions/runs/53168771521) 成功生成并上传未签名 `darwin-aarch64-dmg` 与 `agentterm-macos-arm64` 产物，完成内置 daemon、两页 PDF 预览、真实 macOS CLI PTY 和退出清理验收。Windows、npm 与发布 job 均跳过。
-- 当前只证明 GitHub Actions 隔离 macOS arm64 runner 上的未签名预览包构建与产品验收。真实 Apple Silicon 用户设备、Developer ID 签名、公证和正式安装/升级仍未完成。PR #266 未合并、未发布；完整证据见[任务 82 交接](docs/handoffs/task-82.md)。
+- 当前只证明 GitHub Actions 隔离 macOS arm64 runner 上的未签名预览包构建与产品验收。真实 Apple Silicon 用户设备、Developer ID 签名、公证和正式安装/升级仍未完成。PR #266 已合入 `main`（merge `8f02e5d8ce43e3990723a857000063d6827d7a1d`，最终 head `8be844c7bf11bac4921bb1bbc2ced33fe33bb520`），未发布；完整证据见[任务 82 交接](docs/handoffs/task-82.md)。
 
 ## 未发布：macOS 外部会话只读发现（任务 83，待验证）
 
 - 将外部会话只读发现从 Windows/Linux 补齐到 macOS，使用本机 `proc_*` 与 `sysctl(KERN_PROCARGS2)` 只读 API 获取进程、父 PID、启动时间、cwd、可执行文件与命令行，不启动 shell、`ps`、`lsof` 或其他外部命令。
-- 复用既有 Claude Code / Codex 候选识别、显式会话 ID 提取、AgentTerm 本地 PTY/ACP/daemon 受管根及后代排除、固定不可发现原因和确定性排序；不读取 CLI 历史或 rollout 元数据，不提供 attach、输入、resume、停止或配置写入。
-- 新增 macOS `KERN_PROCARGS2`、固定长度 vnode 路径解析与平台分类/受管排除回归；本机未运行测试、构建、lint、格式或检查，完整验证交由独立 PR 的 GitHub Actions。真实 Apple Silicon 设备、受保护进程字段可用性与终端窗口/pane 映射仍未验收。
+- 复用既有 Claude Code / Codex 候选识别、显式会话 ID 提取、AgentTerm 本地 PTY/ACP/daemon 受管根及后代排除、固定不可发现原因和确定性排序；macOS `process_birth` 与外部快照共用 `PROC_PIDTBSDINFO` 及同一毫秒换算，避免受管 CLI 被误列。不读取 CLI 历史或 rollout 元数据，不提供 attach、输入、resume、停止或配置写入。
+- 新增 macOS `KERN_PROCARGS2`、固定长度 vnode 路径解析、真实进程启动时间一致性与平台分类/受管排除回归；本机未运行测试、构建、lint、格式或类型检查，完整验证交由独立 PR 的 GitHub Actions。真实 Apple Silicon 设备、受保护进程字段可用性与终端窗口/pane 映射仍未验收。
 
 ## 未发布：跨项目多槽主任务产品化（任务 79，PR #262 代码验证通过、未合并）
 

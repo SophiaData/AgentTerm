@@ -145,10 +145,10 @@ mod macos {
         Some(ProcessSample {
             identity: ProcessIdentity {
                 pid,
-                started_at: bsd
-                    .pbi_start_tvsec
-                    .saturating_mul(1_000)
-                    .saturating_add(bsd.pbi_start_tvusec / 1_000),
+                started_at: crate::resource_usage::macos_process_started_at_ms(
+                    bsd.pbi_start_tvsec,
+                    bsd.pbi_start_tvusec,
+                )?,
             },
             resident_bytes: task.pti_resident_size,
             cpu_ns: task.pti_total_user.saturating_add(task.pti_total_system),
@@ -156,7 +156,11 @@ mod macos {
     }
 
     pub(super) fn process_birth(pid: u32) -> Option<u64> {
-        process_sample(pid).map(|sample| sample.identity.started_at)
+        let info = bsd_info(pid)?;
+        crate::resource_usage::macos_process_started_at_ms(
+            info.pbi_start_tvsec,
+            info.pbi_start_tvusec,
+        )
     }
 
     pub(super) fn process_table() -> Result<HashMap<u32, ProcessEntry>, String> {

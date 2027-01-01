@@ -1253,10 +1253,10 @@ mod platform {
             let Some(info) = bsd_info(pid) else {
                 continue;
             };
-            let started_at_ms = info
-                .pbi_start_tvsec
-                .checked_mul(1_000)
-                .and_then(|value| value.checked_add(info.pbi_start_tvusec / 1_000));
+            let started_at_ms = crate::resource_usage::macos_process_started_at_ms(
+                info.pbi_start_tvsec,
+                info.pbi_start_tvusec,
+            );
             let executable = executable_path(pid)
                 .or_else(|| macos_path_to_string(&info.pbi_name))
                 .or_else(|| macos_path_to_string(&info.pbi_comm));
@@ -1364,6 +1364,25 @@ mod platform {
                 vnode_path_to_string(&raw).as_deref(),
                 Some("/tmp/agentterm")
             );
+        }
+
+        #[test]
+        fn managed_process_birth_matches_external_snapshot_start_time() {
+            let mut child = std::process::Command::new("/bin/sleep")
+                .arg("10")
+                .spawn()
+                .expect("spawn sleep fixture");
+            let pid = child.id();
+            let info = bsd_info(pid).expect("managed child must have BSD info");
+            let snapshot_started_at_ms = crate::resource_usage::macos_process_started_at_ms(
+                info.pbi_start_tvsec,
+                info.pbi_start_tvusec,
+            );
+            let identity_started_at_ms = crate::resource_usage::process_birth(pid);
+            child.kill().expect("kill sleep fixture");
+            child.wait().expect("reap sleep fixture");
+            assert!(snapshot_started_at_ms.is_some());
+            assert_eq!(identity_started_at_ms, snapshot_started_at_ms);
         }
     }
 }

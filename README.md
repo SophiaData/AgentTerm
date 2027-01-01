@@ -18,7 +18,7 @@ Windows 首次运行时可能出现 SmartScreen 提示。
 [Project quality 52762415400](https://github.com/SophiaData/AgentTerm/actions/runs/52762415400) 通过）；任务 62 的 Windows 安装态
 Claude Code 与 Codex 自动团队验收已通过 [PR #246](https://github.com/SophiaData/AgentTerm/pull/246) 合入 `main`（最终 head `002afa0a214058feefccd4a3d4e834b91030ce3c`，merge `4e05ab7cbfcf5cff54850605b5bcef8e357c2131`，Project quality `52795011976` 与仅 Windows 完整 Build packages `52795071996` 通过）。
 截至 2027-01-01，macOS arm64 GitHub Actions 隔离 runner 的质量门、真实 Claude CLI、HTTPS 控制面、未签名 DMG、内置 daemon、PDF 预览与 TUI 已通过
-[PR #266](https://github.com/SophiaData/AgentTerm/pull/266)。当前发布页仍未提供正式 macOS 安装包，真实 Apple Silicon 真机、
+[PR #266](https://github.com/SophiaData/AgentTerm/pull/266) 合入 `main`。当前发布页仍未提供正式 macOS 安装包，真实 Apple Silicon 真机、
 Developer ID 签名、公证和正式安装/升级尚未验收。
 
 [下载最新测试版](https://github.com/SophiaData/AgentTerm/releases) ·

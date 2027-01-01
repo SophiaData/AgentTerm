@@ -9,6 +9,7 @@
 - macOS job 的 Rust 回归中 `agentterm` lib 为 `634 passed; 0 failed; 8 ignored`，`daemon_process_e2e` 为 `17 passed; 0 failed`，`background_pty_owns_tree_replay_input_stop_confirmation_and_restart_liveness` 明确通过。真实 Claude CLI steering/session resume 与移动 HTTPS 控制面验收通过，日志输出 `HTTPS: two isolated daemons, one admitted worker, reconnect verified, replay denied` 与 `Mobile HTTPS: verified TLS, bundled page, scoped approval, receipt and revocation`。
 - 同 head 的仅 macOS [Build packages run `53168771521`](https://github.com/SophiaData/AgentTerm/actions/runs/53168771521) 全绿，上传 `darwin-aarch64-dmg`（7,673,976 字节）与 `agentterm-macos-arm64`（294,064 字节）产物。`desktop (macos-latest)`（job `164645817167`）覆盖 arm64 daemon、桌面安装包、内置 daemon、文件预览与真实 macOS CLI PTY 清理，日志确认 `WKWebView: rendered both bundled PDF pages and released the worker`、`Desktop started its bundled daemon` 与 `No surviving bundled daemon after native desktop exit`。`tui (macos-latest)`（job `164645817613`）成功。
 - 打包 run 中 Windows、`windows-codex-reference`、`windows-data-workbench`、`publish-npm` 与 `publish-prerelease` 均按参数跳过，没有发布或生成正式 Release。仓库变量 `PAUSE_MACOS_QUALITY=false` 由主审另行恢复，不属于代码提交。
+- [PR #266](https://github.com/SophiaData/AgentTerm/pull/266) 已合入 `main`（merge `8f02e5d8ce43e3990723a857000063d6827d7a1d`，最终 head `8be844c7bf11bac4921bb1bbc2ced33fe33bb520`），未发布。
 - 本机未运行测试、构建、lint、格式、类型检查、安装或打包（包括 `git diff --check`）。已验证范围是 GitHub Actions 隔离 macOS arm64 runner 上的未签名预览包构建与产品验收，真实 Apple Silicon 用户设备、Developer ID 签名、公证、正式安装/升级和真实移动设备仍未验收。完整证据见[任务 82 交接](handoffs/task-82.md)。
 
 ## 2026-12-31 · 跨项目多槽主任务产品化（任务 79，PR #262）
@@ -45,8 +46,8 @@
 ## 2027-01-01 · macOS 外部会话只读发现（任务 83，待 PR 验证）
 
 - `src-tauri/src/sessions/external_discovery.rs` 新增 macOS 平台分支，复用现有分类、受管排除与固定不可用原因逻辑，使用 `proc_listallpids`、`proc_pidinfo(PROC_PIDTBSDINFO/PROC_PIDVNODEPATHINFO)`、`proc_pidpath` 与 `sysctl(KERN_PROCARGS2)` 读取本机进程快照，不启动外部命令。
-- 新增 `procargs_parser_reads_exact_argument_count`、`procargs_parser_rejects_truncated_or_non_utf8_input`、`procargs_parser_preserves_node_wrapper_evidence`、`vnode_path_conversion_handles_fixed_buffer_layout` 回归，并在 `unsupported_platform_and_identity_failures_are_whole_snapshot_unavailable` 中覆盖 macOS 外部会话分类、显式 ID 和受管进程树排除。
-- 本机未运行测试、构建、lint、格式、检查、安装或打包（包括 `git diff --check`）；完整验证交由独立 PR 的 GitHub Actions。真实 Apple Silicon 设备与外部 CLI 字段可用性尚未核实。
+- 新增 `procargs_parser_reads_exact_argument_count`、`procargs_parser_rejects_truncated_or_non_utf8_input`、`procargs_parser_preserves_node_wrapper_evidence`、`vnode_path_conversion_handles_fixed_buffer_layout`、`managed_process_birth_matches_external_snapshot_start_time` 回归，并在 `macos_process_snapshot_is_available_and_keeps_managed_exclusions` 中覆盖 macOS 外部会话分类、显式 ID 和受管进程树排除。
+- 本机仅做源码阅读、编辑和 diff 审查，未运行测试、构建、lint、格式或类型检查，未安装或打包；本地审查输出不作为验证证据。完整验证交由独立 PR 的 GitHub Actions。真实 Apple Silicon 设备与外部 CLI 字段可用性尚未核实。
 
 ## 2026-12-31 · daemon 会话定时任务能力（任务 76，待 PR 验证）
 

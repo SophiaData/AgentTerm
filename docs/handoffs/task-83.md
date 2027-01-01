@@ -4,10 +4,10 @@
 - 工作树：任务 83 独立 worktree（文档不记录本机绝对路径）
 - 分支：`feat/task83-macos-external-discovery-20270101`
 - 基线：`origin/main` `8f02e5d8ce43e3990723a857000063d6827d7a1d`（任务 82 / PR #266 合并后）
-- 状态：实现与静态自审完成，等待推送、创建 PR 与 GitHub Actions 验证；未合并、未发布。
-- 修改范围：`src-tauri/src/sessions/external_discovery.rs`、任务 83 交接、任务台账、测试记录、任务日志、更新日志、README、PRD 与架构说明。
+- 状态：[PR #267](https://github.com/SophiaData/AgentTerm/pull/267) 已创建，等待精确代码 head 的 GitHub Actions 验证；未合并、未发布。
+- 修改范围：`src-tauri/src/sessions/external_discovery.rs`、`src-tauri/src/resource_usage.rs`、`src-tauri/src/resource_usage/platform.rs`、任务 83 交接、任务台账、测试记录、任务日志、更新日志、README、PRD 与架构说明。
 - 边界：只补齐 macOS 只读进程发现；不接管外部会话，不读取 CLI 历史或 rollout 元数据，不启动外部命令，不修改外部进程或配置，不降低既有 Windows/Linux 的失败关闭规则。
-- 验证状态：本机未运行测试、构建、lint、格式、类型检查、安装或打包；仅做源码与文档静态审阅及 `git diff --check`。完整验证使用独立 PR 精确代码 head 的 GitHub Actions。
+- 验证状态：本机仅进行源码阅读、编辑和 diff 审查，未运行测试、构建、lint、格式或类型检查，也未安装或打包；本地审查输出不作为验证证据。完整验证使用独立 PR 精确代码 head 的 GitHub Actions。
 
 ## 问题
 
@@ -22,8 +22,9 @@
    - `proc_pidpath` 读取可执行路径并仅保留文件名，失败时回退 `pbi_name`/`pbi_comm`。
    - 只对 Claude Code / Codex / Node 等候选进程，使用 `proc_pidinfo(PROC_PIDVNODEPATHINFO)` 读取 cwd，并使用 `sysctl(KERN_PROCARGS2)` 读取、解析 `argv`。
 3. `KERN_PROCARGS2` 解析严格按 `argc` 和有界参数区读取；截断、非 UTF-8、控制字符、参数数量不符时返回 `None`，由既有逻辑降级为 `commandLineUnavailable`，不猜测会话标识。
-4. 复用现有候选过滤、显式会话 ID 提取、父链校验、受管根及后代排除、确定性排序和固定不可用原因；不新增终端窗口/pane 猜测，仍返回 `terminalNotReliablyDiscoverable`。
-5. 新增 macOS 平台解析回归与 `MacOs` 分类/受管排除回归，测试不启动真实 Claude Code 或 Codex。
+4. macOS `resource_usage::process_birth` 改为直接读取 `PROC_PIDTBSDINFO`，与外部快照共用 `macos_process_started_at_ms` 毫秒换算，不再因额外的 `PROC_PIDTASKINFO` 失败而丢失受管身份。已沿 `SessionManager::managed_process_identities()` 核对：本地 PTY 与 ACP 在启动时保存 `process_birth(child_pid)`，daemon 在发现时调用 `process_birth(pid)` 并要求不晚于会话创建时间；PID 复用或启动时间缺失仍不隐藏进程，不伪造时间。
+5. 复用现有候选过滤、显式会话 ID 提取、父链校验、受管根及后代排除、确定性排序和固定不可用原因；不新增终端窗口/pane 猜测，仍返回 `terminalNotReliablyDiscoverable`。
+6. 新增 macOS 平台解析回归、真实子进程 `process_birth` 与外部快照启动时间一致性回归，以及 `MacOs` 分类/受管排除回归，测试不启动真实 Claude Code 或 Codex。
 
 ## 保持不变
 
@@ -35,7 +36,7 @@
 
 ## 验证
 
-- 本机未运行测试、构建、lint、格式或类型检查，未安装或打包；已做源码/文档静态审阅，`git diff --check` 无输出。
+- 本机仅做源码阅读、编辑和 diff 审查，未运行测试、构建、lint、格式或类型检查，未安装或打包；本地审查输出不作为验证证据。
 - 推送后使用独立 PR 精确代码 head 的 GitHub Actions 验证 Windows 与 macOS Rust 质量门。
 - 尚未在真实 Apple Silicon 设备上核实受保护进程、系统权限差异及真实安装态外部 CLI 字段可用性；不宣称完成终端窗口/pane 映射。
 
