@@ -188,20 +188,148 @@ function Get-WorkbenchScrollPattern($window) {
   return $null
 }
 
-function Scroll-WorkbenchToTop($window) {
-  $scroll = Get-WorkbenchScrollPattern $window
-  if ($null -ne $scroll) {
-    $scroll.SetScrollPercent(-1.0, 0.0)
-    Start-Sleep -Milliseconds 250
-  }
-}
-
 function Scroll-WorkbenchToBottom($window) {
   $scroll = Get-WorkbenchScrollPattern $window
   if ($null -ne $scroll) {
     $scroll.SetScrollPercent(-1.0, 100.0)
     Start-Sleep -Milliseconds 250
   }
+}
+
+function Test-ElementVisibleInWindow($window, $element) {
+  try {
+    if ($element.Current.IsOffscreen) { return $false }
+    $bounds = $element.Current.BoundingRectangle
+    if ($bounds.IsEmpty -or $bounds.Width -le 0 -or $bounds.Height -le 0) { return $false }
+    $client = New-Object ProbeWindow+Rect
+    if (-not [ProbeWindow]::GetClientScreenRect(
+        [IntPtr] $window.Current.NativeWindowHandle,
+        [ref] $client
+      )) {
+      return $false
+    }
+    if ($bounds.Left -lt $client.Left -or $bounds.Right -gt $client.Right -or
+        $bounds.Top -lt $client.Top -or $bounds.Bottom -gt $client.Bottom) {
+      return $false
+    }
+    $point = New-Object System.Windows.Point
+    if (-not $element.TryGetClickablePoint([ref] $point)) { return $false }
+    if ($point.X -lt $client.Left -or $point.X -gt $client.Right -or
+        $point.Y -lt $client.Top -or $point.Y -gt $client.Bottom) {
+      return $false
+    }
+    return $true
+  } catch [System.Windows.Automation.ElementNotAvailableException] {
+    return $false
+  }
+}
+
+function Get-VerticalScrollContainer($element) {
+  $walker = [System.Windows.Automation.TreeWalker]::RawViewWalker
+  $current = $element
+  try {
+    while ($null -ne $current) {
+      $scroll = $null
+      if ($current.TryGetCurrentPattern(
+          [System.Windows.Automation.ScrollPattern]::Pattern,
+          [ref] $scroll
+        ) -and $scroll.Current.VerticallyScrollable) {
+        return [pscustomobject]@{
+          Element = $current
+          Pattern = $scroll
+        }
+      }
+      $current = $walker.GetParent($current)
+    }
+  } catch [System.Windows.Automation.ElementNotAvailableException] {
+  }
+  return $null
+}
+
+function Scroll-ControlIntoViewByBounds($window, $control) {
+  $container = Get-VerticalScrollContainer $control
+  if ($null -eq $container) { return $false }
+  try {
+    $containerRect = $container.Element.Current.BoundingRectangle
+    $targetRect = $control.Current.BoundingRectangle
+    if ($containerRect.IsEmpty -or $targetRect.IsEmpty) { return $false }
+    $client = New-Object ProbeWindow+Rect
+    if (-not [ProbeWindow]::GetClientScreenRect(
+        [IntPtr] $window.Current.NativeWindowHandle,
+        [ref] $client
+      )) {
+      return $false
+    }
+    $viewportLeft = [Math]::Max([double] $containerRect.Left, [double] $client.Left)
+    $viewportTop = [Math]::Max([double] $containerRect.Top, [double] $client.Top)
+    $viewportRight = [Math]::Min([double] $containerRect.Right, [double] $client.Right)
+    $viewportBottom = [Math]::Min([double] $containerRect.Bottom, [double] $client.Bottom)
+    if ($viewportRight -le $viewportLeft -or $viewportBottom -le $viewportTop) { return $false }
+    if ($targetRect.Left -ge $viewportLeft -and $targetRect.Right -le $viewportRight -and
+        $targetRect.Top -ge $viewportTop -and $targetRect.Bottom -le $viewportBottom) {
+      return $false
+    }
+
+    $pattern = $container.Pattern
+    $viewportHeight = $viewportBottom - $viewportTop
+    $margin = [Math]::Min(24.0, $viewportHeight / 4.0)
+    if ($targetRect.Top -lt $viewportTop) {
+      $pixelDelta = [double] $targetRect.Top - ($viewportTop + $margin)
+    } else {
+      $pixelDelta = [double] $targetRect.Bottom - ($viewportBottom - $margin)
+    }
+    $currentPercent = [double] $pattern.Current.VerticalScrollPercent
+    $viewPercent = [double] $pattern.Current.VerticalViewSize
+    if ($currentPercent -ge 0.0 -and $currentPercent -le 100.0 -and
+        $viewPercent -gt 0.0 -and $viewPercent -lt 100.0) {
+      $scrollableHeight = $viewportHeight * (100.0 - $viewPercent) / $viewPercent
+      if ($scrollableHeight -gt 1.0) {
+        $nextPercent = $currentPercent + ($pixelDelta / $scrollableHeight) * 100.0
+        $nextPercent = [Math]::Max(0.0, [Math]::Min(100.0, $nextPercent))
+        if ([Math]::Abs($nextPercent - $currentPercent) -ge 0.25) {
+          $pattern.SetScrollPercent(-1.0, $nextPercent)
+          return $true
+        }
+      }
+    }
+    if ($pixelDelta -lt 0.0) {
+      $pattern.ScrollVertical([System.Windows.Automation.ScrollAmount]::LargeDecrement)
+    } else {
+      $pattern.ScrollVertical([System.Windows.Automation.ScrollAmount]::LargeIncrement)
+    }
+    return $true
+  } catch [System.Windows.Automation.ElementNotAvailableException] {
+    return $false
+  }
+}
+
+function Ensure-ComboBoxVisible($window, $combo, [string] $nameContains) {
+  $deadline = (Get-Date).AddSeconds(5)
+  do {
+    try {
+      if (Test-ElementVisibleInWindow $window $combo) { return $combo }
+      $scrollItem = $null
+      if ($combo.TryGetCurrentPattern(
+          [System.Windows.Automation.ScrollItemPattern]::Pattern,
+          [ref] $scrollItem
+        )) {
+        $scrollItem.ScrollIntoView()
+      }
+      Start-Sleep -Milliseconds 150
+      if (Test-ElementVisibleInWindow $window $combo) { return $combo }
+      if (Scroll-ControlIntoViewByBounds $window $combo) {
+        Start-Sleep -Milliseconds 150
+        if (Test-ElementVisibleInWindow $window $combo) { return $combo }
+      }
+    } catch [System.Windows.Automation.ElementNotAvailableException] {
+    }
+    try {
+      $combo = Find-ComboBox $window $nameContains 1
+    } catch {
+    }
+    Start-Sleep -Milliseconds 100
+  } while ((Get-Date) -lt $deadline)
+  throw "Combo box '$nameContains' did not become visible in the AgentTerm client area"
 }
 
 function Get-UiaTextPattern($window) {
@@ -266,10 +394,31 @@ function Get-UiaDocumentTexts($window) {
   return $texts
 }
 
+function Get-WorkbenchTimeoutTextNames($window) {
+  try {
+    $elements = $window.FindAll(
+      [System.Windows.Automation.TreeScope]::Descendants,
+      [System.Windows.Automation.Condition]::TrueCondition
+    )
+    $names = @()
+    foreach ($element in $elements) {
+      try {
+        $name = $element.Current.Name
+      } catch [System.Windows.Automation.ElementNotAvailableException] {
+        continue
+      }
+      if ($name -and $name -match '占用|排队|容量|请选择|主任务') {
+        $names += $name
+      }
+    }
+    return @($names | Sort-Object -Unique)
+  } catch [System.Windows.Automation.ElementNotAvailableException] {
+    return @()
+  }
+}
+
 function Wait-WorkbenchTextContaining($window, [string] $text, [int] $seconds = 30) {
   $deadline = (Get-Date).AddSeconds($seconds)
-  $scrollAfter = (Get-Date).AddSeconds([Math]::Min(2, $seconds))
-  $scrolled = $false
   do {
     $documentText = Get-UiaDocumentText $window
     if ($null -ne $documentText) {
@@ -281,25 +430,11 @@ function Wait-WorkbenchTextContaining($window, [string] $text, [int] $seconds = 
       } catch {
       }
     }
-    if (-not $scrolled -and (Get-Date) -ge $scrollAfter) {
-      Scroll-WorkbenchToTop $window
-      $scrolled = $true
-    }
     Start-Sleep -Milliseconds 250
   } while ((Get-Date) -lt $deadline)
-  $type = New-Object System.Windows.Automation.PropertyCondition(
-    [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
-    [System.Windows.Automation.ControlType]::Text
-  )
-  $texts = $window.FindAll(
-    [System.Windows.Automation.TreeScope]::Descendants,
-    $type
-  )
-  $names = $texts |
-    Where-Object { $_.Current.Name -match '占用|排队|容量|revision|当前' } |
-    ForEach-Object { $_.Current.Name } |
-    Sort-Object -Unique
-  Write-Output ('UIA capacity text diagnostics: ' + ($names -join ' | '))
+  $names = @(Get-WorkbenchTimeoutTextNames $window)
+  Write-Output ("UIA workbench timeout text: expected='{0}'; names={1}" -f $text, ($names -join ' | '))
+  Write-Output (Get-LedgerStateDiagnostic)
   throw "UIA text containing '$text' not found"
 }
 
@@ -367,6 +502,34 @@ function Click-DataButtonOnce($window, [string] $name) {
     Start-Sleep -Milliseconds 200
   } while ((Get-Date) -lt $deadline)
   throw "Data workbench button could not be clicked after layout settled: $name"
+}
+
+function Focus-FormField($window, [string] $name) {
+  $field = Find-FormField $window $name
+  $scroll = $null
+  if ($field.TryGetCurrentPattern([System.Windows.Automation.ScrollItemPattern]::Pattern, [ref]$scroll)) {
+    $scroll.ScrollIntoView()
+  }
+  $deadline = (Get-Date).AddSeconds(8)
+  do {
+    if ([ProbeWindow]::GetForegroundWindow() -ne $desktop.MainWindowHandle) {
+      [void] [ProbeWindow]::SetForegroundWindow($desktop.MainWindowHandle)
+    }
+    $point = New-Object System.Windows.Point
+    if ($field.TryGetClickablePoint([ref]$point)) {
+      [void] [ProbeWindow]::ClickWithinWindow($desktop.MainWindowHandle, [int]$point.X, [int]$point.Y)
+    }
+    Start-Sleep -Milliseconds 250
+    $focused = [System.Windows.Automation.AutomationElement]::FocusedElement
+    $focusedType = $focused.Current.ControlType
+    if ([ProbeWindow]::GetForegroundWindow() -eq $desktop.MainWindowHandle -and
+        ($focusedType -eq [System.Windows.Automation.ControlType]::Edit -or
+          $focusedType -eq [System.Windows.Automation.ControlType]::Spinner) -and
+        $focused.Current.Name.Trim() -eq $name) { return }
+    if ((Get-Date) -ge $deadline) {
+      throw "Form field did not retain focus: $name. Focused: $($focused.Current.ControlType.ProgrammaticName) $($focused.Current.Name)"
+    }
+  } while ($true)
 }
 
 function Set-FormText($window, [string] $name, [string] $value) {
@@ -503,10 +666,7 @@ function Select-ComboBoxOption($window, [string] $nameContains, [string] $expect
     [void] [ProbeWindow]::SetForegroundWindow($desktop.MainWindowHandle)
     Start-Sleep -Milliseconds 250
   }
-  $scroll = $null
-  if ($combo.TryGetCurrentPattern([System.Windows.Automation.ScrollItemPattern]::Pattern, [ref]$scroll)) {
-    $scroll.ScrollIntoView()
-  }
+  $combo = Ensure-ComboBoxVisible $window $combo $nameContains
   $opened = $false
   $point = New-Object System.Windows.Point
   if ($combo.TryGetClickablePoint([ref]$point) -and
@@ -521,9 +681,6 @@ function Select-ComboBoxOption($window, [string] $nameContains, [string] $expect
       } catch {
       }
     }
-    if (-not $opened) {
-      $combo.SetFocus()
-    }
   }
   if ($opened) {
     Start-Sleep -Milliseconds 300
@@ -536,24 +693,33 @@ function Select-ComboBoxOption($window, [string] $nameContains, [string] $expect
       if ($exact) { $_.Current.Name -eq $expectedContains }
       else { $_.Current.Name.Contains($expectedContains) }
     } | Select-Object -First 1
-    if ($option) {
-      $selection = $null
-      if ($option.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$selection)) {
-        $selection.Select()
-      }
+    if (-not $option) {
+      throw "Combo box '$nameContains' was opened but option '$expectedContains' was not found"
     }
+    $selection = $null
+    if (-not $option.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$selection)) {
+      throw "Combo box option '$expectedContains' does not support SelectionItemPattern"
+    }
+    $selection.Select()
+    $deadline = (Get-Date).AddSeconds(10)
+    do {
+      $combo = Find-ComboBox $window $nameContains
+      $selected = Get-ComboBoxSelection $combo
+      if (Test-ComboBoxSelection $selected $expectedContains $exact) { return }
+      Start-Sleep -Milliseconds 200
+    } while ((Get-Date) -lt $deadline)
+    throw "Combo box '$nameContains' opened and selected '$expectedContains' but readback was '$selected'"
   }
+
   Start-Sleep -Milliseconds 300
-  $combo = Find-ComboBox $window $nameContains
-  if (-not (Test-ComboBoxSelection (Get-ComboBoxSelection $combo) $expectedContains $exact)) {
-    [void] [ProbeWindow]::SetForegroundWindow($desktop.MainWindowHandle)
-    $combo.SetFocus()
-    [System.Windows.Forms.SendKeys]::SendWait('{HOME}')
-    for ($index = 0; $index -lt $optionIndex; $index++) {
-      [System.Windows.Forms.SendKeys]::SendWait('{DOWN}')
-    }
-    [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
+  $combo = Ensure-ComboBoxVisible $window $combo $nameContains
+  [void] [ProbeWindow]::SetForegroundWindow($desktop.MainWindowHandle)
+  $combo.SetFocus()
+  [System.Windows.Forms.SendKeys]::SendWait('{HOME}')
+  for ($index = 0; $index -lt $optionIndex; $index++) {
+    [System.Windows.Forms.SendKeys]::SendWait('{DOWN}')
   }
+  [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
   $deadline = (Get-Date).AddSeconds(10)
   do {
     $combo = Find-ComboBox $window $nameContains
@@ -568,7 +734,7 @@ function Select-ProjectByKeyboard($window, [string] $expected, [int] $optionInde
   if (Test-ComboBoxSelection (Get-ComboBoxSelection $combo) $expected $true) { return }
   [void] [ProbeWindow]::SetForegroundWindow($desktop.MainWindowHandle)
   Start-Sleep -Milliseconds 250
-  Set-FormText $window '任务目标' ''
+  Focus-FormField $window '任务目标'
   [System.Windows.Forms.SendKeys]::SendWait('+{TAB}')
   Start-Sleep -Milliseconds 200
   [System.Windows.Forms.SendKeys]::SendWait('+{TAB}')
@@ -768,6 +934,53 @@ function Get-LedgerCapacity($LedgerPath) {
   return 1
 }
 
+function Get-LedgerStateDiagnostic([string] $LedgerPath = '') {
+  try {
+    if ([string]::IsNullOrEmpty($LedgerPath)) {
+      if ([string]::IsNullOrEmpty($data)) {
+        return 'ledger=unavailable error=dataDirectoryUnavailable'
+      }
+      $LedgerPath = Join-Path $data 'agentterm-main-task-ledger.log'
+    }
+    if (-not (Test-Path -LiteralPath $LedgerPath -PathType Leaf)) {
+      return 'ledger=unavailable error=fileMissing'
+    }
+    $lines = @(Read-LedgerLines -LedgerPath $LedgerPath)
+    if ($lines.Count -le 1) {
+      return 'ledger=unavailable error=recordMissing'
+    }
+    $fields = ([string] $lines[-1]) -split "`t"
+    if ($fields[0] -eq 'v3') {
+      if ($fields.Count -ne 7) {
+        return "ledger=v3 malformedFields=$($fields.Count)"
+      }
+      $revision = [long] $fields[1]
+      $capacity = [int] $fields[3]
+      $activeCount = 0
+      if (-not [string]::IsNullOrEmpty($fields[4])) {
+        $activeCount = @($fields[4] -split ',').Count
+      }
+      $queueCount = 0
+      if (-not [string]::IsNullOrEmpty($fields[5])) {
+        $queueCount = @($fields[5] -split ',').Count
+      }
+      return "ledger=v3 active=$activeCount queue=$queueCount capacity=$capacity revision=$revision"
+    }
+    if ($fields.Count -ge 3 -and $fields[0] -match '^\d+$') {
+      $revision = [long] $fields[0]
+      $activeCount = if ($fields[2] -eq 'idle') { 0 } else { 1 }
+      $queueCount = 0
+      if ($fields.Count -ge 8 -and -not [string]::IsNullOrEmpty($fields[6])) {
+        $queueCount = @($fields[6] -split ',').Count
+      }
+      return "ledger=legacy active=$activeCount queue=$queueCount capacity=1 revision=$revision"
+    }
+    return "ledger=unavailable error=unexpectedVersion($($fields[0]))"
+  } catch {
+    return "ledger=unavailable error=$($_.Exception.GetType().Name)"
+  }
+}
+
 function ConvertFrom-LedgerField([string] $Value) {
   $bytes = New-Object byte[] ($Value.Length / 2)
   for ($index = 0; $index -lt $bytes.Length; $index++) {
@@ -872,7 +1085,9 @@ function Get-ActiveSlotToggleState($button) {
 
 function Test-ActiveTaskConfirmed($window, [string] $Goal) {
   $activeTaskPattern = (
-    '当前任务\s*' + [System.Text.RegularExpressions.Regex]::Escape($Goal)
+    '(?m)^[ \t]*当前任务[ \t]*\r?\n[ \t]*' +
+    [System.Text.RegularExpressions.Regex]::Escape($Goal) +
+    '[ \t]*(?=\r?\n|$)'
   )
   foreach ($documentText in @(Get-UiaDocumentTexts $window)) {
     if ($documentText -and
@@ -1443,7 +1658,6 @@ function Test-DataWorkbench($window) {
   Invoke-DataButton $window '保存任务计划'
   $secondTaskId = Get-ActiveTaskIdForProject $ledgerPath (Join-Path $data 'project-two')
   Invoke-Button (Wait-Button $window '刷新状态' 30)
-  Scroll-WorkbenchToTop $window
   Wait-WorkbenchTextContaining $window '当前 2/2 占用 · 0 项排队' 30
   Write-Output 'Windows data workbench occupied two main slots for two different projects'
 
