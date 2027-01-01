@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from "react";
+// Safari 18 (macOS 15) requires PDF.js's legacy build.
 import {
   AnnotationMode,
   getDocument,
   PDFWorker,
   type PDFDocumentProxy,
-} from "pdfjs-dist";
-import workerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
+} from "pdfjs-dist/legacy/build/pdf.mjs";
+import workerUrl from "pdfjs-dist/legacy/build/pdf.worker.min.mjs?url";
 
 export default function PreviewPdf({
   base64,
