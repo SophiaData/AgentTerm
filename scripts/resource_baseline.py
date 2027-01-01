@@ -1471,7 +1471,7 @@ def self_test() -> None:
         agent_rss: int | None,
         workbench_cpu: float,
         daemon_cpu: float,
-        agent_cpu: float | None,
+        agent_cpu: float | None = None,
     ) -> dict[str, Any]:
         agent_group = (
             group_entry(agent_rss, float(agent_cpu))
