@@ -321,12 +321,31 @@ pub(super) fn active_snapshot_for_ticket(
     ledger: &Ledger,
     ticket: &Ticket,
 ) -> Result<Snapshot, RelayError> {
-    ledger
-        .active_snapshot_exact(&ticket.project_id, &ticket.task_id, ticket.generation)
-        .map_err(|error| match error {
-            LedgerError::Stale => RelayError::Stale,
-            other => ledger_error(other),
-        })
+    active_snapshot_for_ticket_with_retry(ledger, ticket, || {})
+}
+
+#[cfg(test)]
+pub(super) fn active_snapshot_for_ticket_with_retry_observer(
+    ledger: &Ledger,
+    ticket: &Ticket,
+    on_lock_unavailable: impl FnMut(),
+) -> Result<Snapshot, RelayError> {
+    active_snapshot_for_ticket_with_retry(ledger, ticket, on_lock_unavailable)
+}
+
+fn active_snapshot_for_ticket_with_retry(
+    ledger: &Ledger,
+    ticket: &Ticket,
+    on_lock_unavailable: impl FnMut(),
+) -> Result<Snapshot, RelayError> {
+    retry_lock_unavailable(
+        || ledger.active_snapshot_exact(&ticket.project_id, &ticket.task_id, ticket.generation),
+        on_lock_unavailable,
+    )
+    .map_err(|error| match error {
+        LedgerError::Stale => RelayError::Stale,
+        other => ledger_error(other),
+    })
 }
 
 pub(super) fn ledger_error(error: crate::task_ledger::LedgerError) -> RelayError {

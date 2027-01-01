@@ -1,7 +1,8 @@
 use super::cli::resolve_native;
 use super::protocol::{parse, prompt, stop_evidence};
 use super::recovery::{
-    FailureRecoveryMode, phase, phase_with_retry_observer, recover_after_failure,
+    FailureRecoveryMode, active_snapshot_for_ticket_with_retry_observer, phase,
+    phase_with_retry_observer, recover_after_failure,
     resume_recorded_after_recovery_with_binaries,
 };
 use super::runner::{
@@ -593,6 +594,80 @@ fn running_phase_retries_five_lock_conflicts_without_triggering_recovery() {
             .phase,
         Phase::Running
     );
+}
+
+#[test]
+fn active_snapshot_retries_five_lock_conflicts_and_does_not_retry_stale() {
+    let cwd = std::env::temp_dir().canonicalize().unwrap();
+    let task_id = format!(
+        "relay-snapshot-lock-retry-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    );
+    let ledger_path = cwd.join(format!("{task_id}.log"));
+    let ledger = Ledger::at(&ledger_path).unwrap();
+    ledger.initialize().unwrap();
+    let project_id = cwd.to_string_lossy().into_owned();
+    let claimed = ledger.claim(&task_id, &project_id, "owner").unwrap();
+    let ticket = Ticket {
+        task_id: task_id.clone(),
+        project_id: project_id.clone(),
+        owner_id: "owner".into(),
+        generation: claimed.generation,
+        revision: claimed.revision,
+    };
+
+    let mut guard_path = ledger_path.as_os_str().to_os_string();
+    guard_path.push(".lock");
+    let guard_file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(guard_path)
+        .unwrap();
+    guard_file.try_lock().unwrap();
+    let (conflict_tx, conflict_rx) = std::sync::mpsc::channel();
+    let (ack_tx, ack_rx) = std::sync::mpsc::channel();
+    let holder = std::thread::spawn(move || {
+        let mut guard_file = Some(guard_file);
+        for conflict in 0..5 {
+            if conflict_rx.recv().is_err() {
+                break;
+            }
+            if conflict == 4 {
+                guard_file.take();
+            }
+            ack_tx.send(()).unwrap();
+        }
+        drop(guard_file);
+    });
+    let conflicts = std::sync::Arc::new(AtomicU64::new(0));
+    let observed_conflicts = conflicts.clone();
+    let snapshot = active_snapshot_for_ticket_with_retry_observer(&ledger, &ticket, move || {
+        observed_conflicts.fetch_add(1, Ordering::Relaxed);
+        conflict_tx.send(()).unwrap();
+        ack_rx.recv().unwrap();
+    });
+    holder.join().unwrap();
+
+    let snapshot = snapshot.unwrap_or_else(|error| panic!("读取应成功：{error:?}"));
+    assert_eq!(conflicts.load(Ordering::Relaxed), 5);
+    assert_eq!(snapshot.active.unwrap().task_id, task_id);
+
+    let stale_ticket = Ticket {
+        task_id: ticket.task_id.clone(),
+        project_id: ticket.project_id.clone(),
+        owner_id: ticket.owner_id.clone(),
+        generation: ticket.generation + 1,
+        revision: ticket.revision,
+    };
+    let mut stale_retries = 0;
+    let stale = active_snapshot_for_ticket_with_retry_observer(
+        &ledger,
+        &stale_ticket,
+        || stale_retries += 1,
+    );
+    assert!(matches!(stale, Err(RelayError::Stale)));
+    assert_eq!(stale_retries, 0);
 }
 
 #[test]
