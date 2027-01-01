@@ -51,6 +51,8 @@
     "runtime/changed",
     "runtime.report_rate_limit",
     "runtime.clear_rate_limit",
+    "mainTask.capacity",
+    "mainTask.setCapacity",
     "thread.handoff",
     "thread.handoff_list",
     "orchestrator.plan",

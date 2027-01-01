@@ -16,11 +16,11 @@ use agentterm_core::automation::{
     ApprovalActionRequest, ApprovalDecisionRequest, ApprovalDecisionResult, ApprovalRequestResult,
     ApprovalStatus, BotComm, BotCommPolicy, BotCommPolicyUpdate, BotCommsQuery, BotCommsSnapshot,
     CoderResult, InboxSnapshot, InterjectionMode, LEASE_HEARTBEAT_SECS, LEASE_TTL_SECS,
-    MAX_ACTIVE_WORKERS_DEFAULT, OrchestratorPlan, OrchestratorPlanRequest, ProviderRateLimit,
-    ProviderRateLimitReport, ReviewerResult, RuntimeStatus, RuntimeWorkerSlot, ThreadHandoff,
-    ThreadHandoffList, ThreadHandoffQuery, ThreadHandoffRequest, WorkflowDispatch,
-    WorkflowDispatchResult, WorkflowInterjectRequest, WorkflowInterjectResult,
-    WorkflowInterjection, WorkflowRunStatus, WorkflowTransitionResult, plan_orchestrator,
+    OrchestratorPlan, OrchestratorPlanRequest, ProviderRateLimit, ProviderRateLimitReport,
+    ReviewerResult, RuntimeStatus, RuntimeWorkerSlot, ThreadHandoff, ThreadHandoffList,
+    ThreadHandoffQuery, ThreadHandoffRequest, WorkflowDispatch, WorkflowDispatchResult,
+    WorkflowInterjectRequest, WorkflowInterjectResult, WorkflowInterjection, WorkflowRunStatus,
+    WorkflowTransitionResult, plan_orchestrator,
 };
 use agentterm_core::limits::{MAX_APPROVALS, MAX_CONNECTIONS, MAX_SESSIONS};
 use agentterm_core::model::{
@@ -140,7 +140,7 @@ pub struct BoardState {
     subscribers: Arc<Mutex<Vec<SyncSender<RpcEvent>>>>,
     heartbeat_stop: Arc<AtomicBool>,
     heartbeat_thread: Mutex<Option<thread::JoinHandle<()>>>,
-    max_concurrent_workers: usize,
+    workflow_owner_id: String,
     workflow_runtime_enabled: bool,
     workers: Mutex<HashMap<WorkerKey, Arc<Mutex<crate::process::ManagedChild>>>>,
     dispatch_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
@@ -166,6 +166,7 @@ mod control;
 mod dispatch;
 pub(crate) mod remote;
 mod tasks;
+mod workflow_ledger;
 mod worktrees;
 pub(crate) use background_pty::WebsocketPtyStreams;
 use board::broadcast;

@@ -72,6 +72,25 @@ impl Phase {
     pub fn is_reserved(self) -> bool {
         matches!(self, Self::Reserved | Self::RecoveredReserved)
     }
+
+    // Normal relay work may start from reserved or waiting states. Pausing can
+    // only close into recovery, and RecoveryRequired never continues.
+    fn allows_relay_transition(self, next: Self) -> bool {
+        match self {
+            Self::Reserved | Self::RecoveredReserved => matches!(
+                next,
+                Self::Running | Self::Verifying | Self::RecoveryRequired
+            ),
+            Self::WaitingInput => matches!(next, Self::Running | Self::Verifying),
+            Self::Running => matches!(
+                next,
+                Self::Running | Self::Verifying | Self::WaitingInput | Self::RecoveryRequired
+            ),
+            Self::Verifying => matches!(next, Self::WaitingInput | Self::RecoveryRequired),
+            Self::Pausing => next == Self::RecoveryRequired,
+            Self::WaitingApproval | Self::RecoveryRequired => false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -267,6 +286,16 @@ impl LedgerState {
         if self.revision != revision {
             return Err(LedgerError::Stale);
         }
+        self.require_owned_slot(project_id, owner_id, task_id, generation)
+    }
+
+    fn require_owned_slot(
+        &self,
+        project_id: Option<&str>,
+        owner_id: &str,
+        task_id: &str,
+        generation: u64,
+    ) -> Result<usize, LedgerError> {
         let index = self.active_slot_index(project_id, task_id, generation)?;
         if self.active[index].task.owner_id != owner_id {
             return Err(LedgerError::RecoveryRequired);
@@ -866,6 +895,41 @@ impl Ledger {
         )
     }
 
+    /// Native relay integration only. Advances one exact active slot when its
+    /// current phase still matches the caller's observation. Unrelated active
+    /// slots may advance the global revision without invalidating this
+    /// transition, while same-slot owner, identity or phase changes still fail
+    /// closed.
+    pub fn advance_phase_exact(
+        &self,
+        project_id: &str,
+        owner_id: &str,
+        task_id: &str,
+        generation: u64,
+        expected_phase: Phase,
+        phase: Phase,
+    ) -> Result<Snapshot, LedgerError> {
+        validate_field(project_id)?;
+        validate_field(owner_id)?;
+        validate_field(task_id)?;
+        self.with_locked_change(|file| {
+            let mut state = read_state(file)?;
+            let index = state.active_slot_index(Some(project_id), task_id, generation)?;
+            if state.active[index].task.owner_id != owner_id {
+                return Err(LedgerError::RecoveryRequired);
+            }
+            if state.active[index].task.phase != expected_phase
+                || !expected_phase.allows_relay_transition(phase)
+            {
+                return Err(LedgerError::Stale);
+            }
+            state.active[index].task.phase = phase;
+            state.revision = next(state.revision)?;
+            append(file, &state)?;
+            Ok((state.snapshot_at(index), true))
+        })
+    }
+
     fn set_phase_inner(
         &self,
         project_id: Option<&str>,
@@ -944,16 +1008,19 @@ impl Ledger {
                 return Err(LedgerError::Stale);
             }
             let index = state.active_slot_index(project_id, task_id, generation)?;
-            let task = &mut state.active[index].task;
-            if task.owner_id == new_owner {
-                if task.phase != Phase::RecoveryRequired {
+            let old_owner = state.active[index].task.owner_id.clone();
+            if old_owner == new_owner {
+                if state.active[index].task.phase != Phase::RecoveryRequired {
                     return Err(LedgerError::Stale);
                 }
-            } else if !owner_has_exited(&task.owner_id) || task.phase == Phase::Reserved {
+            } else if !owner_has_exited(&old_owner)
+                || state.active[index].task.phase == Phase::Reserved
+            {
                 // An exited worker does not prove its coordinator cannot hand
                 // off to the next step. Check the old owner under the CAS lock.
                 return Err(LedgerError::RecoveryRequired);
             }
+            let task = &mut state.active[index].task;
             task.owner_id = new_owner.into();
             task.phase = Phase::RecoveredReserved;
             state.revision = next(state.revision)?;
@@ -1057,6 +1124,28 @@ impl Ledger {
         )
     }
 
+    /// Native relay integration only. Runs one owned active slot transaction
+    /// without comparing the global ledger revision, so unrelated slots may
+    /// advance while same-slot identity, owner and recovery gates still fail
+    /// closed under the ledger lock.
+    pub fn with_owned_active_task_slot<T>(
+        &self,
+        project_id: &str,
+        owner_id: &str,
+        task_id: &str,
+        generation: u64,
+        operation: impl FnOnce(&ActiveTask) -> Result<T, LedgerError>,
+    ) -> Result<T, LedgerError> {
+        validate_field(project_id)?;
+        self.with_owned_active_task_slot_inner(
+            Some(project_id),
+            owner_id,
+            task_id,
+            generation,
+            operation,
+        )
+    }
+
     fn with_owned_active_task_inner<T>(
         &self,
         project_id: Option<&str>,
@@ -1077,6 +1166,27 @@ impl Ledger {
                 generation,
                 expected_revision,
             )?;
+            let task = &state.active[index].task;
+            if task.phase == Phase::RecoveryRequired {
+                return Err(LedgerError::RecoveryRequired);
+            }
+            operation(task)
+        })
+    }
+
+    fn with_owned_active_task_slot_inner<T>(
+        &self,
+        project_id: Option<&str>,
+        owner_id: &str,
+        task_id: &str,
+        generation: u64,
+        operation: impl FnOnce(&ActiveTask) -> Result<T, LedgerError>,
+    ) -> Result<T, LedgerError> {
+        validate_field(owner_id)?;
+        validate_field(task_id)?;
+        self.with_locked(|file| {
+            let state = read_state(file)?;
+            let index = state.require_owned_slot(project_id, owner_id, task_id, generation)?;
             let task = &state.active[index].task;
             if task.phase == Phase::RecoveryRequired {
                 return Err(LedgerError::RecoveryRequired);
@@ -2303,6 +2413,302 @@ mod tests {
             ),
             Err(LedgerError::Stale)
         ));
+    }
+
+    #[test]
+    fn relay_phase_cas_ignores_other_slots_and_requires_expected_phase() {
+        let ledger = fresh();
+        ledger.set_max_active_main_tasks(0, 2).unwrap();
+        let first = ledger.claim("task-a", "project-a", "owner-a").unwrap();
+        let second = ledger.claim("task-b", "project-b", "owner-b").unwrap();
+        ledger
+            .advance_phase_exact(
+                "project-a",
+                "owner-a",
+                "task-a",
+                first.generation,
+                Phase::Reserved,
+                Phase::Running,
+            )
+            .unwrap();
+        let after_first = ledger.full_snapshot().unwrap();
+        let second_running = ledger
+            .set_phase_exact(
+                "project-b",
+                "owner-b",
+                "task-b",
+                second.generation,
+                after_first.revision,
+                Phase::Running,
+            )
+            .unwrap();
+        let first_verifying = ledger
+            .advance_phase_exact(
+                "project-a",
+                "owner-a",
+                "task-a",
+                first.generation,
+                Phase::Running,
+                Phase::Verifying,
+            )
+            .unwrap();
+        assert_eq!(first_verifying.revision, second_running.revision + 1);
+        let current = ledger.full_snapshot().unwrap();
+        assert_eq!(current.active_tasks[0].task.phase, Phase::Verifying);
+        assert_eq!(current.active_tasks[1].task.phase, Phase::Running);
+        let bytes = fs::read(&ledger.path).unwrap();
+
+        assert!(matches!(
+            ledger.advance_phase_exact(
+                "wrong-project",
+                "owner-a",
+                "task-a",
+                first.generation,
+                Phase::Verifying,
+                Phase::WaitingInput,
+            ),
+            Err(LedgerError::Stale)
+        ));
+        assert!(matches!(
+            ledger.advance_phase_exact(
+                "project-a",
+                "owner-a",
+                "missing",
+                first.generation,
+                Phase::Verifying,
+                Phase::WaitingInput,
+            ),
+            Err(LedgerError::Stale)
+        ));
+        assert!(matches!(
+            ledger.advance_phase_exact(
+                "project-a",
+                "owner-a",
+                "task-a",
+                first.generation + 1,
+                Phase::Verifying,
+                Phase::WaitingInput,
+            ),
+            Err(LedgerError::Stale)
+        ));
+        assert!(matches!(
+            ledger.advance_phase_exact(
+                "project-a",
+                "owner-b",
+                "task-a",
+                first.generation,
+                Phase::Verifying,
+                Phase::WaitingInput,
+            ),
+            Err(LedgerError::RecoveryRequired)
+        ));
+        assert!(matches!(
+            ledger.advance_phase_exact(
+                "project-a",
+                "owner-a",
+                "task-a",
+                first.generation,
+                Phase::Running,
+                Phase::WaitingInput,
+            ),
+            Err(LedgerError::Stale)
+        ));
+        assert_eq!(ledger.full_snapshot().unwrap(), current);
+        assert_eq!(fs::read(&ledger.path).unwrap(), bytes);
+
+        let paused = ledger
+            .set_phase_exact(
+                "project-a",
+                "owner-a",
+                "task-a",
+                first.generation,
+                current.revision,
+                Phase::Pausing,
+            )
+            .unwrap();
+        let paused_full = ledger.full_snapshot().unwrap();
+        assert_eq!(paused_full.revision, paused.revision);
+        let paused_bytes = fs::read(&ledger.path).unwrap();
+        assert!(matches!(
+            ledger.advance_phase_exact(
+                "project-a",
+                "owner-a",
+                "task-a",
+                first.generation,
+                Phase::Pausing,
+                Phase::Running,
+            ),
+            Err(LedgerError::Stale)
+        ));
+        assert!(matches!(
+            ledger.advance_phase_exact(
+                "project-a",
+                "owner-a",
+                "task-a",
+                first.generation,
+                Phase::Pausing,
+                Phase::Verifying,
+            ),
+            Err(LedgerError::Stale)
+        ));
+        assert_eq!(ledger.full_snapshot().unwrap(), paused_full);
+        assert_eq!(fs::read(&ledger.path).unwrap(), paused_bytes);
+
+        let recovered = ledger
+            .advance_phase_exact(
+                "project-a",
+                "owner-a",
+                "task-a",
+                first.generation,
+                Phase::Pausing,
+                Phase::RecoveryRequired,
+            )
+            .unwrap();
+        let recovered_full = ledger.full_snapshot().unwrap();
+        let recovered_bytes = fs::read(&ledger.path).unwrap();
+        assert!(matches!(
+            ledger.advance_phase_exact(
+                "project-a",
+                "owner-a",
+                "task-a",
+                first.generation,
+                Phase::RecoveryRequired,
+                Phase::Running,
+            ),
+            Err(LedgerError::Stale)
+        ));
+        assert_eq!(ledger.full_snapshot().unwrap(), recovered_full);
+        assert_eq!(fs::read(&ledger.path).unwrap(), recovered_bytes);
+        assert_eq!(recovered.active.unwrap().phase, Phase::RecoveryRequired);
+    }
+
+    #[test]
+    fn owned_active_task_slot_ignores_other_slots_and_checks_target_state() {
+        let ledger = fresh();
+        ledger.set_max_active_main_tasks(0, 2).unwrap();
+        let first = ledger.claim("task-a", "project-a", "owner-a").unwrap();
+        let second = ledger.claim("task-b", "project-b", "owner-b").unwrap();
+
+        let other_running = ledger
+            .advance_phase_exact(
+                "project-b",
+                "owner-b",
+                "task-b",
+                second.generation,
+                Phase::Reserved,
+                Phase::Running,
+            )
+            .unwrap();
+        assert!(other_running.revision > first.revision);
+
+        let mut callback_ran = false;
+        let phase = ledger
+            .with_owned_active_task_slot(
+                "project-a",
+                "owner-a",
+                "task-a",
+                first.generation,
+                |active| {
+                    callback_ran = true;
+                    Ok(active.phase)
+                },
+            )
+            .unwrap();
+        assert!(callback_ran);
+        assert_eq!(phase, Phase::Reserved);
+
+        assert!(matches!(
+            ledger.with_owned_active_task_slot(
+                "wrong-project",
+                "owner-a",
+                "task-a",
+                first.generation,
+                |_| Ok(()),
+            ),
+            Err(LedgerError::Stale)
+        ));
+        assert!(matches!(
+            ledger.with_owned_active_task_slot(
+                "project-a",
+                "owner-a",
+                "missing",
+                first.generation,
+                |_| Ok(()),
+            ),
+            Err(LedgerError::Stale)
+        ));
+        assert!(matches!(
+            ledger.with_owned_active_task_slot(
+                "project-a",
+                "owner-a",
+                "task-a",
+                first.generation + 1,
+                |_| Ok(()),
+            ),
+            Err(LedgerError::Stale)
+        ));
+        assert!(matches!(
+            ledger.with_owned_active_task_slot(
+                "project-a",
+                "owner-other",
+                "task-a",
+                first.generation,
+                |_| Ok(()),
+            ),
+            Err(LedgerError::RecoveryRequired)
+        ));
+
+        ledger
+            .advance_phase_exact(
+                "project-a",
+                "owner-a",
+                "task-a",
+                first.generation,
+                Phase::Reserved,
+                Phase::Running,
+            )
+            .unwrap();
+        assert!(matches!(
+            ledger.with_owned_active_task_slot(
+                "project-a",
+                "owner-a",
+                "task-a",
+                first.generation,
+                |active| {
+                    if active.phase != Phase::Reserved {
+                        return Err(LedgerError::Stale);
+                    }
+                    Ok(())
+                },
+            ),
+            Err(LedgerError::Stale)
+        ));
+
+        ledger
+            .advance_phase_exact(
+                "project-a",
+                "owner-a",
+                "task-a",
+                first.generation,
+                Phase::Running,
+                Phase::RecoveryRequired,
+            )
+            .unwrap();
+        let mut recovery_callback_ran = false;
+        assert!(matches!(
+            ledger.with_owned_active_task_slot(
+                "project-a",
+                "owner-a",
+                "task-a",
+                first.generation,
+                |_| {
+                    recovery_callback_ran = true;
+                    Ok(())
+                },
+            ),
+            Err(LedgerError::RecoveryRequired)
+        ));
+        assert!(!recovery_callback_ran);
     }
 
     #[test]

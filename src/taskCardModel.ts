@@ -33,7 +33,7 @@ export function taskCardModel(
   const recovery = view.recovery;
   const pendingExternalReceipt = hasUnresolvedExternalReceipt(document);
   const diagnosticWorkflowRequired = documentInvolvesDiagnostics(document);
-  const dispatchActive = view.dispatchActive === true;
+  const dispatchActive = active.dispatchActive || view.dispatchActive === true;
   const hasExecutionEvents = allEvents.length > 0;
   const cancelReservationBlocker =
     reserved && !active.recoveryRequired
@@ -89,7 +89,7 @@ export function taskCardModel(
   ].includes(active.phase);
   const canManuallyEndTask =
     releasablePhase &&
-    !view.dispatchActive &&
+    !dispatchActive &&
     allProcessesExited &&
     !pendingExternalReceipt &&
     allEvents.length > 0;
@@ -106,7 +106,7 @@ export function taskCardModel(
     !!document &&
     isReservation(active.phase) &&
     !active.recoveryRequired &&
-    !view.dispatchActive &&
+    !dispatchActive &&
     !hasTeamEvents(document.events) &&
     !diagnosticWorkflowRequired &&
     !pendingExternalReceipt &&
@@ -141,12 +141,16 @@ export function taskCardModel(
     latestAttempt.team !== undefined &&
     latestAttempt.team !== null &&
     latestAttempt.state === "blocked";
-  const replyBlocker = teamMode ? teamReplyBlocker(view, currentSession) : null;
+  const teamView =
+    view.dispatchActive === dispatchActive ? view : { ...view, dispatchActive };
+  const replyBlocker = teamMode
+    ? teamReplyBlocker(teamView, currentSession)
+    : null;
   const canReplyTeam = latestIsBlockedTeam && replyBlocker === null;
   const teamNotice = teamMode
-    ? teamOutcomeMessage(teamLatest, !!view.dispatchActive)
+    ? teamOutcomeMessage(teamLatest, dispatchActive)
     : null;
-  const teamLive = !!view.dispatchActive;
+  const teamLive = dispatchActive;
   const teamAttention =
     !!teamLatest &&
     !(
@@ -162,10 +166,11 @@ export function taskCardModel(
     evidenceValid &&
     allProcessesExited &&
     !pendingExternalReceipt &&
-    !view.dispatchActive;
-  const canTeamDispatch = teamDispatchBlocker(view, currentSession) === null;
+    !dispatchActive;
+  const canTeamDispatch =
+    teamDispatchBlocker(teamView, currentSession) === null;
   const canContinueTeam = teamMode
-    ? teamContinueBlocker(view, currentSession) === null
+    ? teamContinueBlocker(teamView, currentSession) === null
     : false;
   const teamSteps = [
     {

@@ -48,21 +48,56 @@ import TaskWorkbench from "./TaskWorkbench";
 import { emptyPlan, type WorkbenchView } from "./workbenchState";
 
 type WorkbenchProps = ComponentProps<typeof TaskWorkbench>;
-const projects: WorkbenchProps["projects"] = [];
+const projects: WorkbenchProps["projects"] = [
+  { id: "/project", name: "project", path: "/project" },
+];
 
 function queuedView(revision = 7): WorkbenchView {
   return {
-    ledger: { revision, generation: 0, active: null },
+    ledger: {
+      revision,
+      generation: 0,
+      capacity: 1,
+      activeCount: 0,
+      queueCount: 1,
+      active: null,
+      activeTasks: [],
+    },
+    selectedTaskId: null,
     document: null,
     queue: [
       {
         position: 1,
         state: "queued",
         taskId: "queued-ipc",
+        projectId: "/project",
         requestId: "request-ipc",
         summary: "等待补全计划",
       },
     ],
+  };
+}
+
+function activeQueuedView(revision = 7): WorkbenchView {
+  const queued = queuedView(revision);
+  const active = {
+    taskId: "task-1",
+    projectId: "/project",
+    generation: 1,
+    phase: "waitingInput",
+    recoveryRequired: false,
+    dispatchActive: false,
+  };
+  return {
+    ...queued,
+    ledger: {
+      ...queued.ledger,
+      generation: 1,
+      activeCount: 1,
+      active,
+      activeTasks: [active],
+    },
+    selectedTaskId: "task-1",
   };
 }
 
@@ -142,24 +177,43 @@ describe("TaskWorkbench mounted render boundaries", () => {
     });
     expect(invoke).toHaveBeenNthCalledWith(2, "workbench_snapshot", undefined);
     expect(invoke).toHaveBeenCalledTimes(2);
+    fireEvent.change(screen.getByLabelText("工作范围"), {
+      target: { value: "只读核对队首" },
+    });
     invoke.mockClear();
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "补全计划并预留" }));
+    });
+    expect(screen.getByRole("button", { name: "补全并预留队首" })).toBeTruthy();
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "补全并预留队首" }));
     });
     expect(invoke).toHaveBeenNthCalledWith(
       1,
       "prepare_and_promote_next_queued_workbench_task",
       {
         expectedRevision: 8,
-        input: emptyPlan(),
+        input: {
+          projectId: "/project",
+          goal: "等待补全计划",
+          owner: "主 Agent",
+          scope: "只读核对队首",
+          outputDir: ".",
+        },
       },
     );
   });
 
   it("keeps TaskCard and QueueList renders out while PlanForm edits the draft", async () => {
-    invoke.mockImplementation(async () => queuedView());
+    invoke.mockImplementation(async () => activeQueuedView());
     await act(async () => {
       render(<Harness />);
+    });
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "加入排队" })).toBeTruthy(),
+    );
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "加入排队" }));
     });
     await waitFor(() => expect(screen.getByLabelText("任务目标")).toBeTruthy());
     expect(counts.cardRenders).toBeGreaterThan(0);
@@ -190,13 +244,16 @@ describe("TaskWorkbench mounted render boundaries", () => {
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "补全计划并预留" }));
     });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "补全并预留队首" }));
+    });
     expect(invoke).toHaveBeenNthCalledWith(
       1,
       "prepare_and_promote_next_queued_workbench_task",
       {
         expectedRevision: 7,
         input: {
-          projectId: "",
+          projectId: "/project",
           goal: "核对订单差异",
           owner: "主 Agent",
           scope: "只读分析",

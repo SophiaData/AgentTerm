@@ -6,14 +6,28 @@ impl BoardService {
         legacy_path: &Path,
         daemon_instance_id: &str,
     ) -> Result<Self, RepositoryError> {
-        Self::open_with_runtime(database_path, legacy_path, daemon_instance_id, true)
+        Self::open_with_runtime_and_ledger(
+            database_path,
+            legacy_path,
+            daemon_instance_id,
+            true,
+            database_path.with_file_name("agentterm-main-task-ledger.log"),
+        )
     }
 
-    pub(crate) fn with_main_ledger_path(mut self, path: std::path::PathBuf) -> Self {
-        Arc::get_mut(&mut self.inner)
-            .expect("board is uniquely owned during initialization")
-            .main_ledger_path = path;
-        self
+    pub(crate) fn open_with_ledger(
+        database_path: &Path,
+        legacy_path: &Path,
+        daemon_instance_id: &str,
+        main_ledger_path: std::path::PathBuf,
+    ) -> Result<Self, RepositoryError> {
+        Self::open_with_runtime_and_ledger(
+            database_path,
+            legacy_path,
+            daemon_instance_id,
+            true,
+            main_ledger_path,
+        )
     }
 
     #[cfg(test)]
@@ -22,7 +36,13 @@ impl BoardService {
         legacy_path: &Path,
         daemon_instance_id: &str,
     ) -> Result<Self, RepositoryError> {
-        Self::open_with_runtime(database_path, legacy_path, daemon_instance_id, false)
+        Self::open_with_runtime_and_ledger(
+            database_path,
+            legacy_path,
+            daemon_instance_id,
+            false,
+            database_path.with_file_name("agentterm-main-task-ledger.log"),
+        )
     }
 
     #[cfg(test)]
@@ -32,26 +52,40 @@ impl BoardService {
         daemon_instance_id: &str,
         workflow_runtime_enabled: bool,
     ) -> Result<Self, RepositoryError> {
-        Self::open_with_runtime(
+        Self::open_with_runtime_and_ledger(
             database_path,
             legacy_path,
             daemon_instance_id,
             workflow_runtime_enabled,
+            database_path.with_file_name("agentterm-main-task-ledger.log"),
         )
     }
 
     #[cfg(test)]
     pub(super) fn set_max_concurrent_workers(&mut self, limit: usize) {
-        Arc::get_mut(&mut self.inner)
-            .expect("a test board must be uniquely owned to change its limits")
-            .max_concurrent_workers = limit;
+        let path = self.main_ledger_path.clone();
+        let ledger =
+            agentterm_core::task_ledger::Ledger::at(&path).expect("test ledger path must be valid");
+        let snapshot = match ledger.queue_snapshot() {
+            Ok(snapshot) => snapshot,
+            Err(agentterm_core::task_ledger::LedgerError::NotInitialized) => {
+                ledger.initialize().expect("test ledger must initialize");
+                ledger.queue_snapshot().expect("test ledger must read back")
+            }
+            Err(error) => panic!("test ledger must be readable: {error}"),
+        };
+        let capacity = u8::try_from(limit).expect("test capacity must fit u8");
+        ledger
+            .set_max_active_main_tasks(snapshot.revision, capacity)
+            .expect("test capacity must update");
     }
 
-    pub(super) fn open_with_runtime(
+    fn open_with_runtime_and_ledger(
         database_path: &Path,
         legacy_path: &Path,
         daemon_instance_id: &str,
         workflow_runtime_enabled: bool,
+        main_ledger_path: std::path::PathBuf,
     ) -> Result<Self, RepositoryError> {
         let repository = SqliteBoardRepository::open(database_path)?;
         repository.migrate_legacy_json(legacy_path)?;
@@ -74,7 +108,14 @@ impl BoardService {
             })
             .map_err(RepositoryError::Io)?;
         let heartbeat_stop = Arc::new(AtomicBool::new(false));
-        let max_concurrent_workers = MAX_ACTIVE_WORKERS_DEFAULT;
+        let workflow_owner_id = format!(
+            "{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        );
         let heartbeat_thread = start_lease_heartbeat(
             Arc::clone(&repository),
             writer.clone(),
@@ -82,12 +123,12 @@ impl BoardService {
             Arc::clone(&heartbeat_stop),
         )
         .map_err(RepositoryError::Io)?;
-        Ok(Self {
+        let board = Self {
             inner: Arc::new(BoardState {
                 repository,
                 daemon_instance_id: daemon_instance_id.to_owned(),
                 legacy_path: legacy_path.to_path_buf(),
-                main_ledger_path: database_path.with_file_name("agentterm-main-task-ledger.log"),
+                main_ledger_path,
                 writer: Mutex::new(Some(writer)),
                 writer_thread: Mutex::new(Some(writer_thread)),
                 revision: Arc::new(AtomicU64::new(revision)),
@@ -96,13 +137,21 @@ impl BoardService {
                 subscribers: Arc::new(Mutex::new(Vec::new())),
                 heartbeat_stop,
                 heartbeat_thread: Mutex::new(Some(heartbeat_thread)),
-                max_concurrent_workers,
+                workflow_owner_id,
                 workflow_runtime_enabled,
                 workers: Mutex::new(HashMap::new()),
                 dispatch_locks: Mutex::new(HashMap::new()),
                 worker_stop: Arc::new(AtomicBool::new(false)),
             }),
-        })
+        };
+        if let Err(error) = board.reconcile_workflow_state_after_open() {
+            board.shutdown();
+            return Err(RepositoryError::Conflict(format!(
+                "主任务槽位恢复失败（{}）：{}",
+                error.code, error.message
+            )));
+        }
+        Ok(board)
     }
 
     pub fn subscribe(&self) -> std::sync::mpsc::Receiver<RpcEvent> {

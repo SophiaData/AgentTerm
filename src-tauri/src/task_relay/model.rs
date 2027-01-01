@@ -13,6 +13,7 @@ pub(super) const TEXT_LIMIT: usize = 8 * 1024;
 /// Native callers must use the fixed application ledger and backend owner.
 pub struct Ticket {
     pub task_id: String,
+    pub project_id: String,
     pub owner_id: String,
     pub generation: u64,
     pub revision: u64,

@@ -12,7 +12,7 @@ use crate::task_document::{
     MANUAL_VERIFIED_SUCCEEDED, ManualDecisionKind, ProcessIdentity, SessionLink, Step,
     StopEvidence, TEAM_EVIDENCE_CHECKER_VERSION, TaskPlan, TeamRecord,
 };
-use crate::task_ledger::{ActiveTask, Phase, Snapshot};
+use crate::task_ledger::{ActiveTask, Ledger, Phase, Snapshot};
 use crate::task_relay::{Cli, Plan as RelayPlan, Ticket};
 use agentterm_core::automation::{
     ManagedCli, ParallelWorkflowAssignment, ParallelWorkflowDispatch, WorkflowBudgets,
@@ -208,7 +208,9 @@ fn create_task_saves_plan_and_refuses_another_task() {
 #[test]
 fn diagnostic_report_checks_owner_revisions_busy_state_and_supports_readonly_review() {
     let (_fixture, state, projects, project) = configured();
-    let workbench = state.create_task(&projects, input(project)).unwrap();
+    let workbench = state
+        .create_task(&projects, input(project.clone()))
+        .unwrap();
     let task_id = workbench.ledger.active.as_ref().unwrap().task_id.clone();
     let store = state.document_store(&task_id, 1).unwrap();
     let initial = store.snapshot().unwrap();
@@ -235,12 +237,16 @@ fn diagnostic_report_checks_owner_revisions_busy_state_and_supports_readonly_rev
         pending_items: vec!["复核结算口径".into()],
     };
 
-    *state.runtime.lock_active() = Some(ActiveDispatch {
-        token: 7,
-        task_id: task_id.clone(),
-        generation: 1,
-        control: crate::task_process::ProcessControl::new(),
-    });
+    state.runtime.lock_active().insert(
+        task_id.clone(),
+        ActiveDispatch {
+            token: 7,
+            task_id: task_id.clone(),
+            project_id: project.clone(),
+            generation: 1,
+            control: crate::task_process::ProcessControl::new(),
+        },
+    );
     assert!(
         state
             .generate_diagnostic_report(&task_id, 1, 1, completed.revision, &request,)
@@ -248,7 +254,7 @@ fn diagnostic_report_checks_owner_revisions_busy_state_and_supports_readonly_rev
             .contains("受控执行")
     );
     assert_eq!(store.snapshot().unwrap().revision, completed.revision);
-    *state.runtime.lock_active() = None;
+    state.runtime.lock_active().remove(&task_id);
 
     assert!(
         state
@@ -672,7 +678,7 @@ fn teambition_reservation_checks_workflow_queue_and_ledger_revision() {
 }
 
 #[test]
-fn teambition_reservation_rejects_occupied_workflow_slot() {
+fn teambition_reservation_ignores_unadmitted_workflow_run() {
     let (fixture, state, projects, project, database, _) = configured_with_source();
     let repository = SqliteBoardRepository::open(&database).unwrap();
     let mut workflow_task = source_task(&project, "board-task-workflow");
@@ -709,7 +715,7 @@ fn teambition_reservation_rejects_occupied_workflow_slot() {
             now: 1_000,
         })
         .unwrap();
-    let blocked = state
+    let view = state
         .reserve_teambition_plan(
             &projects,
             "board-task-1",
@@ -717,9 +723,15 @@ fn teambition_reservation_rejects_occupied_workflow_slot() {
             0,
             input(project),
         )
-        .unwrap_err();
-    assert!(blocked.contains("工作流占用"), "{blocked}");
-    assert!(state.workbench().unwrap().ledger.active.is_none());
+        .unwrap();
+    let active = view.ledger.active.as_ref().unwrap();
+    assert_eq!(view.ledger.active_count, 1);
+    assert_eq!(active.phase, "reserved");
+    assert!(crate::task_document::is_teambition_plan_task_id(
+        &active.task_id
+    ));
+    let source = view.document.as_ref().unwrap().source.as_ref().unwrap();
+    assert_eq!(source.board_task_id, "board-task-1");
 }
 
 #[test]
@@ -772,7 +784,7 @@ fn teambition_reservation_rejects_worktree_writer_lease_until_released() {
 }
 
 #[test]
-fn teambition_reservation_rejects_other_task_parallel_group() {
+fn teambition_reservation_ignores_unadmitted_parallel_group() {
     let (fixture, state, projects, project, database, _) = configured_with_source();
     let repository = SqliteBoardRepository::open(&database).unwrap();
     let mut other_task = source_task(&project, "board-task-parallel");
@@ -810,7 +822,7 @@ fn teambition_reservation_rejects_other_task_parallel_group() {
             2_000,
         )
         .unwrap();
-    let blocked = state
+    let view = state
         .reserve_teambition_plan(
             &projects,
             "board-task-1",
@@ -818,13 +830,19 @@ fn teambition_reservation_rejects_other_task_parallel_group() {
             0,
             input(project),
         )
-        .unwrap_err();
-    assert!(blocked.contains("并行工作流占用主任务槽"), "{blocked}");
-    assert!(state.workbench().unwrap().ledger.active.is_none());
+        .unwrap();
+    let active = view.ledger.active.as_ref().unwrap();
+    assert_eq!(view.ledger.active_count, 1);
+    assert_eq!(active.phase, "reserved");
+    assert!(crate::task_document::is_teambition_plan_task_id(
+        &active.task_id
+    ));
+    let source = view.document.as_ref().unwrap().source.as_ref().unwrap();
+    assert_eq!(source.board_task_id, "board-task-1");
 }
 
 #[test]
-fn teambition_reservation_rejects_pending_workflow_queue() {
+fn teambition_reservation_ignores_unadmitted_workflow_queue_projection() {
     let (fixture, state, projects, project, database, _) = configured_with_source();
     let repository = SqliteBoardRepository::open(&database).unwrap();
     let mut queued_task = source_task(&project, "board-task-queued");
@@ -861,7 +879,7 @@ fn teambition_reservation_rejects_pending_workflow_queue() {
             now: 3_000,
         })
         .unwrap();
-    let blocked = state
+    let view = state
         .reserve_teambition_plan(
             &projects,
             "board-task-1",
@@ -869,9 +887,15 @@ fn teambition_reservation_rejects_pending_workflow_queue() {
             0,
             input(project),
         )
-        .unwrap_err();
-    assert!(blocked.contains("排队工作流"), "{blocked}");
-    assert!(state.workbench().unwrap().ledger.active.is_none());
+        .unwrap();
+    let active = view.ledger.active.as_ref().unwrap();
+    assert_eq!(view.ledger.active_count, 1);
+    assert_eq!(active.phase, "reserved");
+    assert!(crate::task_document::is_teambition_plan_task_id(
+        &active.task_id
+    ));
+    let source = view.document.as_ref().unwrap().source.as_ref().unwrap();
+    assert_eq!(source.board_task_id, "board-task-1");
 }
 
 #[test]
@@ -962,6 +986,31 @@ fn task_ledger_state_notifies_real_writes_without_read_or_idempotent_loops() {
     assert!(changes.try_recv().is_err());
     state.workbench().unwrap();
     assert!(changes.try_recv().is_err());
+}
+
+#[test]
+fn ordinary_queue_cancel_rejects_workflow_projection_items() {
+    let (_workdir, state, _projects, project) = configured();
+    let ledger = state.ledger().unwrap();
+    let queued = ledger
+        .enqueue_with_source(
+            "workflow-task",
+            &project,
+            "request-workflow",
+            "workflow:issue-1",
+            None,
+        )
+        .unwrap();
+    let error = state
+        .cancel_queued("workflow-task", "request-workflow", queued.revision)
+        .unwrap_err();
+    assert!(error.contains("工作流队列项"));
+    let after = ledger.queue_snapshot().unwrap();
+    assert_eq!(after.revision, queued.revision);
+    assert_eq!(after.queue.len(), 1);
+    assert_eq!(after.queue[0].task_id, "workflow-task");
+    assert_eq!(after.queue[0].request_id, "request-workflow");
+    assert_eq!(after.queue[0].summary, "workflow:issue-1");
 }
 
 #[test]
@@ -1428,28 +1477,6 @@ fn manual_end_retries_after_ledger_lock_contention_without_decision() {
 }
 
 #[test]
-fn external_turn_send_requires_a_free_dispatch_slot() {
-    let (_workdir, state, projects, project) = configured();
-    assert_eq!(state.with_free_dispatch_slot(|| Ok(1)).unwrap(), 1);
-    state.claim(&projects, "active", &project).unwrap();
-    assert!(
-        state
-            .with_free_dispatch_slot::<()>(|| panic!("occupied"))
-            .is_err()
-    );
-
-    let (_workdir, state, projects, project) = configured();
-    state
-        .enqueue(&projects, "queued", &project, "request-1", "queued")
-        .unwrap();
-    assert!(
-        state
-            .with_free_dispatch_slot::<()>(|| panic!("queued"))
-            .is_err()
-    );
-}
-
-#[test]
 fn queued_plan_attach_allows_explicit_promotion_without_starting_cli() {
     let (_workdir, state, projects, project) = configured();
     let task_id = "queued-task";
@@ -1478,6 +1505,32 @@ fn queued_prepare_rejects_stale_revision_without_creating_document() {
             .is_err()
     );
     assert!(!state.document_store("queued-task", 1).unwrap().exists());
+    assert_eq!(state.ledger().unwrap().queue_snapshot().unwrap(), before);
+}
+
+#[test]
+fn queued_workflow_projection_must_be_promoted_by_the_workflow_entry() {
+    let (_workdir, state, projects, project) = configured();
+    state
+        .ledger()
+        .unwrap()
+        .enqueue_with_source(
+            "workflow-task",
+            &project,
+            "workflow-request",
+            "workflow:issue-1",
+            None,
+        )
+        .unwrap();
+    let before = state.ledger().unwrap().queue_snapshot().unwrap();
+    for error in [
+        state
+            .prepare_and_promote(&projects, before.revision, input(project.clone()))
+            .unwrap_err(),
+        state.promote_next(before.revision).unwrap_err(),
+    ] {
+        assert!(error.contains("工作流入口"), "{error}");
+    }
     assert_eq!(state.ledger().unwrap().queue_snapshot().unwrap(), before);
 }
 
@@ -2295,7 +2348,9 @@ fn dispatched_recovery_exposes_process_evidence_without_releasing_occupancy() {
 fn idle_dispatch_exposes_and_recovers_same_owner_interruption() {
     for phase in [Phase::Running, Phase::Verifying, Phase::Pausing] {
         let (_workdir, state, projects, project) = configured();
-        let view = state.create_task(&projects, input(project)).unwrap();
+        let view = state
+            .create_task(&projects, input(project.clone()))
+            .unwrap();
         let task = view.ledger.active.unwrap().task_id;
         let ledger = state.ledger().unwrap();
         ledger
@@ -2323,18 +2378,22 @@ fn idle_dispatch_exposes_and_recovers_same_owner_interruption() {
             .unwrap();
 
         // An active relay must not be mistaken for an interrupted one.
-        *state.runtime.active.lock().unwrap() = Some(ActiveDispatch {
-            token: 1,
-            task_id: task.clone(),
-            generation: 1,
-            control: crate::task_process::ProcessControl::new(),
-        });
+        state.runtime.active.lock().unwrap().insert(
+            task.clone(),
+            ActiveDispatch {
+                token: 1,
+                task_id: task.clone(),
+                project_id: project.clone(),
+                generation: 1,
+                control: crate::task_process::ProcessControl::new(),
+            },
+        );
         let running = state.workbench().unwrap();
         assert!(running.dispatch_active);
         assert!(!running.ledger.active.unwrap().recovery_required);
         assert!(running.recovery.is_none());
         assert!(state.resume_after_recovery(&task, 1, 2).is_err());
-        *state.runtime.active.lock().unwrap() = None;
+        state.runtime.active.lock().unwrap().remove(&task);
 
         let before = ledger.snapshot().unwrap();
         let interrupted = state.workbench().unwrap();
@@ -2579,16 +2638,9 @@ fn controlled_dispatch_fixture(link: Option<SessionLink>) -> (Snapshot, Document
 #[test]
 fn controlled_dispatch_requires_a_matching_live_session_link() {
     let (snapshot, document, info) = controlled_dispatch_fixture(None);
-    let error = validate_controlled_dispatch(
-        &snapshot,
-        &document,
-        &info,
-        &info.id,
-        "task-controlled",
-        1,
-        2,
-    )
-    .unwrap_err();
+    let error =
+        validate_controlled_dispatch(&snapshot, &document, &info, &info.id, "task-controlled", 1)
+            .unwrap_err();
     assert!(error.contains("关联"));
 
     let link = SessionLink {
@@ -2599,16 +2651,8 @@ fn controlled_dispatch_requires_a_matching_live_session_link() {
     };
     let (snapshot, document, info) = controlled_dispatch_fixture(Some(link));
     assert_eq!(
-        validate_controlled_dispatch(
-            &snapshot,
-            &document,
-            &info,
-            &info.id,
-            "task-controlled",
-            1,
-            2,
-        )
-        .unwrap(),
+        validate_controlled_dispatch(&snapshot, &document, &info, &info.id, "task-controlled", 1,)
+            .unwrap(),
         Cli::Claude
     );
 }
@@ -2642,16 +2686,9 @@ fn controlled_dispatch_blocks_effective_unresolved_receipts_until_manual_reconci
         verified_execution: false,
         manual_reconciliation: None,
     });
-    let error = validate_controlled_dispatch(
-        &snapshot,
-        &document,
-        &info,
-        &info.id,
-        "task-controlled",
-        1,
-        2,
-    )
-    .unwrap_err();
+    let error =
+        validate_controlled_dispatch(&snapshot, &document, &info, &info.id, "task-controlled", 1)
+            .unwrap_err();
     assert!(error.contains("尚未人工核实"), "{error}");
     document.external_receipts[0].manual_reconciliation =
         Some(crate::task_document::ManualReconciliation {
@@ -2660,16 +2697,8 @@ fn controlled_dispatch_blocks_effective_unresolved_receipts_until_manual_reconci
             recorded_at_ms: 2,
         });
     assert_eq!(
-        validate_controlled_dispatch(
-            &snapshot,
-            &document,
-            &info,
-            &info.id,
-            "task-controlled",
-            1,
-            2,
-        )
-        .unwrap(),
+        validate_controlled_dispatch(&snapshot, &document, &info, &info.id, "task-controlled", 1,)
+            .unwrap(),
         Cli::Claude
     );
 }
@@ -2694,7 +2723,6 @@ fn controlled_dispatch_resolves_codex_sessions_to_the_codex_relay() {
                 &info.id,
                 "task-controlled",
                 1,
-                2,
             )
             .unwrap(),
             Cli::Codex
@@ -2703,7 +2731,7 @@ fn controlled_dispatch_resolves_codex_sessions_to_the_codex_relay() {
 }
 
 #[test]
-fn controlled_dispatch_rejects_stale_revision_cross_project_and_unsupported_tool() {
+fn controlled_dispatch_rejects_cross_project_and_unsupported_tool() {
     let link = SessionLink {
         id: "session-controlled".into(),
         tool_id: "claude".into(),
@@ -2714,22 +2742,49 @@ fn controlled_dispatch_rejects_stale_revision_cross_project_and_unsupported_tool
             .to_string_lossy()
             .into(),
     };
-    let (mut snapshot, document, info) = controlled_dispatch_fixture(Some(link));
-    assert!(
+    let (snapshot, document, info) = controlled_dispatch_fixture(Some(link));
+    let mut unrelated_revision = snapshot.clone();
+    unrelated_revision.revision = u64::MAX;
+    assert_eq!(
         validate_controlled_dispatch(
-            &snapshot,
+            &unrelated_revision,
             &document,
             &info,
             &info.id,
             "task-controlled",
             1,
+        )
+        .unwrap(),
+        Cli::Claude
+    );
+    let mut wrong_task = snapshot.clone();
+    wrong_task.active.as_mut().unwrap().task_id = "other-task".into();
+    assert!(
+        validate_controlled_dispatch(
+            &wrong_task,
+            &document,
+            &info,
+            &info.id,
+            "task-controlled",
             1,
         )
         .unwrap_err()
         .contains("版本")
     );
-
-    snapshot.revision = 2;
+    let mut wrong_phase = snapshot.clone();
+    wrong_phase.active.as_mut().unwrap().phase = Phase::Running;
+    assert!(
+        validate_controlled_dispatch(
+            &wrong_phase,
+            &document,
+            &info,
+            &info.id,
+            "task-controlled",
+            1,
+        )
+        .unwrap_err()
+        .contains("版本")
+    );
     let mut other = info.clone();
     other.project_path = "C:\\other-project".into();
     assert!(
@@ -2740,7 +2795,6 @@ fn controlled_dispatch_rejects_stale_revision_cross_project_and_unsupported_tool
             &other.id,
             "task-controlled",
             1,
-            2,
         )
         .unwrap_err()
         .contains("所属项目")
@@ -2764,10 +2818,34 @@ fn controlled_dispatch_rejects_stale_revision_cross_project_and_unsupported_tool
             &unsupported.id,
             "task-controlled",
             1,
-            2,
         )
         .unwrap_err()
         .contains("暂不支持")
+    );
+
+    let (mut stale_snapshot, stale_document, stale_info) =
+        controlled_dispatch_fixture(Some(SessionLink {
+            id: "session-controlled".into(),
+            tool_id: "claude".into(),
+            tool_name: "Claude Code".into(),
+            project_path: std::env::temp_dir()
+                .canonicalize()
+                .unwrap()
+                .to_string_lossy()
+                .into(),
+        }));
+    stale_snapshot.generation = 2;
+    assert!(
+        validate_controlled_dispatch(
+            &stale_snapshot,
+            &stale_document,
+            &stale_info,
+            &stale_info.id,
+            "task-controlled",
+            1,
+        )
+        .unwrap_err()
+        .contains("版本")
     );
 }
 
@@ -2808,6 +2886,7 @@ fn controlled_dispatch_precheck_and_activation_reject_diagnostic_documents() {
 
     let ticket = Ticket {
         task_id: task_id.clone(),
+        project_id: project.clone(),
         owner_id: state.owner_id.clone(),
         generation: 1,
         revision: ledger_revision,
@@ -2824,7 +2903,176 @@ fn controlled_dispatch_precheck_and_activation_reject_diagnostic_documents() {
         .start_controlled_dispatch_holding_runtime(runtime, ticket, plan, store)
         .unwrap_err();
     assert!(activation.contains("自动拆解并派发"), "{activation}");
-    assert!(state.runtime.lock_active().is_none());
+    assert!(state.runtime.lock_active().is_empty());
+}
+
+#[test]
+fn dispatch_slot_read_and_activation_ignore_other_slot_revision() {
+    let (fixture, state, projects, project) = configured();
+    let second_project_dir = fixture.0.with_file_name(format!(
+        "{}-second",
+        fixture.0.file_name().unwrap().to_string_lossy()
+    ));
+    std::fs::create_dir(&second_project_dir).unwrap();
+    let _second_project_guard = WorkbenchFixture(second_project_dir.clone());
+    let second_project = projects
+        .add(&second_project_dir.to_string_lossy())
+        .unwrap()
+        .id;
+    let first = state
+        .create_task(&projects, input(project.clone()))
+        .unwrap();
+    let first_active = first.ledger.active.unwrap();
+    let first_generation = first_active.generation;
+    let first_task = first_active.task_id;
+    let first_ledger_revision = first.ledger.revision;
+    state
+        .ledger()
+        .unwrap()
+        .set_max_active_main_tasks(first_ledger_revision, 2)
+        .unwrap();
+    let second = state
+        .create_task(&projects, input(second_project.clone()))
+        .unwrap();
+    let second_active = second.ledger.active.unwrap();
+    let other_running = state
+        .ledger()
+        .unwrap()
+        .advance_phase_exact(
+            &second_project,
+            &state.owner_id,
+            &second_active.task_id,
+            second_active.generation,
+            Phase::Reserved,
+            Phase::Running,
+        )
+        .unwrap();
+    assert!(other_running.revision > first_ledger_revision);
+
+    let (snapshot, store) = state
+        .current_dispatch_store(&first_task, first_generation)
+        .unwrap();
+    assert_eq!(snapshot.revision, other_running.revision);
+    assert_eq!(snapshot.active.unwrap().phase, Phase::Reserved);
+    assert_eq!(store.snapshot().unwrap().plan.task_id, first_task);
+    assert!(
+        state
+            .current_dispatch_store(&first_task, first_generation + 1)
+            .is_err()
+    );
+
+    let ticket = Ticket {
+        task_id: first_task.clone(),
+        project_id: project.clone(),
+        owner_id: state.owner_id.clone(),
+        generation: first_generation,
+        revision: first_ledger_revision,
+    };
+    let activated = state
+        .activate_dispatch_holding_runtime(state.runtime.lock_active(), &ticket, &store, |_, _| {
+            Ok(())
+        })
+        .unwrap();
+    let runtime = state.runtime.lock_active();
+    assert!(runtime.contains_key(&first_task));
+    let active_dispatch = runtime.get(&first_task).unwrap();
+    assert_eq!(active_dispatch.project_id, project);
+    assert_eq!(active_dispatch.generation, first_generation);
+    assert_eq!(active_dispatch.token, activated.1);
+    drop(runtime);
+    state.runtime.lock_active().clear();
+
+    let wrong_generation = Ticket {
+        generation: first_generation + 1,
+        ..Ticket {
+            task_id: first_task.clone(),
+            project_id: project.clone(),
+            owner_id: state.owner_id.clone(),
+            generation: first_generation,
+            revision: first_ledger_revision,
+        }
+    };
+    assert!(
+        state
+            .activate_dispatch_holding_runtime(
+                state.runtime.lock_active(),
+                &wrong_generation,
+                &store,
+                |_, _| Ok(()),
+            )
+            .is_err()
+    );
+    assert!(state.runtime.lock_active().is_empty());
+
+    state
+        .ledger()
+        .unwrap()
+        .advance_phase_exact(
+            &project,
+            &state.owner_id,
+            &first_task,
+            first_generation,
+            Phase::Reserved,
+            Phase::Running,
+        )
+        .unwrap();
+    let runtime = state.runtime.lock_active();
+    let phase_error = state
+        .activate_dispatch_holding_runtime(runtime, &ticket, &store, |active, _| {
+            if active.phase != Phase::Reserved {
+                return Err("阶段已变化".into());
+            }
+            Ok(())
+        })
+        .err()
+        .expect("阶段变化时应拒绝激活");
+    assert!(phase_error.contains("阶段"));
+    assert!(state.runtime.lock_active().is_empty());
+
+    let restarted = TaskLedgerState::with_owner_for_test("another-owner");
+    restarted
+        .configure(state.path.lock().unwrap().clone().unwrap())
+        .unwrap();
+    let owner_error = restarted
+        .current_dispatch_store(&first_task, first_generation)
+        .err()
+        .expect("错误归属应被拒绝");
+    assert!(owner_error.contains("归属"), "{owner_error}");
+    let restarted_ticket = Ticket {
+        task_id: first_task.clone(),
+        project_id: project.clone(),
+        owner_id: restarted.owner_id.clone(),
+        generation: first_generation,
+        revision: first_ledger_revision,
+    };
+    let owner_activation_error = restarted
+        .activate_dispatch_holding_runtime(
+            restarted.runtime.lock_active(),
+            &restarted_ticket,
+            &store,
+            |_, _| Ok(()),
+        )
+        .err()
+        .expect("错误归属的激活应被拒绝");
+    assert!(!owner_activation_error.is_empty());
+    assert!(restarted.runtime.lock_active().is_empty());
+    state
+        .ledger()
+        .unwrap()
+        .advance_phase_exact(
+            &project,
+            &state.owner_id,
+            &first_task,
+            first_generation,
+            Phase::Running,
+            Phase::RecoveryRequired,
+        )
+        .unwrap();
+    assert!(
+        state
+            .current_dispatch_store(&first_task, first_generation)
+            .is_err()
+    );
 }
 
 #[test]
@@ -3287,7 +3535,9 @@ fn manual_reconciliation_rejects_current_backend_while_awaiting_result() {
 #[test]
 fn manual_reconciliation_checks_runtime_versions_input_and_notifies_only_on_write() {
     let (_workdir, state, projects, project) = configured();
-    let created = state.create_task(&projects, input(project)).unwrap();
+    let created = state
+        .create_task(&projects, input(project.clone()))
+        .unwrap();
     let task_id = created.ledger.active.unwrap().task_id;
     let store = state.document_store(&task_id, 1).unwrap();
     let original = seed_reconciliation_receipt(&store, "receipt-1", "request-1", false);
@@ -3303,12 +3553,16 @@ fn manual_reconciliation_checks_runtime_versions_input_and_notifies_only_on_writ
 
     {
         let mut runtime = state.runtime.lock_active();
-        *runtime = Some(ActiveDispatch {
-            token: 1,
-            task_id: task_id.clone(),
-            generation: 1,
-            control: crate::task_process::ProcessControl::new(),
-        });
+        runtime.insert(
+            task_id.clone(),
+            ActiveDispatch {
+                token: 1,
+                task_id: task_id.clone(),
+                project_id: project.clone(),
+                generation: 1,
+                control: crate::task_process::ProcessControl::new(),
+            },
+        );
     }
     let runtime_view = state.workbench().unwrap();
     assert!(!runtime_view.external_receipt_reconciliation[0].eligible);
@@ -3341,7 +3595,7 @@ fn manual_reconciliation_checks_runtime_versions_input_and_notifies_only_on_writ
             .is_err()
     );
     assert_eq!(store.snapshot().unwrap(), before_document);
-    *state.runtime.lock_active() = None;
+    state.runtime.lock_active().remove(&task_id);
 
     assert!(
         state
@@ -4322,13 +4576,17 @@ fn external_operation_lock_contention_fails_without_side_effect() {
 fn cancel_and_external_operation_reject_running_or_dispatched_tasks_without_mutation() {
     let (_workdir, state, projects, project) = configured();
     let (task_id, store, input, document_revision, binding, ledger_revision) =
-        external_operation_setup(&state, &projects, project, None);
-    *state.runtime.lock_active() = Some(ActiveDispatch {
-        token: 1,
-        task_id: task_id.clone(),
-        generation: 1,
-        control: crate::task_process::ProcessControl::new(),
-    });
+        external_operation_setup(&state, &projects, project.clone(), None);
+    state.runtime.lock_active().insert(
+        task_id.clone(),
+        ActiveDispatch {
+            token: 1,
+            task_id: task_id.clone(),
+            project_id: project.clone(),
+            generation: 1,
+            control: crate::task_process::ProcessControl::new(),
+        },
+    );
     let before = store.snapshot().unwrap();
     assert!(
         state
@@ -4361,7 +4619,7 @@ fn cancel_and_external_operation_reject_running_or_dispatched_tasks_without_muta
             .contains("受控执行正在运行")
     );
     assert_eq!(store.snapshot().unwrap(), before);
-    *state.runtime.lock_active() = None;
+    state.runtime.lock_active().remove(&task_id);
 
     store
         .record(AttemptEvent {
@@ -4398,7 +4656,9 @@ fn cancel_and_external_operation_reject_running_or_dispatched_tasks_without_muta
 #[test]
 fn release_and_resume_after_recovery_reject_active_dispatch_without_mutation() {
     let (_workdir, state, projects, project) = configured();
-    let created = state.create_task(&projects, input(project)).unwrap();
+    let created = state
+        .create_task(&projects, input(project.clone()))
+        .unwrap();
     let task_id = created.ledger.active.unwrap().task_id;
     let store = state.document_store(&task_id, 1).unwrap();
     store
@@ -4420,12 +4680,16 @@ fn release_and_resume_after_recovery_reject_active_dispatch_without_mutation() {
         .set_phase(&state.owner_id, &task_id, 1, 1, Phase::RecoveryRequired)
         .unwrap();
     let document = store.snapshot().unwrap();
-    *state.runtime.lock_active() = Some(ActiveDispatch {
-        token: 1,
-        task_id: task_id.clone(),
-        generation: 1,
-        control: crate::task_process::ProcessControl::new(),
-    });
+    state.runtime.lock_active().insert(
+        task_id.clone(),
+        ActiveDispatch {
+            token: 1,
+            task_id: task_id.clone(),
+            project_id: project.clone(),
+            generation: 1,
+            control: crate::task_process::ProcessControl::new(),
+        },
+    );
     for error in [
         state
             .manual_end(&task_id, 1, recovery.revision, document.revision)
@@ -4444,7 +4708,7 @@ fn release_and_resume_after_recovery_reject_active_dispatch_without_mutation() {
     );
     assert_eq!(state.ledger().unwrap().snapshot().unwrap(), recovery);
     assert_eq!(store.snapshot().unwrap(), document);
-    *state.runtime.lock_active() = None;
+    state.runtime.lock_active().remove(&task_id);
 }
 
 #[test]
@@ -4510,4 +4774,304 @@ fn manual_external_receipt_runs_under_lock_and_rejects_stale_or_cancelled_tasks(
         .unwrap_err();
     assert!(error.contains("代次或版本"), "{error}");
     assert_eq!(store.snapshot().unwrap(), before);
+}
+
+#[test]
+fn workbench_selected_returns_exact_task_details_for_multiple_active_slots() {
+    let (fixture, state, projects, project) = configured();
+    let second_project_dir = fixture.0.with_file_name(format!(
+        "{}-second",
+        fixture.0.file_name().unwrap().to_string_lossy()
+    ));
+    std::fs::create_dir(&second_project_dir).unwrap();
+    let _second_project_guard = WorkbenchFixture(second_project_dir.clone());
+    let second_project = projects
+        .add(&second_project_dir.to_string_lossy())
+        .unwrap()
+        .id;
+    let first = state
+        .create_task(&projects, input(project.clone()))
+        .unwrap();
+    let first_active = first.ledger.active.unwrap();
+    let first_generation = first_active.generation;
+    let first_task = first_active.task_id;
+    state
+        .ledger()
+        .unwrap()
+        .set_max_active_main_tasks(1, 2)
+        .unwrap();
+    let second = state
+        .create_task(&projects, input(second_project.clone()))
+        .unwrap();
+    let second_active = second.ledger.active.unwrap();
+    let second_generation = second_active.generation;
+    let second_task = second_active.task_id;
+
+    let first_view = state.workbench_selected(Some(&first_task)).unwrap();
+    assert_eq!(first_view.ledger.capacity, 2);
+    assert_eq!(first_view.ledger.active_count, 2);
+    assert_eq!(
+        first_view.selected_task_id.as_deref(),
+        Some(first_task.as_str())
+    );
+    assert_eq!(
+        first_view.ledger.active.as_ref().unwrap().task_id,
+        first_task
+    );
+    assert_eq!(
+        first_view.document.as_ref().unwrap().plan.task_id,
+        first_task
+    );
+    assert_eq!(
+        first_view.document.as_ref().unwrap().plan.project_id,
+        project
+    );
+    assert_eq!(first_view.ledger.active_tasks.len(), 2);
+
+    state
+        .ledger()
+        .unwrap()
+        .advance_phase_exact(
+            &second_project,
+            &state.owner_id,
+            &second_task,
+            second_generation,
+            Phase::Reserved,
+            Phase::Running,
+        )
+        .unwrap();
+    let after_other_advance = state.workbench_selected(Some(&first_task)).unwrap();
+    assert_eq!(
+        after_other_advance.selected_task_id.as_deref(),
+        Some(first_task.as_str())
+    );
+    assert_eq!(
+        after_other_advance.document.as_ref().unwrap().plan.task_id,
+        first_task
+    );
+
+    let ledger_path = state.path.lock().unwrap().clone().unwrap();
+    let hook_ledger = Ledger::at(&ledger_path).unwrap();
+    let hook_owner = state.owner_id.clone();
+    let hook_second_project = second_project.clone();
+    let hook_second_task = second_task.clone();
+    state.after_workbench_queue_read_for_test(move || {
+        hook_ledger
+            .advance_phase_exact(
+                &hook_second_project,
+                &hook_owner,
+                &hook_second_task,
+                second_generation,
+                Phase::Running,
+                Phase::Verifying,
+            )
+            .unwrap();
+    });
+    let after_hook = state.workbench_selected(Some(&first_task)).unwrap();
+    assert_eq!(
+        after_hook.selected_task_id.as_deref(),
+        Some(first_task.as_str())
+    );
+    assert_eq!(
+        after_hook.document.as_ref().unwrap().plan.task_id,
+        first_task
+    );
+    let refreshed_second = after_hook
+        .ledger
+        .active_tasks
+        .iter()
+        .find(|task| task.task_id == second_task)
+        .unwrap();
+    assert_eq!(refreshed_second.phase, "verifying");
+
+    let target_hook_ledger = Ledger::at(&ledger_path).unwrap();
+    let target_hook_project = project.clone();
+    let target_hook_task = first_task.clone();
+    let target_hook_owner = state.owner_id.clone();
+    state.after_workbench_queue_read_for_test(move || {
+        target_hook_ledger
+            .advance_phase_exact(
+                &target_hook_project,
+                &target_hook_owner,
+                &target_hook_task,
+                first_generation,
+                Phase::Reserved,
+                Phase::Running,
+            )
+            .unwrap();
+    });
+    let after_target_advance = state.workbench_selected(Some(&first_task)).unwrap();
+    assert_eq!(
+        after_target_advance.selected_task_id.as_deref(),
+        Some(first_task.as_str())
+    );
+    assert_eq!(
+        after_target_advance.ledger.active.as_ref().unwrap().phase,
+        "running"
+    );
+
+    let second_view = state.workbench_selected(Some(&second_task)).unwrap();
+    assert_eq!(
+        second_view.selected_task_id.as_deref(),
+        Some(second_task.as_str())
+    );
+    assert_eq!(
+        second_view.document.as_ref().unwrap().plan.task_id,
+        second_task
+    );
+    assert_eq!(
+        second_view.document.as_ref().unwrap().plan.project_id,
+        second_project
+    );
+}
+
+#[test]
+fn workbench_selected_rejects_replaced_generation_after_first_read() {
+    let (_fixture, state, projects, project) = configured();
+    let created = state
+        .create_task(&projects, input(project.clone()))
+        .unwrap();
+    let active = created.ledger.active.unwrap();
+    let task_id = active.task_id;
+    let generation = active.generation;
+    let ledger_path = state.path.lock().unwrap().clone().unwrap();
+    let hook_ledger = Ledger::at(&ledger_path).unwrap();
+    let hook_project = project.clone();
+    let hook_task = task_id.clone();
+    let hook_owner = state.owner_id.clone();
+    state.after_workbench_queue_read_for_test(move || {
+        let revision = hook_ledger.queue_snapshot().unwrap().revision;
+        hook_ledger
+            .cancel_reservation_exact(&hook_project, &hook_owner, &hook_task, generation, revision)
+            .unwrap();
+        hook_ledger
+            .claim(&hook_task, &hook_project, &hook_owner)
+            .unwrap();
+    });
+    let error = state.workbench_selected(Some(&task_id)).unwrap_err();
+    assert!(error.contains("任务状态已变化"), "{error}");
+}
+
+#[test]
+fn dispatch_runtime_allows_different_projects_and_keeps_documents_independent() {
+    let (fixture, state, projects, project) = configured();
+    let second_project_dir = fixture.0.with_file_name(format!(
+        "{}-second",
+        fixture.0.file_name().unwrap().to_string_lossy()
+    ));
+    std::fs::create_dir(&second_project_dir).unwrap();
+    let _second_project_guard = WorkbenchFixture(second_project_dir.clone());
+    let second_project = projects
+        .add(&second_project_dir.to_string_lossy())
+        .unwrap()
+        .id;
+    let first = state
+        .create_task(&projects, input(project.clone()))
+        .unwrap();
+    let first_active = first.ledger.active.unwrap();
+    let first_task = first_active.task_id;
+    let first_generation = first_active.generation;
+    state
+        .ledger()
+        .unwrap()
+        .set_max_active_main_tasks(1, 2)
+        .unwrap();
+    let second = state
+        .create_task(&projects, input(second_project.clone()))
+        .unwrap();
+    let second_active = second.ledger.active.unwrap();
+    let second_task = second_active.task_id;
+    let second_generation = second_active.generation;
+
+    let runtime = &state.runtime;
+    runtime
+        .activate(ActiveDispatch {
+            token: 1,
+            task_id: first_task.clone(),
+            project_id: project.clone(),
+            generation: first_generation,
+            control: crate::task_process::ProcessControl::new(),
+        })
+        .unwrap();
+    runtime
+        .activate(ActiveDispatch {
+            token: 2,
+            task_id: second_task.clone(),
+            project_id: second_project.clone(),
+            generation: second_generation,
+            control: crate::task_process::ProcessControl::new(),
+        })
+        .unwrap();
+    assert_eq!(runtime.lock_active().len(), 2);
+    let first_view = state.workbench_selected(Some(&first_task)).unwrap();
+    let second_view = state.workbench_selected(Some(&second_task)).unwrap();
+    assert!(first_view.dispatch_active);
+    assert!(second_view.dispatch_active);
+    assert!(
+        first_view
+            .ledger
+            .active_tasks
+            .iter()
+            .all(|task| task.dispatch_active)
+    );
+    assert!(
+        second_view
+            .ledger
+            .active_tasks
+            .iter()
+            .all(|task| task.dispatch_active)
+    );
+    let first_store = state.document_store(&first_task, first_generation).unwrap();
+    let second_store = state
+        .document_store(&second_task, second_generation)
+        .unwrap();
+    let second_before = second_store.snapshot().unwrap();
+    first_store
+        .record(AttemptEvent {
+            id: "1:2:0:start".into(),
+            sequence: 4,
+            attempt_id: "1:2:0".into(),
+            step_id: "worker".into(),
+            state: AttemptState::Running,
+            summary: "第一项目独立推进".into(),
+            process_identity: None,
+            stop: None,
+            team: None,
+        })
+        .unwrap();
+    assert_eq!(second_store.snapshot().unwrap(), second_before);
+    assert_eq!(first_store.snapshot().unwrap().plan.project_id, project);
+    assert_eq!(
+        second_store.snapshot().unwrap().plan.project_id,
+        second_project
+    );
+    assert!(
+        runtime
+            .activate(ActiveDispatch {
+                token: 3,
+                task_id: first_task.clone(),
+                project_id: String::new(),
+                generation: first_generation,
+                control: crate::task_process::ProcessControl::new(),
+            })
+            .is_err()
+    );
+
+    let first_control = runtime
+        .lock_active()
+        .get(&first_task)
+        .unwrap()
+        .control
+        .clone();
+    let second_control = runtime
+        .lock_active()
+        .get(&second_task)
+        .unwrap()
+        .control
+        .clone();
+    first_control.request_stop();
+    assert!(!first_control.request_stop());
+    assert!(second_control.request_stop());
+    runtime.lock_active().remove(&first_task);
+    assert!(runtime.lock_active().contains_key(&second_task));
 }

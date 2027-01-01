@@ -9,7 +9,10 @@ use std::time::Duration;
 
 use super::model::{Outcome, Plan, RelayError, ReportStatus, Role, TEXT_LIMIT, Ticket};
 use super::protocol::{parse, prompt, stop_evidence};
-use super::recovery::{ledger_error, phase, phase_from_current, recover_after_failure};
+use super::recovery::{
+    FailureRecoveryMode, active_snapshot_for_ticket, phase, phase_from_current,
+    recover_after_failure,
+};
 
 /// Executes at most two fresh processes, sequentially. Nothing is retried or
 /// released. Use run_recorded when durable workbench progress is required.
@@ -190,10 +193,9 @@ pub(super) fn run_observed_with_start(
         .project_dir
         .canonicalize()
         .map_err(|_| RelayError::InvalidPlan)?;
-    let before = ledger.snapshot().map_err(ledger_error)?;
+    let before = active_snapshot_for_ticket(ledger, ticket)?;
     let active = before.active.as_ref().ok_or(RelayError::Stale)?;
-    if before.revision != ticket.revision
-        || before.generation != ticket.generation
+    if before.generation != ticket.generation
         || active.task_id != ticket.task_id
         || active.owner_id != ticket.owner_id
         || !active.phase.is_reserved()
@@ -201,7 +203,7 @@ pub(super) fn run_observed_with_start(
     {
         return Err(RelayError::Stale);
     }
-    // CAS with fsync wins the only dispatch slot BEFORE any subprocess exists.
+    // CAS with fsync wins this exact dispatch slot BEFORE any subprocess exists.
     let running = phase(ledger, ticket, &before, Phase::Running)?;
     let mut outcome = Outcome {
         worker: None,
@@ -334,8 +336,10 @@ pub(super) fn run_observed_with_start(
         Ok(())
     })();
     // Preserve the dispatch error even if recording the recovery phase fails.
+    // The owning relay thread still holds its per-task dispatch lease here.
     if result.is_err()
-        && let Err(error) = recover_after_failure(ledger, ticket, &outcome.snapshot)
+        && let Err(error) =
+            recover_after_failure(ledger, ticket, FailureRecoveryMode::ActiveDispatch)
     {
         eprintln!("AgentTerm relay recovery failed: {error}");
     }

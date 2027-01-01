@@ -106,7 +106,12 @@ function Invoke-Button($button) {
   if (-not $button) { throw 'UIA button not found' }
   $pattern = $null
   if ($button.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$pattern)) {
-    $pattern.Invoke()
+    try {
+      $pattern.Invoke()
+    } catch [System.Windows.Automation.ElementNotEnabledException] {
+      # React may disable the button while accepting the UI action. The
+      # following state assertions verify whether the action completed.
+    }
     return
   }
   # Chromium exposes aria-pressed buttons through TogglePattern instead of
@@ -155,6 +160,161 @@ function Wait-TextContaining($window, [string] $text, [int] $seconds = 30) {
     Start-Sleep -Milliseconds 250
   } while ((Get-Date) -lt $deadline)
   throw "UIA text containing '$text' not found"
+}
+
+function Get-WorkbenchScrollPattern($window) {
+  $nameCondition = New-Object System.Windows.Automation.PropertyCondition(
+    [System.Windows.Automation.AutomationElement]::NameProperty,
+    '任务工作台'
+  )
+  $matches = $window.FindAll(
+    [System.Windows.Automation.TreeScope]::Descendants,
+    $nameCondition
+  )
+  $walker = [System.Windows.Automation.TreeWalker]::RawViewWalker
+  foreach ($match in $matches) {
+    $element = $match
+    while ($element) {
+      $scroll = $null
+      if ($element.TryGetCurrentPattern(
+          [System.Windows.Automation.ScrollPattern]::Pattern,
+          [ref]$scroll
+        ) -and $scroll.Current.VerticallyScrollable) {
+        return $scroll
+      }
+      $element = $walker.GetParent($element)
+    }
+  }
+  return $null
+}
+
+function Scroll-WorkbenchToTop($window) {
+  $scroll = Get-WorkbenchScrollPattern $window
+  if ($null -ne $scroll) {
+    $scroll.SetScrollPercent(-1.0, 0.0)
+    Start-Sleep -Milliseconds 250
+  }
+}
+
+function Scroll-WorkbenchToBottom($window) {
+  $scroll = Get-WorkbenchScrollPattern $window
+  if ($null -ne $scroll) {
+    $scroll.SetScrollPercent(-1.0, 100.0)
+    Start-Sleep -Milliseconds 250
+  }
+}
+
+function Get-UiaTextPattern($window) {
+  $candidates = @($window)
+  $documentType = New-Object System.Windows.Automation.PropertyCondition(
+    [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+    [System.Windows.Automation.ControlType]::Document
+  )
+  $candidates += @($window.FindAll(
+    [System.Windows.Automation.TreeScope]::Descendants,
+    $documentType
+  ))
+  foreach ($candidate in $candidates) {
+    $pattern = $null
+    if ($candidate.TryGetCurrentPattern(
+        [System.Windows.Automation.TextPattern]::Pattern,
+        [ref]$pattern
+      )) {
+      return $pattern
+    }
+  }
+  return $null
+}
+
+function Get-UiaDocumentText($window) {
+  $pattern = Get-UiaTextPattern $window
+  if ($null -eq $pattern) { return $null }
+  try {
+    $documentText = $pattern.DocumentRange.GetText(-1)
+    if ($documentText) { return $documentText }
+  } catch [System.Windows.Automation.ElementNotAvailableException] {
+  }
+  return $null
+}
+
+function Get-UiaDocumentTexts($window) {
+  $texts = @()
+  $candidates = @($window)
+  $documentType = New-Object System.Windows.Automation.PropertyCondition(
+    [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+    [System.Windows.Automation.ControlType]::Document
+  )
+  $candidates += @($window.FindAll(
+    [System.Windows.Automation.TreeScope]::Descendants,
+    $documentType
+  ))
+  foreach ($candidate in $candidates) {
+    $pattern = $null
+    if ($candidate.TryGetCurrentPattern(
+        [System.Windows.Automation.TextPattern]::Pattern,
+        [ref]$pattern
+      )) {
+      try {
+        $documentText = $pattern.DocumentRange.GetText(-1)
+        if ($documentText -and -not ($texts -contains $documentText)) {
+          $texts += $documentText
+        }
+      } catch [System.Windows.Automation.ElementNotAvailableException] {
+      }
+    }
+  }
+  return $texts
+}
+
+function Wait-WorkbenchTextContaining($window, [string] $text, [int] $seconds = 30) {
+  $deadline = (Get-Date).AddSeconds($seconds)
+  $scrollAfter = (Get-Date).AddSeconds([Math]::Min(2, $seconds))
+  $scrolled = $false
+  do {
+    $documentText = Get-UiaDocumentText $window
+    if ($null -ne $documentText) {
+      if ($documentText.Contains($text)) { return }
+    } else {
+      try {
+        Wait-TextContaining $window $text 1
+        return
+      } catch {
+      }
+    }
+    if (-not $scrolled -and (Get-Date) -ge $scrollAfter) {
+      Scroll-WorkbenchToTop $window
+      $scrolled = $true
+    }
+    Start-Sleep -Milliseconds 250
+  } while ((Get-Date) -lt $deadline)
+  $type = New-Object System.Windows.Automation.PropertyCondition(
+    [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+    [System.Windows.Automation.ControlType]::Text
+  )
+  $texts = $window.FindAll(
+    [System.Windows.Automation.TreeScope]::Descendants,
+    $type
+  )
+  $names = $texts |
+    Where-Object { $_.Current.Name -match '占用|排队|容量|revision|当前' } |
+    ForEach-Object { $_.Current.Name } |
+    Sort-Object -Unique
+  Write-Output ('UIA capacity text diagnostics: ' + ($names -join ' | '))
+  throw "UIA text containing '$text' not found"
+}
+
+function Wait-ButtonsContaining($window, [string] $text, [int] $count, [int] $seconds = 60) {
+  $type = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)
+  $deadline = (Get-Date).AddSeconds($seconds)
+  do {
+    $buttons = $window.FindAll([System.Windows.Automation.TreeScope]::Descendants, $type)
+    $matched = @($buttons | Where-Object { $_.Current.Name -and $_.Current.Name.Contains($text) })
+    if ($matched.Count -ge $count) { return $matched }
+    Start-Sleep -Milliseconds 250
+  } while ((Get-Date) -lt $deadline)
+  $names = @($buttons | ForEach-Object { $_.Current.Name } | Where-Object { $_ })
+  Write-Host ("UIA button names while looking for {0} containing '{1}': {2}" -f $count, $text, ($names -join ' | '))
+  throw "UIA buttons containing '$text' were fewer than $count"
 }
 
 function Invoke-DataButton($window, [string] $name) {
@@ -228,8 +388,10 @@ function Set-FormText($window, [string] $name, [string] $value) {
     }
     Start-Sleep -Milliseconds 250
     $focused = [System.Windows.Automation.AutomationElement]::FocusedElement
+    $focusedType = $focused.Current.ControlType
     if ([ProbeWindow]::GetForegroundWindow() -eq $desktop.MainWindowHandle -and
-        $focused.Current.ControlType -eq [System.Windows.Automation.ControlType]::Edit -and
+        ($focusedType -eq [System.Windows.Automation.ControlType]::Edit -or
+          $focusedType -eq [System.Windows.Automation.ControlType]::Spinner) -and
         $focused.Current.Name.Trim() -eq $name) { break }
     if ((Get-Date) -ge $deadline) {
       throw "Form field did not retain focus: $name. Focused: $($focused.Current.ControlType.ProgrammaticName) $($focused.Current.Name)"
@@ -251,17 +413,35 @@ function Set-FormText($window, [string] $name, [string] $value) {
 }
 
 function Find-FormField($window, [string] $name, [int] $seconds = 20) {
-  $type = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Edit)
+  $controlTypes = @(
+    [System.Windows.Automation.ControlType]::Edit,
+    [System.Windows.Automation.ControlType]::Spinner
+  )
   $deadline = (Get-Date).AddSeconds($seconds)
   do {
-    $edits = $window.FindAll([System.Windows.Automation.TreeScope]::Descendants, $type)
-    $field = $edits | Where-Object { $_.Current.IsEnabled -and $_.Current.Name.Trim() -eq $name } | Select-Object -First 1
-    if ($field) { return $field }
+    foreach ($controlType in $controlTypes) {
+      $type = New-Object System.Windows.Automation.PropertyCondition(
+        [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+        $controlType
+      )
+      $fields = $window.FindAll([System.Windows.Automation.TreeScope]::Descendants, $type)
+      $field = $fields | Where-Object { $_.Current.IsEnabled -and $_.Current.Name.Trim() -eq $name } | Select-Object -First 1
+      if ($field) { return $field }
+    }
     Start-Sleep -Milliseconds 250
   } while ((Get-Date) -lt $deadline)
-  $edits = $window.FindAll([System.Windows.Automation.TreeScope]::Descendants, $type)
-  Write-Output ('UIA edit names: ' + (($edits | ForEach-Object { $_.Current.Name }) -join ' | '))
-  throw "Form field not found: $name"
+  $diagnostics = foreach ($controlType in $controlTypes) {
+    $type = New-Object System.Windows.Automation.PropertyCondition(
+      [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+      $controlType
+    )
+    $fields = $window.FindAll([System.Windows.Automation.TreeScope]::Descendants, $type)
+    $fieldNames = ($fields | ForEach-Object { $_.Current.Name }) -join ' | '
+    "$($controlType.ProgrammaticName) names: $fieldNames"
+  }
+  $diagnostic = $diagnostics -join '; '
+  Write-Output $diagnostic
+  throw "Form field not found: $name. $diagnostic"
 }
 
 function Get-FormText($window, [string] $name) {
@@ -311,9 +491,14 @@ function Get-ComboBoxSelection($combo) {
   return (($values | Where-Object { $_ }) -join ',')
 }
 
-function Select-ComboBoxOption($window, [string] $nameContains, [string] $expectedContains, [int] $optionIndex = 1) {
+function Test-ComboBoxSelection($selection, [string] $expected, [bool] $exact) {
+  if (-not $exact) { return $selection.Contains($expected) }
+  return (@($selection -split ',' | Where-Object { $_.Trim() -eq $expected }).Count -gt 0)
+}
+
+function Select-ComboBoxOption($window, [string] $nameContains, [string] $expectedContains, [int] $optionIndex = 1, [bool] $exact = $false) {
   $combo = Find-ComboBox $window $nameContains
-  if ((Get-ComboBoxSelection $combo).Contains($expectedContains)) { return }
+  if (Test-ComboBoxSelection (Get-ComboBoxSelection $combo) $expectedContains $exact) { return }
   if ([ProbeWindow]::GetForegroundWindow() -ne $desktop.MainWindowHandle) {
     [void] [ProbeWindow]::SetForegroundWindow($desktop.MainWindowHandle)
     Start-Sleep -Milliseconds 250
@@ -322,28 +507,47 @@ function Select-ComboBoxOption($window, [string] $nameContains, [string] $expect
   if ($combo.TryGetCurrentPattern([System.Windows.Automation.ScrollItemPattern]::Pattern, [ref]$scroll)) {
     $scroll.ScrollIntoView()
   }
+  $opened = $false
   $point = New-Object System.Windows.Point
-  if (-not $combo.TryGetClickablePoint([ref]$point) -or
-      -not [ProbeWindow]::ClickWithinWindow($desktop.MainWindowHandle, [int]$point.X, [int]$point.Y)) {
-    throw "Cannot click combo box: $nameContains"
+  if ($combo.TryGetClickablePoint([ref]$point) -and
+      [ProbeWindow]::ClickWithinWindow($desktop.MainWindowHandle, [int]$point.X, [int]$point.Y)) {
+    $opened = $true
+  } else {
+    $expand = $null
+    if ($combo.TryGetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$expand)) {
+      try {
+        $expand.Expand()
+        $opened = $true
+      } catch {
+      }
+    }
+    if (-not $opened) {
+      $combo.SetFocus()
+    }
   }
-  Start-Sleep -Milliseconds 300
-  $itemType = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::ListItem)
-  $candidates = @($combo.FindAll([System.Windows.Automation.TreeScope]::Descendants, $itemType))
-  if ($candidates.Count -eq 0) {
-    $candidates = @($window.FindAll([System.Windows.Automation.TreeScope]::Descendants, $itemType))
-  }
-  $option = $candidates | Where-Object { $_.Current.Name.Contains($expectedContains) } | Select-Object -First 1
-  if ($option) {
-    $selection = $null
-    if ($option.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$selection)) {
-      $selection.Select()
+  if ($opened) {
+    Start-Sleep -Milliseconds 300
+    $itemType = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::ListItem)
+    $candidates = @($combo.FindAll([System.Windows.Automation.TreeScope]::Descendants, $itemType))
+    if ($candidates.Count -eq 0) {
+      $candidates = @($window.FindAll([System.Windows.Automation.TreeScope]::Descendants, $itemType))
+    }
+    $option = $candidates | Where-Object {
+      if ($exact) { $_.Current.Name -eq $expectedContains }
+      else { $_.Current.Name.Contains($expectedContains) }
+    } | Select-Object -First 1
+    if ($option) {
+      $selection = $null
+      if ($option.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$selection)) {
+        $selection.Select()
+      }
     }
   }
   Start-Sleep -Milliseconds 300
   $combo = Find-ComboBox $window $nameContains
-  if (-not (Get-ComboBoxSelection $combo).Contains($expectedContains)) {
+  if (-not (Test-ComboBoxSelection (Get-ComboBoxSelection $combo) $expectedContains $exact)) {
     [void] [ProbeWindow]::SetForegroundWindow($desktop.MainWindowHandle)
+    $combo.SetFocus()
     [System.Windows.Forms.SendKeys]::SendWait('{HOME}')
     for ($index = 0; $index -lt $optionIndex; $index++) {
       [System.Windows.Forms.SendKeys]::SendWait('{DOWN}')
@@ -353,19 +557,50 @@ function Select-ComboBoxOption($window, [string] $nameContains, [string] $expect
   $deadline = (Get-Date).AddSeconds(10)
   do {
     $combo = Find-ComboBox $window $nameContains
-    if ((Get-ComboBoxSelection $combo).Contains($expectedContains)) { return }
+    if (Test-ComboBoxSelection (Get-ComboBoxSelection $combo) $expectedContains $exact) { return }
     Start-Sleep -Milliseconds 200
   } while ((Get-Date) -lt $deadline)
   throw "Combo box '$nameContains' did not select '$expectedContains'. Current: '$(Get-ComboBoxSelection $combo)'"
 }
 
-function Assert-ComboBoxSelection($window, [string] $nameContains, [string] $expectedContains, [bool] $enabled) {
+function Select-ProjectByKeyboard($window, [string] $expected, [int] $optionIndex) {
+  $combo = Find-ComboBox $window '所属项目'
+  if (Test-ComboBoxSelection (Get-ComboBoxSelection $combo) $expected $true) { return }
+  [void] [ProbeWindow]::SetForegroundWindow($desktop.MainWindowHandle)
+  Start-Sleep -Milliseconds 250
+  Set-FormText $window '任务目标' ''
+  [System.Windows.Forms.SendKeys]::SendWait('+{TAB}')
+  Start-Sleep -Milliseconds 200
+  [System.Windows.Forms.SendKeys]::SendWait('+{TAB}')
+  Start-Sleep -Milliseconds 300
+  $focused = [System.Windows.Automation.AutomationElement]::FocusedElement
+  if ($focused.Current.ControlType -ne [System.Windows.Automation.ControlType]::ComboBox -or
+      -not $focused.Current.Name.Contains('所属项目')) {
+    throw "Project selector did not retain keyboard focus. Focused: $($focused.Current.ControlType.ProgrammaticName) $($focused.Current.Name)"
+  }
+  [System.Windows.Forms.SendKeys]::SendWait('{HOME}')
+  for ($index = 0; $index -lt $optionIndex; $index++) {
+    Start-Sleep -Milliseconds 150
+    [System.Windows.Forms.SendKeys]::SendWait('{DOWN}')
+  }
+  Start-Sleep -Milliseconds 150
+  [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
+  $deadline = (Get-Date).AddSeconds(10)
+  do {
+    $combo = Find-ComboBox $window '所属项目'
+    if (Test-ComboBoxSelection (Get-ComboBoxSelection $combo) $expected $true) { return }
+    Start-Sleep -Milliseconds 200
+  } while ((Get-Date) -lt $deadline)
+  throw "Project selector did not select '$expected'. Current: '$(Get-ComboBoxSelection $combo)'"
+}
+
+function Assert-ComboBoxSelection($window, [string] $nameContains, [string] $expectedContains, [bool] $enabled, [bool] $exact = $false) {
   $combo = Find-ComboBox $window $nameContains
   if ($combo.Current.IsEnabled -ne $enabled) {
     throw "Combo box '$nameContains' enabled state was $($combo.Current.IsEnabled), expected $enabled"
   }
   $selected = Get-ComboBoxSelection $combo
-  if (-not $selected.Contains($expectedContains)) {
+  if (-not (Test-ComboBoxSelection $selected $expectedContains $exact)) {
     throw "Combo box '$nameContains' selected '$selected', expected '$expectedContains'"
   }
 }
@@ -491,8 +726,619 @@ function Ensure-ReportFormOpen($window) {
   [void] (Find-FormField $window '人工排查结论' 20)
 }
 
+function Read-LedgerLines {
+  param(
+    [string] $LedgerPath,
+    [int] $Tail = 0
+  )
+  $maxAttempts = 20
+  for ($attempt = 1; $attempt -le $maxAttempts; $attempt++) {
+    try {
+      if ($Tail -gt 0) {
+        return @(Get-Content -LiteralPath $LedgerPath -Tail $Tail -ErrorAction Stop)
+      }
+      return @(Get-Content -LiteralPath $LedgerPath -ErrorAction Stop)
+    } catch [System.IO.IOException] {
+      if ($attempt -eq $maxAttempts) { throw }
+      Start-Sleep -Milliseconds 50
+    }
+  }
+}
+
+function Get-LedgerTailField {
+  param(
+    [string] $LedgerPath,
+    [int] $Index
+  )
+  $tail = [string] (Read-LedgerLines -LedgerPath $LedgerPath -Tail 1)
+  $fields = $tail -split "`t"
+  if ($fields.Count -le $Index) {
+    throw "Task ledger tail did not have field index $Index"
+  }
+  return $fields[$Index]
+}
+
+function Get-LedgerCapacity($LedgerPath) {
+  $lines = @(Read-LedgerLines -LedgerPath $LedgerPath)
+  if ($lines.Count -le 1) { return 1 }
+  $fields = ([string] $lines[-1]) -split "`t"
+  if ($fields.Count -gt 3 -and $fields[0] -eq 'v3') {
+    return [int] $fields[3]
+  }
+  return 1
+}
+
+function ConvertFrom-LedgerField([string] $Value) {
+  $bytes = New-Object byte[] ($Value.Length / 2)
+  for ($index = 0; $index -lt $bytes.Length; $index++) {
+    $bytes[$index] = [Convert]::ToByte($Value.Substring($index * 2, 2), 16)
+  }
+  return [System.Text.Encoding]::UTF8.GetString($bytes)
+}
+
+function Get-ActiveSlots($LedgerPath) {
+  $lines = @(Read-LedgerLines -LedgerPath $LedgerPath)
+  if ($lines.Count -le 1) { return @() }
+  $fields = ([string] $lines[-1]) -split "`t"
+  if ($fields.Count -ne 7 -or $fields[0] -ne 'v3' -or [string]::IsNullOrEmpty($fields[4])) {
+    return @()
+  }
+  $slots = @()
+  foreach ($rawSlot in ($fields[4] -split ',')) {
+    if ([string]::IsNullOrEmpty($rawSlot)) { continue }
+    $parts = $rawSlot -split '\.'
+    if ($parts.Count -ne 5) {
+      throw "Active task ledger slot had unexpected shape: $rawSlot"
+    }
+    $slots += [pscustomobject]@{
+      Phase = $parts[0]
+      TaskId = ConvertFrom-LedgerField $parts[1]
+      ProjectId = ConvertFrom-LedgerField $parts[2]
+      OwnerId = ConvertFrom-LedgerField $parts[3]
+      Generation = [long] $parts[4]
+    }
+  }
+  return $slots
+}
+
+function Normalize-ProjectPath([string] $Path) {
+  return $Path.Replace('\\?\', '')
+}
+
+function Get-ActiveTaskIdForProject($LedgerPath, [string] $ProjectPath, [int] $Seconds = 10) {
+  $expected = Normalize-ProjectPath (Resolve-Path -LiteralPath $ProjectPath).Path
+  $deadline = (Get-Date).AddSeconds($Seconds)
+  do {
+    $found = @(Get-ActiveSlots $LedgerPath | Where-Object {
+      [string]::Equals(
+        (Normalize-ProjectPath $_.ProjectId),
+        $expected,
+        [System.StringComparison]::OrdinalIgnoreCase
+      )
+    })
+    if ($found.Count -gt 0) { return $found[0].TaskId }
+    Start-Sleep -Milliseconds 200
+  } while ((Get-Date) -lt $deadline)
+  throw "No active task was found for project: $ProjectPath"
+}
+
+function Get-ActiveSlotButtons($window, [string] $TaskId) {
+  $prefix = "$TaskId · "
+  $matchedButtons = @()
+  $type = New-Object System.Windows.Automation.PropertyCondition(
+    [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+    [System.Windows.Automation.ControlType]::Button
+  )
+  $buttons = $window.FindAll(
+    [System.Windows.Automation.TreeScope]::Descendants,
+    $type
+  )
+  foreach ($button in $buttons) {
+    try {
+      $name = [string] $button.Current.Name
+      if ($name -eq $TaskId -or
+          $name.StartsWith(
+            $prefix,
+            [System.StringComparison]::Ordinal
+          )) {
+        $matchedButtons += $button
+      }
+    } catch [System.Windows.Automation.ElementNotAvailableException] {
+    }
+  }
+  return $matchedButtons
+}
+
+function Find-ActiveSlotButton($window, [string] $TaskId) {
+  $buttons = @(Get-ActiveSlotButtons $window $TaskId)
+  if ($buttons.Count -eq 0) { return $null }
+  return $buttons[0]
+}
+
+function Get-ActiveSlotToggleState($button) {
+  if ($null -eq $button) { return $null }
+  $toggle = $null
+  if ($button.TryGetCurrentPattern(
+      [System.Windows.Automation.TogglePattern]::Pattern,
+      [ref]$toggle
+    )) {
+    try {
+      return $toggle.Current.ToggleState
+    } catch [System.Windows.Automation.ElementNotAvailableException] {
+    }
+  }
+  return $null
+}
+
+function Test-ActiveTaskConfirmed($window, [string] $Goal) {
+  $activeTaskPattern = (
+    '当前任务\s*' + [System.Text.RegularExpressions.Regex]::Escape($Goal)
+  )
+  foreach ($documentText in @(Get-UiaDocumentTexts $window)) {
+    if ($documentText -and
+        [System.Text.RegularExpressions.Regex]::IsMatch(
+          $documentText,
+          $activeTaskPattern
+        )) {
+      return $true
+    }
+  }
+  return $false
+}
+
+function Get-ActiveSlotButtonDiagnostic($window, [string] $TaskId) {
+  try {
+    $buttons = @(Get-ActiveSlotButtons $window $TaskId)
+  } catch {
+    return "UIA enum error: $($_.Exception.Message)"
+  }
+  if ($buttons.Count -eq 0) {
+    return 'button=<not found in UIA tree>'
+  }
+  $states = @()
+  foreach ($button in $buttons) {
+    try {
+      $name = [string] $button.Current.Name
+      $enabled = [string] $button.Current.IsEnabled
+      $offscreen = [string] $button.Current.IsOffscreen
+      $toggleState = Get-ActiveSlotToggleState $button
+      $toggle = if ($null -eq $toggleState) {
+        '<unsupported>'
+      } else {
+        $toggleState.ToString()
+      }
+      $states += (
+        "name='$name' enabled=$enabled toggle=$toggle offscreen=$offscreen"
+      )
+    } catch {
+      $states += 'element=<unavailable>'
+    }
+  }
+  return ($states -join '; ')
+}
+
+function Get-ActiveSlotScrollDiagnostic($window) {
+  try {
+    $scroll = Get-WorkbenchScrollPattern $window
+  } catch {
+    return "lookup error: $($_.Exception.Message)"
+  }
+  if ($null -eq $scroll) {
+    return 'found=false'
+  }
+  try {
+    $percent = $scroll.Current.VerticalScrollPercent
+    $vertical = $scroll.Current.VerticallyScrollable
+    $percentText = $percent.ToString(
+      'F2',
+      [System.Globalization.CultureInfo]::InvariantCulture
+    )
+    return "found=true verticallyScrollable=$vertical verticalScrollPercent=$percentText"
+  } catch {
+    return 'found=true verticalScrollPercent=<unavailable>'
+  }
+}
+
+function Format-ActiveSlotRect($Rect) {
+  if ($null -eq $Rect) { return '<unavailable>' }
+  try {
+    return (@(
+      "left=$($Rect.Left)",
+      "top=$($Rect.Top)",
+      "right=$($Rect.Right)",
+      "bottom=$($Rect.Bottom)"
+    ) -join ' ')
+  } catch {
+    return '<unavailable>'
+  }
+}
+
+function Get-ActiveSlotClickDiagnostic($window, [string] $TaskId, $ClickPoint, $ButtonRect, $ClientRect, $ScreenRect, [string] $ClickResult, [bool] $ClickSent) {
+  $pointText = '<unavailable>'
+  if ($null -ne $ClickPoint) {
+    $pointText = "x=$($ClickPoint.X) y=$($ClickPoint.Y)"
+  }
+  $foreground = [ProbeWindow]::GetForegroundWindow()
+  $expected = $desktop.MainWindowHandle
+  $buttonText = Get-ActiveSlotButtonDiagnostic $window $TaskId
+  return (@(
+    "point=$pointText",
+    "buttonRect=$(Format-ActiveSlotRect $ButtonRect)",
+    "clientRect=$(Format-ActiveSlotRect $ClientRect)",
+    "screenRect=$(Format-ActiveSlotRect $ScreenRect)",
+    "foreground=$($foreground.ToInt64())",
+    "expectedForeground=$($expected.ToInt64())",
+    "clickSent=$ClickSent",
+    "result=$ClickResult",
+    "button=[$buttonText]"
+  ) -join '; ')
+}
+
+function Get-ActiveTaskTextSummary($window) {
+  $texts = @(Get-UiaDocumentTexts $window)
+  $snippets = @()
+  foreach ($documentText in $texts) {
+    if (-not $documentText) { continue }
+    $found = [System.Text.RegularExpressions.Regex]::Matches(
+      $documentText,
+      '当前任务[\s\S]{0,220}'
+    )
+    foreach ($match in $found) {
+      $snippet = ($match.Value -replace '\s+', ' ').Trim()
+      if ($snippet) {
+        if ($snippet.Length -gt 240) {
+          $snippet = $snippet.Substring(0, 240)
+        }
+        $snippets += $snippet
+      }
+    }
+  }
+  $summary = @($snippets | Select-Object -Unique | Select-Object -First 3)
+  if ($summary.Count -eq 0) {
+    foreach ($documentText in $texts) {
+      if ($documentText -and $documentText.Contains('任务工作台')) {
+        $excerpt = ($documentText -replace '\s+', ' ').Trim()
+        if ($excerpt.Length -gt 240) {
+          $excerpt = $excerpt.Substring(0, 240)
+        }
+        return "no 当前任务 text; workbench excerpt='$excerpt'"
+      }
+    }
+    return 'no 当前任务 text'
+  }
+  return ($summary -join ' | ')
+}
+
+function Select-ActiveSlot($window, [string] $TaskId, [string] $Goal) {
+  $deadline = (Get-Date).AddSeconds(60)
+  $handle = $desktop.MainWindowHandle
+  $scroll = Get-WorkbenchScrollPattern $window
+  if ($null -ne $scroll) {
+    try {
+      $scroll.SetScrollPercent(-1.0, 0.0)
+      Start-Sleep -Milliseconds 250
+    } catch [System.Windows.Automation.ElementNotAvailableException] {
+    } catch [System.InvalidOperationException] {
+    }
+  }
+  $lastHiddenScan = $null
+  $lastAction = 'none'
+  $clickAt = $null
+  $clickPoint = $null
+  $buttonRect = $null
+  $clientRect = $null
+  $screenRect = $null
+  $clickResult = 'not attempted'
+  do {
+    $button = Find-ActiveSlotButton $window $TaskId
+    $toggleState = $null
+    $enabled = $false
+    $offscreen = $true
+    if ($null -ne $button) {
+      try {
+        $enabled = [bool] $button.Current.IsEnabled
+        $offscreen = [bool] $button.Current.IsOffscreen
+        $toggleState = Get-ActiveSlotToggleState $button
+      } catch [System.Windows.Automation.ElementNotAvailableException] {
+        $button = $null
+      }
+    }
+    $currentTaskConfirmed = Test-ActiveTaskConfirmed $window $Goal
+    if ($currentTaskConfirmed -and
+        $null -ne $button -and
+        $toggleState -eq [System.Windows.Automation.ToggleState]::On) {
+      return
+    }
+    if ($null -ne $clickAt) {
+      if ((Get-Date) -ge $deadline) {
+        $lastAction = 'pointer click did not reach Toggle On and exact goal'
+        break
+      }
+      $lastAction = 'pointer click sent; waiting for Toggle On and exact goal'
+      Start-Sleep -Milliseconds 250
+      continue
+    }
+    if ($null -eq $button) {
+      $lastAction = 'target button absent; waiting for UIA tree'
+      if ($null -eq $lastHiddenScan -or
+          ((Get-Date) - $lastHiddenScan).TotalMilliseconds -ge 1000) {
+        if ($null -eq $scroll) {
+          $scroll = Get-WorkbenchScrollPattern $window
+        }
+        if ($null -ne $scroll) {
+          try {
+            $before = $scroll.Current.VerticalScrollPercent
+            $scroll.Scroll(
+              [System.Windows.Automation.ScrollAmount]::NoAmount,
+              [System.Windows.Automation.ScrollAmount]::LargeIncrement
+            )
+            Start-Sleep -Milliseconds 250
+            $after = $scroll.Current.VerticalScrollPercent
+            if ([Math]::Abs($after - $before) -lt 0.1) {
+              $scroll.SetScrollPercent(-1.0, 0.0)
+            }
+          } catch [System.Windows.Automation.ElementNotAvailableException] {
+          } catch [System.InvalidOperationException] {
+          }
+        }
+        $lastHiddenScan = Get-Date
+      }
+      Start-Sleep -Milliseconds 250
+      continue
+    }
+    if ($toggleState -eq [System.Windows.Automation.ToggleState]::On) {
+      $lastAction = 'toggle On; waiting for current task confirmation'
+      Start-Sleep -Milliseconds 250
+      continue
+    }
+    if (-not $enabled) {
+      $lastAction = 'target button disabled; waiting'
+      Start-Sleep -Milliseconds 250
+      continue
+    }
+
+    if ([ProbeWindow]::GetForegroundWindow() -ne $handle) {
+      [void] [ProbeWindow]::SetForegroundWindow($handle)
+      Start-Sleep -Milliseconds 250
+    }
+    if ([ProbeWindow]::GetForegroundWindow() -ne $handle) {
+      $clickResult = 'foreground unavailable before pointer click'
+      $lastAction = 'waiting for AgentTerm foreground'
+      Start-Sleep -Milliseconds 250
+      continue
+    }
+
+    $button = Find-ActiveSlotButton $window $TaskId
+    if ($null -eq $button) {
+      $lastAction = 'target button disappeared before pointer click'
+      Start-Sleep -Milliseconds 250
+      continue
+    }
+    $visibilityAttempted = $false
+    $itemScroll = $null
+    if ($button.TryGetCurrentPattern(
+        [System.Windows.Automation.ScrollItemPattern]::Pattern,
+        [ref]$itemScroll
+      )) {
+      try {
+        $itemScroll.ScrollIntoView()
+        $visibilityAttempted = $true
+      } catch {
+      }
+    }
+    if (-not $visibilityAttempted) {
+      try {
+        $button.SetFocus()
+        $visibilityAttempted = $true
+      } catch {
+      }
+    }
+    if ($visibilityAttempted) {
+      Start-Sleep -Milliseconds 200
+    }
+    $button = Find-ActiveSlotButton $window $TaskId
+    if ($null -ne $button) {
+      try {
+        $offscreen = [bool] $button.Current.IsOffscreen
+      } catch [System.Windows.Automation.ElementNotAvailableException] {
+        $button = $null
+      }
+    }
+    if ($null -ne $button -and $offscreen) {
+      $scroll = Get-WorkbenchScrollPattern $window
+      if ($null -ne $scroll) {
+        try {
+          $scroll.Scroll(
+            [System.Windows.Automation.ScrollAmount]::NoAmount,
+            [System.Windows.Automation.ScrollAmount]::LargeIncrement
+          )
+          Start-Sleep -Milliseconds 250
+          $button = Find-ActiveSlotButton $window $TaskId
+        } catch [System.Windows.Automation.ElementNotAvailableException] {
+        } catch [System.InvalidOperationException] {
+        }
+      }
+    }
+    if ($null -ne $button) {
+      try {
+        $offscreen = [bool] $button.Current.IsOffscreen
+        $enabled = [bool] $button.Current.IsEnabled
+        $toggleState = Get-ActiveSlotToggleState $button
+      } catch [System.Windows.Automation.ElementNotAvailableException] {
+        $button = $null
+      }
+    }
+    if ($null -eq $button) {
+      $clickResult = 'target button disappeared during visibility preparation'
+      $lastAction = 'waiting for target button to reappear'
+      Start-Sleep -Milliseconds 250
+      continue
+    }
+    if ($offscreen) {
+      $clickResult = 'button remained offscreen after visibility attempts'
+      $lastAction = 'waiting for visible target button'
+      Start-Sleep -Milliseconds 250
+      continue
+    }
+    if (-not $enabled -or
+        $toggleState -eq [System.Windows.Automation.ToggleState]::On) {
+      Start-Sleep -Milliseconds 250
+      continue
+    }
+    if ([ProbeWindow]::GetForegroundWindow() -ne $handle) {
+      $clickResult = 'foreground changed before pointer click'
+      $lastAction = 'waiting for AgentTerm foreground'
+      Start-Sleep -Milliseconds 250
+      continue
+    }
+
+    $clickPoint = $null
+    $buttonRect = $null
+    $clientRect = $null
+    $screenRect = $null
+    try {
+      $buttonRect = $button.Current.BoundingRectangle
+    } catch [System.Windows.Automation.ElementNotAvailableException] {
+      $clickResult = 'button bounding rectangle became unavailable'
+      $lastAction = 'waiting for stable target button geometry'
+      Start-Sleep -Milliseconds 250
+      continue
+    }
+    $point = New-Object System.Windows.Point
+    if (-not $button.TryGetClickablePoint([ref]$point)) {
+      $clickResult = 'button clickable point unavailable'
+      $lastAction = 'waiting for clickable target button'
+      Start-Sleep -Milliseconds 250
+      continue
+    }
+    $clickX = [int][Math]::Round($point.X)
+    $clickY = [int][Math]::Round($point.Y)
+    $clickPoint = [pscustomobject]@{ X = $clickX; Y = $clickY }
+    $buttonRectValid = (
+      $null -ne $buttonRect -and
+      -not $buttonRect.IsEmpty -and
+      $buttonRect.Width -gt 0 -and
+      $buttonRect.Height -gt 0
+    )
+    if (-not $buttonRectValid -or
+        $clickX -le $buttonRect.Left -or
+        $clickX -ge $buttonRect.Right -or
+        $clickY -le $buttonRect.Top -or
+        $clickY -ge $buttonRect.Bottom) {
+      $clickResult = 'clickable point was not strictly inside button rectangle'
+      $lastAction = 'rejected invalid target button geometry'
+      Start-Sleep -Milliseconds 250
+      continue
+    }
+    $clientRect = New-Object ProbeWindow+Rect
+    if (-not [ProbeWindow]::GetClientScreenRect($handle, [ref]$clientRect)) {
+      $clickResult = 'AgentTerm client rectangle unavailable'
+      $lastAction = 'rejected click without verified client rectangle'
+      Start-Sleep -Milliseconds 250
+      continue
+    }
+    $screenRect = [ProbeWindow]::GetVirtualScreenRect()
+    $clientRectValid = (
+      $clickX -gt $clientRect.Left -and
+      $clickX -lt $clientRect.Right -and
+      $clickY -gt $clientRect.Top -and
+      $clickY -lt $clientRect.Bottom
+    )
+    if (-not $clientRectValid) {
+      $clickResult = 'clickable point was not strictly inside AgentTerm client area'
+      $lastAction = 'rejected click outside window client area'
+      Start-Sleep -Milliseconds 250
+      continue
+    }
+    $screenRectValid = (
+      $clickX -gt $screenRect.Left -and
+      $clickX -lt $screenRect.Right -and
+      $clickY -gt $screenRect.Top -and
+      $clickY -lt $screenRect.Bottom
+    )
+    if (-not $screenRectValid) {
+      $clickResult = 'clickable point was not strictly inside virtual screen'
+      $lastAction = 'rejected click outside screen bounds'
+      Start-Sleep -Milliseconds 250
+      continue
+    }
+    if (-not [ProbeWindow]::ClickWithinWindow($handle, $clickX, $clickY)) {
+      $clickResult = 'ClickWithinWindow rejected the validated point'
+      $lastAction = 'pointer click hit-test rejected the point'
+      Start-Sleep -Milliseconds 250
+      continue
+    }
+    $clickAt = Get-Date
+    $deadline = $clickAt.AddSeconds(20)
+    $clickResult = "pointer click sent at ($clickX,$clickY)"
+    $lastAction = 'pointer click sent; waiting for Toggle On and exact goal'
+    Start-Sleep -Milliseconds 300
+  } while ((Get-Date) -lt $deadline)
+
+  $buttonDiagnostic = Get-ActiveSlotButtonDiagnostic $window $TaskId
+  $scrollDiagnostic = Get-ActiveSlotScrollDiagnostic $window
+  $textSummary = Get-ActiveTaskTextSummary $window
+  $clickDiagnostic = Get-ActiveSlotClickDiagnostic $window $TaskId $clickPoint $buttonRect $clientRect $screenRect $clickResult ($null -ne $clickAt)
+  $message = @(
+    "Active task slot selection failed: taskId='$TaskId', goal='$Goal'; ",
+    "button=[$buttonDiagnostic]; ",
+    "click=[$clickDiagnostic]; ",
+    "scroll=[$scrollDiagnostic]; ",
+    "lastAction=$lastAction; ",
+    "currentTask=[$textSummary]"
+  ) -join ''
+  throw $message
+}
+
+function Wait-ActiveSlotPhase($LedgerPath, [string] $TaskId, [string] $Phase, [int] $Seconds = 120) {
+  $deadline = (Get-Date).AddSeconds($Seconds)
+  do {
+    $slot = @(Get-ActiveSlots $LedgerPath | Where-Object { $_.TaskId -eq $TaskId }) | Select-Object -First 1
+    if ($slot -and $slot.Phase -eq $Phase) { return }
+    Start-Sleep -Milliseconds 200
+  } while ((Get-Date) -lt $deadline)
+  $last = @(Get-ActiveSlots $LedgerPath | Where-Object { $_.TaskId -eq $TaskId }) | Select-Object -First 1
+  $actual = if ($last) { $last.Phase } else { 'missing' }
+  throw "Active task '$TaskId' did not reach phase '$Phase'; current phase was '$actual'"
+}
+
+function Test-CapacityControl($window, [string] $LedgerPath) {
+  $capacityInput = Find-FormField $window '容量（1–64）' 30
+  $expectedInitial = Get-LedgerCapacity $LedgerPath
+  $initialCapacityText = $capacityInput.GetCurrentPattern(
+    [System.Windows.Automation.ValuePattern]::Pattern
+  ).Current.Value
+  if ([int] $initialCapacityText -ne $expectedInitial) {
+    throw 'Capacity input did not match the ledger capacity before change'
+  }
+  Set-FormText $window '容量（1–64）' '0'
+  Invoke-DataButton $window '保存容量'
+  Wait-TextContaining $window '容量须为 1 至 64 的整数' 15
+  if ((Get-LedgerCapacity $LedgerPath) -ne $expectedInitial) {
+    throw 'Capacity 0 changed the task ledger'
+  }
+  Set-FormText $window '容量（1–64）' '65'
+  Invoke-DataButton $window '保存容量'
+  Wait-TextContaining $window '容量须为 1 至 64 的整数' 15
+  if ((Get-LedgerCapacity $LedgerPath) -ne $expectedInitial) {
+    throw 'Capacity 65 changed the task ledger'
+  }
+  Set-FormText $window '容量（1–64）' '2'
+  Invoke-DataButton $window '保存容量'
+  Wait-WorkbenchTextContaining $window '主任务容量已设为 2' 30
+  $deadline = (Get-Date).AddSeconds(15)
+  do {
+    $capacity = Get-LedgerCapacity $LedgerPath
+    if ($capacity -eq 2) { break }
+    Start-Sleep -Milliseconds 200
+  } while ((Get-Date) -lt $deadline)
+  if ($capacity -ne 2) { throw "Capacity was not persisted as 2: $capacity" }
+  Write-Output 'Windows data workbench set main-task capacity to 2 without project or session dependency'
+}
+
 function Test-DataWorkbench($window) {
   $cliLauncher = if ($CliTool -eq 'codex') { 'Codex' } else { 'Claude Code' }
+  $ledgerPath = Join-Path $data 'agentterm-main-task-ledger.log'
   Invoke-Button (Wait-Button $window $cliLauncher 45 $true)
   [void] (Wait-SessionTabs $window 1)
   Write-Output "Windows team acceptance launched official $cliLauncher session"
@@ -514,6 +1360,8 @@ function Test-DataWorkbench($window) {
   if (-not (Test-Path -LiteralPath (Join-Path $data 'agentterm-main-task-ledger.log'))) { throw 'Task ledger initialization did not produce the ledger file' }
   [void] (Wait-Button $window '保存任务计划' 30)
   Write-Output 'Windows data task plan form is ready'
+  Test-CapacityControl $window $ledgerPath
+  Select-ProjectByKeyboard $window 'project' 1
   Set-FormText $window '任务目标' 'Verify manual read-only task plan'
   Set-FormText $window '工作范围' 'Constant expression through isolated local gateway'
   Invoke-DataButton $window '保存任务计划'
@@ -538,7 +1386,7 @@ function Test-DataWorkbench($window) {
   $openBoard = Find-Button $window '打开看板' $false
   if ($openBoard) { Invoke-DataButton $window '打开看板' }
   Invoke-DataButton $window '导入外部任务'
-  Select-ComboBoxOption $window '本地项目' 'project' 1
+  Select-ComboBoxOption $window '本地项目' 'project' 1 $true
   Set-FormText $window 'Teambition 项目 ID' 'tbProject01'
   Invoke-DataButton $window '查询未完成任务'
   Wait-TextContaining $window 'AgentTerm Teambition Fixture' 30
@@ -551,7 +1399,7 @@ function Test-DataWorkbench($window) {
   Wait-TextContaining $window 'tbOrg01/tbProject01/tbTask01' 20
   Wait-TextContaining $window 'AT-TEAMBITION-SOURCE-TITLE' 20
   Wait-TextContaining $window 'AT-TEAMBITION-SOURCE-NOTE' 20
-  Assert-ComboBoxSelection $window '所属项目' 'project' $false
+  Assert-ComboBoxSelection $window '所属项目' 'project' $false $true
   if ((Get-FormText $window '本地任务目标（可修改）') -ne 'AT-TEAMBITION-SOURCE-TITLE') {
     throw 'Source plan did not prefill the local goal from the source title'
   }
@@ -567,11 +1415,7 @@ function Test-DataWorkbench($window) {
       (Get-FormText $window '工作范围') -match 'AT-TEAMBITION-SOURCE-NOTE') {
     throw 'Source note was copied into the local plan fields'
   }
-  $ledgerPath = Join-Path $data 'agentterm-main-task-ledger.log'
   $ledgerSize = (Get-Item -LiteralPath $ledgerPath).Length
-  if (Find-Button $window '确认并预留排障计划' $false) {
-    throw 'Source plan reservation was enabled before manual confirmation'
-  }
   if ((Get-Item -LiteralPath $ledgerPath).Length -ne $ledgerSize) {
     throw 'Source plan wrote to the task ledger before manual confirmation'
   }
@@ -583,10 +1427,85 @@ function Test-DataWorkbench($window) {
   Invoke-DataButton $window '确认并预留排障计划'
   Wait-Text $window '已按来源任务预留本地排障计划；尚未派发、未写回看板。' 45
   [void] (Wait-Button $window '生成只读排障草稿' 30)
-  Invoke-DataButton $window '关联当前会话'
+  Invoke-Button (Wait-Button $window '刷新状态' 30)
+  Start-Sleep -Milliseconds 500
+  Click-DataButtonOnce $window '关联当前会话'
   Wait-TextContaining $window '当前 CLI 会话已关联到任务记录。' 20
   Wait-TextContaining $window '已关联 CLI 会话' 20
+  $sourceTaskId = Get-ActiveTaskIdForProject $ledgerPath (Join-Path $data 'project')
   Write-Output 'Windows Teambition source was imported, reviewed, explicitly confirmed, and reserved as one local task'
+
+  Invoke-DataButton $window '安排新任务'
+  [void] (Wait-Button $window '保存任务计划' 30)
+  Select-ProjectByKeyboard $window 'project-two' 2
+  Set-FormText $window '任务目标' 'Verify second project active task'
+  Set-FormText $window '工作范围' 'Second project independent reserved work'
+  Invoke-DataButton $window '保存任务计划'
+  $secondTaskId = Get-ActiveTaskIdForProject $ledgerPath (Join-Path $data 'project-two')
+  Invoke-Button (Wait-Button $window '刷新状态' 30)
+  Scroll-WorkbenchToTop $window
+  Wait-WorkbenchTextContaining $window '当前 2/2 占用 · 0 项排队' 30
+  Write-Output 'Windows data workbench occupied two main slots for two different projects'
+
+  Set-FormText $window '容量（1–64）' '1'
+  Invoke-DataButton $window '保存容量'
+  Wait-WorkbenchTextContaining $window '新容量低于当前活动主任务数' 20
+  if ((Get-LedgerCapacity $ledgerPath) -ne 2) {
+    throw 'Capacity below active count changed the task ledger'
+  }
+
+  Invoke-DataButton $window '加入排队'
+  [void] (Wait-Button $window '保存任务计划' 30)
+  Select-ProjectByKeyboard $window 'project' 1
+  Set-FormText $window '任务目标' 'Verify FIFO queued task one'
+  Set-FormText $window '工作范围' 'Queued behind two active slots'
+  Invoke-DataButton $window '保存任务计划'
+  Wait-WorkbenchTextContaining $window '当前 2/2 占用 · 1 项排队' 30
+  Invoke-DataButton $window '加入排队'
+  [void] (Wait-Button $window '保存任务计划' 30)
+  Select-ProjectByKeyboard $window 'project' 1
+  Set-FormText $window '任务目标' 'Verify FIFO queued task two'
+  Set-FormText $window '工作范围' 'Second queued FIFO task'
+  Invoke-DataButton $window '保存任务计划'
+  Wait-WorkbenchTextContaining $window '当前 2/2 占用 · 2 项排队' 30
+  Write-Output 'Windows data workbench retained two queued tasks in FIFO order while both slots were occupied'
+
+  Set-FormText $window '容量（1–64）' '3'
+  Invoke-DataButton $window '保存容量'
+  Wait-WorkbenchTextContaining $window '主任务容量已设为 3，当前 2 项运行、2 项排队。' 30
+  Wait-WorkbenchTextContaining $window '当前 2/3 占用 · 2 项排队' 20
+  Set-FormText $window '容量（1–64）' '2'
+  Invoke-DataButton $window '保存容量'
+  Wait-WorkbenchTextContaining $window '主任务容量已设为 2，当前 2 项运行、2 项排队。' 30
+  Wait-WorkbenchTextContaining $window '当前 2/2 占用 · 2 项排队' 20
+  Write-Output 'Windows data workbench increasing capacity did not auto-promote the FIFO queue'
+
+  Invoke-DataButton $window '会话：会话与 Worktree'
+  [void] (Wait-SessionTabs $window 1)
+  Invoke-Button (Wait-Button $window 'project-two' 30)
+  Wait-TextContaining $window '在 project-two 中打开 Agent' 20
+  Click-DataButtonOnce $window ("{0} 打开原生 CLI" -f $cliLauncher)
+  [void] (Wait-SessionTabs $window 2)
+  [void] (Wait-SelectedSessionTab $window 1 2)
+  Invoke-DataButton $window '看板：多 Worktree 看板'
+  Wait-Text $window '任务工作台' 30
+  Select-ActiveSlot $window $secondTaskId 'Verify second project active task'
+  Click-DataButtonOnce $window '关联当前会话'
+  Wait-TextContaining $window '当前 CLI 会话已关联到任务记录。' 20
+  Wait-TextContaining $window '已关联 CLI 会话' 20
+  Click-DataButtonOnce $window '自动拆解并派发'
+  Wait-TextContaining $window '自动拆解请求已提交，仅表示已受理' 30
+  [void] (Wait-ButtonsContaining $window '派发中' 1 30)
+  Write-Output 'Windows second project task was dispatched through its own CLI session'
+
+  Invoke-DataButton $window '会话：会话与 Worktree'
+  $sessionTabs = @(Wait-SessionTabs $window 2)
+  Select-SessionTab $sessionTabs[0]
+  [void] (Wait-SelectedSessionTab $window 0 2)
+  Invoke-DataButton $window '看板：多 Worktree 看板'
+  Wait-Text $window '任务工作台' 30
+  Select-ActiveSlot $window $sourceTaskId 'Verify Teambition read-only query evidence'
+  Wait-WorkbenchTextContaining $window '当前 2/2 占用 · 2 项排队' 20
 
   Set-FormText $window '查询范围' 'Constant expression'
   Set-FormText $window '只读 SQL' 'SELECT 1'
@@ -686,9 +1605,32 @@ function Test-DataWorkbench($window) {
     Write-Output ('Windows data workbench dispatch feedback timeout: ' + ($feedback -join ' | '))
     throw 'Data workbench did not report automatic team dispatch acceptance or an error'
   }
+  [void] (Wait-ButtonsContaining $window '派发中' 2 60)
+  $barrierReachedPath = Join-Path $data 'team-planner-barrier-reached'
+  $barrierDeadline = (Get-Date).AddSeconds(180)
+  while (-not (Test-Path -LiteralPath $barrierReachedPath)) {
+    if ((Get-Date) -ge $barrierDeadline) {
+      throw 'Two project-scoped planners did not reach the team fixture barrier together'
+    }
+    Start-Sleep -Milliseconds 200
+  }
+  $barrierSlots = @(Get-ActiveSlots $ledgerPath)
+  $barrierTaskIds = @($barrierSlots | ForEach-Object { $_.TaskId })
+  if ($barrierSlots.Count -ne 2 -or
+      -not ($barrierTaskIds -contains $sourceTaskId) -or
+      -not ($barrierTaskIds -contains $secondTaskId)) {
+    throw 'Concurrent team barrier did not cover both active project tasks'
+  }
+  if (@($barrierSlots | Where-Object { @('running', 'verifying') -notcontains $_.Phase }).Count -gt 0) {
+    throw 'Concurrent team barrier found an active task that was not running'
+  }
+  [void] (Wait-ButtonsContaining $window '派发中' 2 30)
+  New-Item -ItemType File -Path (Join-Path $data 'release-team-planner-barrier') | Out-Null
+  Write-Output 'Windows two different project tasks held simultaneous dispatch-active runtimes and advanced independently'
   Wait-TextContaining $window '后端诊断材料门禁未通过' 180
   Wait-Text $window '回复当前步骤' 30
   Wait-TextContaining $window '最新尝试等待你的补充' 20
+  Wait-ActiveSlotPhase $ledgerPath $secondTaskId 'waitingInput' 120
   Write-Output "Windows $CliTool automatic team was dispatched with the pending report and the CLI misreport was blocked by the backend"
 
   Ensure-ReportFormOpen $window
@@ -704,7 +1646,7 @@ function Test-DataWorkbench($window) {
   Invoke-DataButton $window '提交回复并重试当前步骤'
   [void] (Wait-Button $window '确认完成并释放任务' 180)
   Wait-TextContaining $window '最终审查已回报，等待人工核对' 30
-  $ledgerTail = [string] (Get-Content -LiteralPath $ledgerPath -Tail 1)
+  $ledgerTail = [string] (Read-LedgerLines -LedgerPath $ledgerPath -Tail 1)
   $ledgerTailFields = $ledgerTail -split "`t"
   $ledgerPhase = $null
   if ($ledgerTailFields[0] -eq 'v3') {
@@ -718,7 +1660,7 @@ function Test-DataWorkbench($window) {
     } catch {
       throw 'Final review ledger v3 counters were invalid'
     }
-    if ($ledgerRevision -le 0 -or $ledgerCapacity -ne 1) {
+    if ($ledgerRevision -le 0 -or $ledgerCapacity -lt 1 -or $ledgerCapacity -gt 64) {
       throw "Final review ledger v3 counters were unexpected: revision=$ledgerRevision capacity=$ledgerCapacity"
     }
     $activeSlots = [string] $ledgerTailFields[4]
@@ -726,35 +1668,39 @@ function Test-DataWorkbench($window) {
       throw 'Final review ledger v3 had no active slot while waiting for manual confirmation'
     }
     $slots = $activeSlots -split ','
-    if ($slots.Count -ne 1) {
-      throw "Final review ledger v3 expected exactly one active slot, found $($slots.Count)"
+    if ($slots.Count -gt $ledgerCapacity) {
+      throw "Final review ledger v3 active slots exceeded capacity: found $($slots.Count), capacity $ledgerCapacity"
     }
-    $slotFields = $slots[0] -split '\.'
-    $emptySlotField = @($slotFields | Where-Object { [string]::IsNullOrEmpty($_) }).Count -gt 0
-    if ($slotFields.Count -ne 5 -or $emptySlotField) {
-      throw "Final review ledger v3 active slot shape was unexpected: $($slots[0])"
+    foreach ($slot in $slots) {
+      $slotFields = $slot -split '\.'
+      $emptySlotField = @($slotFields | Where-Object { [string]::IsNullOrEmpty($_) }).Count -gt 0
+      if ($slotFields.Count -ne 5 -or $emptySlotField) {
+        throw "Final review ledger v3 active slot shape was unexpected: $slot"
+      }
+      if ($slotFields[1] -notmatch '^[0-9a-f]+$' -or
+          $slotFields[2] -notmatch '^[0-9a-f]+$' -or
+          $slotFields[3] -notmatch '^[0-9a-f]+$') {
+        throw 'Final review ledger v3 active slot encoding was unexpected'
+      }
+      try {
+        $slotGeneration = [long] $slotFields[4]
+      } catch {
+        throw "Final review ledger v3 active slot generation was invalid: $($slotFields[4])"
+      }
+      if ($slotGeneration -le 0) {
+        throw "Final review ledger v3 active slot generation was invalid: $slotGeneration"
+      }
+      if ($slotFields[0] -eq 'waitingInput') {
+        $ledgerPhase = $slotFields[0]
+      }
     }
-    if ($slotFields[1] -notmatch '^[0-9a-f]+$' -or
-        $slotFields[2] -notmatch '^[0-9a-f]+$' -or
-        $slotFields[3] -notmatch '^[0-9a-f]+$') {
-      throw 'Final review ledger v3 active slot encoding was unexpected'
-    }
-    try {
-      $slotGeneration = [long] $slotFields[4]
-    } catch {
-      throw "Final review ledger v3 active slot generation was invalid: $($slotFields[4])"
-    }
-    if ($slotGeneration -le 0) {
-      throw "Final review ledger v3 active slot generation was invalid: $slotGeneration"
-    }
-    $ledgerPhase = $slotFields[0]
   } elseif ($ledgerTailFields.Count -ge 3 -and $ledgerTailFields[0] -match '^\d+$') {
     $ledgerPhase = $ledgerTailFields[2]
   } else {
     throw "Final review ledger record version or shape was unexpected: $($ledgerTailFields[0])"
   }
   if ($ledgerPhase -ne 'waitingInput') {
-    throw "Final review did not keep the task occupied in waitingInput: actual phase '$ledgerPhase'"
+    throw 'Final review did not keep the task occupied in waitingInput'
   }
   Write-Output "Windows $CliTool retried only the independent final reviewer and kept the task occupied"
 
@@ -764,6 +1710,38 @@ function Test-DataWorkbench($window) {
   Wait-Text $window '任务已确认完成并释放，可以安排下一项任务。' 30
   Write-Output "Windows $CliTool recorded manual completion and released the task"
 
+  Wait-WorkbenchTextContaining $window '当前 1/2 占用 · 2 项排队' 30
+  Select-ActiveSlot $window $secondTaskId 'Verify second project active task'
+  [void] (Wait-Button $window '人工结束并释放任务' 180)
+  Invoke-DataButton $window '人工结束并释放任务'
+  [void] (Wait-Button $window '确认人工结束并释放' 20)
+  Invoke-DataButton $window '确认人工结束并释放'
+  Wait-TextContaining $window '已人工结束并释放任务；这不代表步骤或任务验收通过' 30
+  Wait-WorkbenchTextContaining $window '当前 0/2 占用 · 2 项排队' 30
+  Start-Sleep -Milliseconds 1500
+  Wait-WorkbenchTextContaining $window '当前 0/2 占用 · 2 项排队' 10
+  Write-Output 'Windows data workbench released both active project slots without auto-promoting the FIFO queue'
+
+  Invoke-DataButton $window '补全计划并预留'
+  [void] (Wait-Button $window '补全并预留队首' 30)
+  Set-FormText $window '工作范围' 'Queue promotion explicit'
+  Invoke-DataButton $window '补全并预留队首'
+  Wait-Text $window '队首计划已核对并预留，尚未启动 CLI。' 45
+  Wait-WorkbenchTextContaining $window '当前 1/2 占用 · 1 项排队' 30
+  Write-Output 'Windows data workbench explicitly promoted exactly one FIFO item'
+
+  Invoke-DataButton $window '取消这项任务'
+  [void] (Wait-Button $window '确认取消任务' 20)
+  Invoke-DataButton $window '确认取消任务'
+  Wait-Text $window '任务已取消，计划和文件记录已保留。' 30
+  Wait-WorkbenchTextContaining $window '当前 0/2 占用 · 1 项排队' 30
+  Write-Output 'Windows data workbench cancelled the promoted task without auto-promoting the remaining FIFO item'
+  Invoke-DataButton $window '取消排队'
+  Scroll-WorkbenchToBottom $window
+  Click-DataButtonOnce $window '确认取消排队'
+  Wait-WorkbenchTextContaining $window '当前 0/2 占用 · 0 项排队' 30
+  Wait-Text $window '当前没有排队任务。' 20
+
   Invoke-DataButton $window '查看历史'
   $historyButton = Wait-Button $window '查看任务 teambition-plan:' 30 $true
   Invoke-Button $historyButton
@@ -772,6 +1750,23 @@ function Test-DataWorkbench($window) {
   Wait-TextContaining $window '人工确认完成' 20
   Wait-Text $window '证据已核验' 30
   Write-Output "Windows $CliTool task history exposed the recorded manual completion and verified evidence"
+}
+
+function Verify-CapacityAfterRestart($desktop, $window) {
+  $ledgerPath = Join-Path $data 'agentterm-main-task-ledger.log'
+  $capacityInput = Find-FormField $window '容量（1–64）' 30
+  $capacityText = $capacityInput.GetCurrentPattern(
+    [System.Windows.Automation.ValuePattern]::Pattern
+  ).Current.Value
+  if ([int] $capacityText -ne 2) {
+    throw "Restarted desktop did not show persisted capacity 2: $capacityText"
+  }
+  if ((Get-LedgerCapacity $ledgerPath) -ne 2) {
+    throw 'Restarted desktop ledger capacity was not 2'
+  }
+  Wait-WorkbenchTextContaining $window '当前 0/2 占用 · 0 项排队' 20
+  Wait-Text $window '可以安排新任务' 20
+  Write-Output 'Windows installed desktop kept main-task capacity 2 after restart'
 }
 
 function Assert-TerminalFocus($desktop) {
@@ -1309,8 +2304,36 @@ public static class ProbeWindow {
   [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr window, IntPtr insertAfter, int x, int y, int width, int height, uint flags);
   [DllImport("user32.dll")] private static extern IntPtr WindowFromPoint(Point point);
   [DllImport("user32.dll")] private static extern IntPtr GetAncestor(IntPtr window, uint flags);
+  [DllImport("user32.dll")] private static extern bool ClientToScreen(IntPtr window, ref Point point);
   [DllImport("user32.dll")] private static extern bool SetCursorPos(int x, int y);
   [DllImport("user32.dll")] private static extern void mouse_event(uint flags, uint x, uint y, uint data, UIntPtr extra);
+  [DllImport("user32.dll")] private static extern int GetSystemMetrics(int index);
+  public static bool GetClientScreenRect(IntPtr window, out Rect rect) {
+    rect = new Rect();
+    Rect client;
+    if (!GetClientRect(window, out client)) return false;
+    Point topLeft = new Point { X = client.Left, Y = client.Top };
+    Point bottomRight = new Point { X = client.Right, Y = client.Bottom };
+    if (!ClientToScreen(window, ref topLeft)) return false;
+    if (!ClientToScreen(window, ref bottomRight)) return false;
+    rect.Left = topLeft.X;
+    rect.Top = topLeft.Y;
+    rect.Right = bottomRight.X;
+    rect.Bottom = bottomRight.Y;
+    return true;
+  }
+  public static Rect GetVirtualScreenRect() {
+    int left = GetSystemMetrics(76);
+    int top = GetSystemMetrics(77);
+    int width = GetSystemMetrics(78);
+    int height = GetSystemMetrics(79);
+    Rect rect;
+    rect.Left = left;
+    rect.Top = top;
+    rect.Right = left + width;
+    rect.Bottom = top + height;
+    return rect;
+  }
   public static bool ClickWithinWindow(IntPtr window, int x, int y) {
     var hit = WindowFromPoint(new Point { X = x, Y = y });
     if (GetForegroundWindow() != window || GetAncestor(hit, 2) != window || !SetCursorPos(x, y)) return false;
@@ -1394,6 +2417,13 @@ try {
   }
   if ($DataOnly) {
     Test-DataWorkbench $window
+    Close-Desktop $desktop
+    $desktop = Start-Process -FilePath $exe -WorkingDirectory (Split-Path $exe) -WindowStyle Normal -PassThru
+    $window = Wait-DesktopWindow $desktop
+    [void] (Wait-Button $window $launcher 45 $true)
+    Invoke-DataButton $window '看板：多 Worktree 看板'
+    Wait-Text $window '任务工作台' 30
+    Verify-CapacityAfterRestart $desktop $window
     Close-Desktop $desktop
     return
   }

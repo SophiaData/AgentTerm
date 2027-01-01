@@ -258,11 +258,6 @@ async function openTeambitionTask(options: {
             attempts: [],
             taskEvents: [],
             reviewComments: [],
-            workflowAdmission: {
-              managedOccupied: false,
-              parallelOccupied: false,
-              queuePending: false,
-            },
             ...(options.snapshot ?? {}),
           },
     ),
@@ -1165,50 +1160,13 @@ describe("BoardPanel", () => {
       expected: "前置任务尚未完成人工终审。",
     },
     {
-      label: "受管工作流占用",
+      label: "当前任务已有并行工作流",
       task: teambitionTask,
       tasks: null,
       snapshot: {
-        workflowAdmission: {
-          managedOccupied: true,
-          parallelOccupied: false,
-          queuePending: false,
-        },
+        parallelGroups: [{ taskId: "tb-1", released: false }],
       },
-      expected: "已有受管工作流占用主任务槽。",
-    },
-    {
-      label: "并行工作流占用",
-      task: teambitionTask,
-      tasks: null,
-      snapshot: {
-        workflowAdmission: {
-          managedOccupied: false,
-          parallelOccupied: true,
-          queuePending: false,
-        },
-      },
-      expected: "已有并行工作流占用主任务槽。",
-    },
-    {
-      label: "工作流排队",
-      task: teambitionTask,
-      tasks: null,
-      snapshot: {
-        workflowAdmission: {
-          managedOccupied: false,
-          parallelOccupied: false,
-          queuePending: true,
-        },
-      },
-      expected: "已有排队工作流，请先处理或取消排队。",
-    },
-    {
-      label: "工作流状态未知",
-      task: teambitionTask,
-      tasks: null,
-      snapshot: { workflowAdmission: null },
-      expected: "尚未核实工作流占用状态，请刷新看板后再试。",
+      expected: "已有并行工作流占用当前主任务槽。",
     },
   ])("disables the Teambition plan entry for $label", async (item) => {
     const drawer = await openTeambitionTask({
@@ -1221,46 +1179,5 @@ describe("BoardPanel", () => {
     });
     expect((start as HTMLButtonElement).disabled).toBe(true);
     expect(within(drawer).getByText(item.expected)).toBeTruthy();
-  });
-
-  it("recovers the Teambition entry after refreshing an unknown workflow admission", async () => {
-    const drawer = await openTeambitionTask({
-      tasks: [teambitionTask],
-      snapshot: { workflowAdmission: null },
-      onStartTeambitionPlan: () => {},
-    });
-    const start = () =>
-      within(
-        screen.getByRole("dialog", { name: "排查昨日订单下降 任务详情" }),
-      ).getByRole("button", {
-        name: "进入工作台排障计划",
-      }) as HTMLButtonElement;
-    expect(start().disabled).toBe(true);
-    expect(
-      within(drawer).getByText("尚未核实工作流占用状态，请刷新看板后再试。"),
-    ).toBeTruthy();
-
-    mocks.invoke.mockImplementation((command: string) =>
-      Promise.resolve(
-        command === "workflow_snapshot"
-          ? emptyWorkflowSnapshot
-          : {
-              ...snapshot,
-              revision: 8,
-              tasks: [teambitionTask],
-              worktrees: [],
-              attempts: [],
-              taskEvents: [],
-              reviewComments: [],
-              workflowAdmission: {
-                managedOccupied: false,
-                parallelOccupied: false,
-                queuePending: false,
-              },
-            },
-      ),
-    );
-    fireEvent.click(screen.getByRole("button", { name: "刷新看板" }));
-    await waitFor(() => expect(start().disabled).toBe(false));
   });
 });

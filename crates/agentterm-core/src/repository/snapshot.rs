@@ -210,7 +210,6 @@ fn read_snapshot(connection: &Connection) -> Result<BoardSnapshot, RepositoryErr
         review_comments,
         task_dependencies,
         parallel_groups,
-        workflow_admission: Some(crate::automation_store::workflow_admission(connection)?),
     })
 }
 

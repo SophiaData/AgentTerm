@@ -1929,30 +1929,46 @@ fn workflow_pause_rejects_a_mismatched_or_taken_over_lease_after_expiry() {
 
 #[test]
 fn list_bot_comms_reports_run_truncation_and_honours_run_filters() {
-    let (board, first_run_id, _first_epoch, worktree_id) = pause_test_run("comms-window");
+    let (board, first_run_id, _first_epoch, _) = pause_test_run("comms-window");
     let base_now = super::now_millis().saturating_add(60_000);
+    let task_template = new_task("project");
     for index in 0..205_u64 {
         let run_id = format!("run-window-{index:03}");
-        let dispatched = board
-            .repository
-            .lock()
-            .unwrap()
-            .dispatch_workflow(&WorkflowDispatch {
-                run_id: run_id.clone(),
-                issue_id: format!("issue-window-{index:03}"),
-                task_id: "task-comms-window".into(),
-                worktree_id: worktree_id.clone(),
-                daemon_instance_id: "daemon-test".into(),
-                budgets: agentterm_core::automation::WorkflowBudgets::default(),
-                initial_instruction: None,
-                verification_argv: Vec::new(),
-                coder_cli: None,
-                reviewer_cli: None,
-                child_pid: None,
-                child_start_ts: None,
-                now: base_now + index * 40_000,
-            })
-            .unwrap();
+        let task_id = format!("task-comms-window-{index:03}");
+        let worktree_id = format!("worktree-comms-window-{index:03}");
+        let mut task = task_template.clone();
+        task.id = task_id.clone();
+        let dispatched = {
+            let repository = board.repository.lock().unwrap();
+            repository.create_task(&task).unwrap();
+            repository
+                .attach_worktree(&WorktreeRecord {
+                    id: worktree_id.clone(),
+                    task_id: task_id.clone(),
+                    path: format!("/tmp/{worktree_id}"),
+                    branch: worktree_id.clone(),
+                    writer_lease_id: None,
+                    archived: false,
+                })
+                .unwrap();
+            repository
+                .dispatch_workflow(&WorkflowDispatch {
+                    run_id: run_id.clone(),
+                    issue_id: format!("issue-window-{index:03}"),
+                    task_id: task_id.clone(),
+                    worktree_id: worktree_id.clone(),
+                    daemon_instance_id: "daemon-test".into(),
+                    budgets: agentterm_core::automation::WorkflowBudgets::default(),
+                    initial_instruction: None,
+                    verification_argv: Vec::new(),
+                    coder_cli: None,
+                    reviewer_cli: None,
+                    child_pid: None,
+                    child_start_ts: None,
+                    now: base_now + index * 40_000,
+                })
+                .unwrap()
+        };
         assert!(dispatched.created, "{run_id}");
     }
     // 206 runs exist; the default limit of 200 hides the first run and
@@ -1990,13 +2006,22 @@ fn list_bot_comms_reports_run_truncation_and_honours_run_filters() {
 
     // A second worktree acquires a newer lease; list_bot_comms orders leases
     // by acquired_at DESC and still applies the run/issue filters.
+    let secondary_task_id = "task-comms-window-secondary";
+    let mut secondary_task = task_template.clone();
+    secondary_task.id = secondary_task_id.into();
+    board
+        .repository
+        .lock()
+        .unwrap()
+        .create_task(&secondary_task)
+        .unwrap();
     board
         .repository
         .lock()
         .unwrap()
         .attach_worktree(&WorktreeRecord {
             id: "worktree-comms-window-b".into(),
-            task_id: "task-comms-window".into(),
+            task_id: secondary_task_id.into(),
             path: "/tmp/comms-window-b".into(),
             branch: "comms-window-b".into(),
             writer_lease_id: None,
@@ -2010,7 +2035,7 @@ fn list_bot_comms_reports_run_truncation_and_honours_run_filters() {
         .dispatch_workflow(&WorkflowDispatch {
             run_id: "run-secondary".into(),
             issue_id: "issue-secondary".into(),
-            task_id: "task-comms-window".into(),
+            task_id: secondary_task_id.into(),
             worktree_id: "worktree-comms-window-b".into(),
             daemon_instance_id: "daemon-test".into(),
             budgets: agentterm_core::automation::WorkflowBudgets::default(),
@@ -2026,7 +2051,7 @@ fn list_bot_comms_reports_run_truncation_and_honours_run_filters() {
     assert!(secondary.created);
 
     let all = board.list_bot_comms(BotCommsQuery::default()).unwrap();
-    assert_eq!(all.leases.len(), 2, "{:?}", all.leases);
+    assert_eq!(all.leases.len(), 207, "{:?}", all.leases);
     assert_eq!(
         all.leases[0].run_id, "run-secondary",
         "newest acquired_at first: {:?}",
@@ -2063,29 +2088,30 @@ fn list_bot_comms_reports_run_truncation_and_honours_run_filters() {
 fn workflow_dispatch_counts_active_runs_beyond_the_bounded_snapshot_window() {
     let (_root, mut board) = board_fixture("dispatch-window");
     board.set_max_concurrent_workers(1);
-    let mut task = new_task("project");
-    task.id = "task-dispatch-window".into();
-    board.repository.lock().unwrap().create_task(&task).unwrap();
-    for worktree_id in ["worktree-dispatch-window", "worktree-dispatch-history"] {
-        board
-            .repository
-            .lock()
-            .unwrap()
+    let task_template = new_task("project");
+    let hidden_task_id = "task-dispatch-window-hidden";
+    let hidden_worktree_id = "worktree-dispatch-window-hidden";
+    let mut hidden_task = task_template.clone();
+    hidden_task.id = hidden_task_id.into();
+    {
+        let repository = board.repository.lock().unwrap();
+        repository.create_task(&hidden_task).unwrap();
+        repository
             .attach_worktree(&WorktreeRecord {
-                id: worktree_id.into(),
-                task_id: "task-dispatch-window".into(),
-                path: format!("/tmp/{worktree_id}"),
-                branch: worktree_id.into(),
+                id: hidden_worktree_id.into(),
+                task_id: hidden_task_id.into(),
+                path: format!("/tmp/{hidden_worktree_id}"),
+                branch: hidden_worktree_id.into(),
                 writer_lease_id: None,
                 archived: false,
             })
             .unwrap();
     }
-    let dispatch_request = |issue_id: &str, worktree_id: &str, now: u64| {
+    let dispatch_request = |issue_id: &str, task_id: &str, worktree_id: &str, now: u64| {
         json!({
             "dispatch": {
                 "issueId": issue_id,
-                "taskId": "task-dispatch-window",
+                "taskId": task_id,
                 "worktreeId": worktree_id,
                 "daemonInstanceId": "daemon-test",
                 "now": now
@@ -2097,50 +2123,63 @@ fn workflow_dispatch_counts_active_runs_beyond_the_bounded_snapshot_window() {
     let hidden = board_request(
         &board,
         protocol::WORKFLOW_DISPATCH,
-        dispatch_request(hidden_issue, "worktree-dispatch-window", base_now),
+        dispatch_request(hidden_issue, hidden_task_id, hidden_worktree_id, base_now),
     );
     assert!(hidden.error.is_none(), "{:?}", hidden.error);
     let hidden_value = hidden.result.unwrap()["value"].clone();
     assert_eq!(hidden_value["created"], true);
     let hidden_run_id = hidden_value["run"]["id"].as_str().unwrap().to_owned();
 
-    // 205 newer finished runs (on a second worktree, so the hidden run keeps
-    // its lease row) push the still-RUNNING run out of the newest-200 window.
+    // 205 newer finished runs on independent task/worktree pairs push the
+    // still-RUNNING hidden run out of the newest-200 window.
     for index in 0..205_u64 {
         let now = base_now + (index + 1) * 40_000;
         let run_id = format!("run-dispatch-history-{index:03}");
-        let dispatched = board
-            .repository
-            .lock()
-            .unwrap()
-            .dispatch_workflow(&WorkflowDispatch {
-                run_id: run_id.clone(),
-                issue_id: format!("issue-dispatch-history-{index:03}"),
-                task_id: "task-dispatch-window".into(),
-                worktree_id: "worktree-dispatch-history".into(),
-                daemon_instance_id: "daemon-test".into(),
-                budgets: agentterm_core::automation::WorkflowBudgets::default(),
-                initial_instruction: None,
-                verification_argv: Vec::new(),
-                coder_cli: None,
-                reviewer_cli: None,
-                child_pid: None,
-                child_start_ts: None,
-                now,
-            })
-            .unwrap();
+        let task_id = format!("task-dispatch-history-{index:03}");
+        let worktree_id = format!("worktree-dispatch-history-{index:03}");
+        let mut task = task_template.clone();
+        task.id = task_id.clone();
+        let dispatched = {
+            let repository = board.repository.lock().unwrap();
+            repository.create_task(&task).unwrap();
+            repository
+                .attach_worktree(&WorktreeRecord {
+                    id: worktree_id.clone(),
+                    task_id: task_id.clone(),
+                    path: format!("/tmp/{worktree_id}"),
+                    branch: worktree_id.clone(),
+                    writer_lease_id: None,
+                    archived: false,
+                })
+                .unwrap();
+            let dispatched = repository
+                .dispatch_workflow(&WorkflowDispatch {
+                    run_id: run_id.clone(),
+                    issue_id: format!("issue-dispatch-history-{index:03}"),
+                    task_id: task_id.clone(),
+                    worktree_id: worktree_id.clone(),
+                    daemon_instance_id: "daemon-test".into(),
+                    budgets: agentterm_core::automation::WorkflowBudgets::default(),
+                    initial_instruction: None,
+                    verification_argv: Vec::new(),
+                    coder_cli: None,
+                    reviewer_cli: None,
+                    child_pid: None,
+                    child_start_ts: None,
+                    now,
+                })
+                .unwrap();
+            repository
+                .pause_workflow(
+                    &run_id,
+                    dispatched.lease.lease_epoch,
+                    "DISPATCH_TEST_HISTORY",
+                    now,
+                )
+                .unwrap();
+            dispatched
+        };
         assert!(dispatched.created, "{run_id}");
-        board
-            .repository
-            .lock()
-            .unwrap()
-            .pause_workflow(
-                &run_id,
-                dispatched.lease.lease_epoch,
-                "DISPATCH_TEST_HISTORY",
-                now,
-            )
-            .unwrap();
     }
 
     let window = board.list_bot_comms(BotCommsQuery::default()).unwrap();
@@ -2170,12 +2209,31 @@ fn workflow_dispatch_counts_active_runs_beyond_the_bounded_snapshot_window() {
 
     // The hidden RUNNING run still counts toward max_concurrent_workers (1),
     // although the bounded snapshot reports zero running runs.
+    let capped_task_id = "task-dispatch-capped";
+    let capped_worktree_id = "worktree-dispatch-capped";
+    let mut capped_task = task_template.clone();
+    capped_task.id = capped_task_id.into();
+    {
+        let repository = board.repository.lock().unwrap();
+        repository.create_task(&capped_task).unwrap();
+        repository
+            .attach_worktree(&WorktreeRecord {
+                id: capped_worktree_id.into(),
+                task_id: capped_task_id.into(),
+                path: format!("/tmp/{capped_worktree_id}"),
+                branch: capped_worktree_id.into(),
+                writer_lease_id: None,
+                archived: false,
+            })
+            .unwrap();
+    }
     let capped = board_request(
         &board,
         protocol::WORKFLOW_DISPATCH,
         dispatch_request(
             "issue-dispatch-new",
-            "worktree-dispatch-history",
+            capped_task_id,
+            capped_worktree_id,
             base_now + 206 * 40_000,
         ),
     );
@@ -2186,30 +2244,46 @@ fn workflow_dispatch_counts_active_runs_beyond_the_bounded_snapshot_window() {
             .code,
         protocol::ERR_LIMIT_EXCEEDED
     );
+    // Admit a second main slot before creating the visible active task via RPC.
+    board.set_max_concurrent_workers(2);
 
     // A visible RUNNING run brings the bounded snapshot to its cap, while the
     // same-issue active run is still only visible to the full-store counts.
-    let visible = board
+    let visible_task_id = "task-dispatch-visible";
+    let visible_worktree_id = "worktree-dispatch-visible";
+    let mut visible_task = task_template.clone();
+    visible_task.id = visible_task_id.into();
+    board
         .repository
         .lock()
         .unwrap()
-        .dispatch_workflow(&WorkflowDispatch {
-            run_id: "run-dispatch-visible".into(),
-            issue_id: "issue-dispatch-visible".into(),
-            task_id: "task-dispatch-window".into(),
-            worktree_id: "worktree-dispatch-history".into(),
-            daemon_instance_id: "daemon-test".into(),
-            budgets: agentterm_core::automation::WorkflowBudgets::default(),
-            initial_instruction: None,
-            verification_argv: Vec::new(),
-            coder_cli: None,
-            reviewer_cli: None,
-            child_pid: None,
-            child_start_ts: None,
-            now: base_now + 207 * 40_000,
+        .create_task(&visible_task)
+        .unwrap();
+    board
+        .repository
+        .lock()
+        .unwrap()
+        .attach_worktree(&WorktreeRecord {
+            id: visible_worktree_id.into(),
+            task_id: visible_task_id.into(),
+            path: format!("/tmp/{visible_worktree_id}"),
+            branch: visible_worktree_id.into(),
+            writer_lease_id: None,
+            archived: false,
         })
         .unwrap();
-    assert!(visible.created);
+    let visible = board_request(
+        &board,
+        protocol::WORKFLOW_DISPATCH,
+        dispatch_request(
+            "issue-dispatch-visible",
+            visible_task_id,
+            visible_worktree_id,
+            base_now + 207 * 40_000,
+        ),
+    );
+    assert!(visible.error.is_none(), "{:?}", visible.error);
+    assert_eq!(visible.result.unwrap()["value"]["created"], true);
     let window = board.list_bot_comms(BotCommsQuery::default()).unwrap();
     assert_eq!(window.runs.len(), 200);
     assert!(window.runs.iter().all(|run| run.id != hidden_run_id));
@@ -2239,7 +2313,8 @@ fn workflow_dispatch_counts_active_runs_beyond_the_bounded_snapshot_window() {
         protocol::WORKFLOW_DISPATCH,
         dispatch_request(
             hidden_issue,
-            "worktree-dispatch-window",
+            hidden_task_id,
+            hidden_worktree_id,
             base_now + 208 * 40_000,
         ),
     );
@@ -2267,7 +2342,8 @@ fn workflow_dispatch_counts_active_runs_beyond_the_bounded_snapshot_window() {
         protocol::WORKFLOW_DISPATCH,
         dispatch_request(
             "issue-dispatch-visible",
-            "worktree-dispatch-history",
+            visible_task_id,
+            visible_worktree_id,
             base_now + 209 * 40_000,
         ),
     );
@@ -2304,7 +2380,7 @@ fn daemon_dispatch_rejects_a_reserved_legacy_task() {
         protocol::WORKFLOW_DISPATCH,
         json!({"dispatch":{"issueId":task.id,"taskId":task.id,"worktreeId":"worktree"}}),
     );
-    assert_eq!(rejected.error.unwrap().code, "CONFLICT");
+    assert_eq!(rejected.error.unwrap().code, protocol::ERR_LIMIT_EXCEEDED);
     assert!(
         board
             .list_bot_comms(BotCommsQuery::default())
@@ -2319,17 +2395,33 @@ fn daemon_dispatch_rejects_a_reserved_legacy_task() {
 fn workflow_dispatch_limit_rejection_leaves_no_run_lease_or_revision_delta() {
     let (_root, mut board) = board_fixture("dispatch-limit-rpc");
     board.set_max_concurrent_workers(1);
-    let mut task = new_task("project");
-    task.id = "task-dispatch-limit".into();
-    board.repository.lock().unwrap().create_task(&task).unwrap();
-    for worktree_id in ["worktree-dispatch-limit-a", "worktree-dispatch-limit-b"] {
+    let mut first_task = new_task("project");
+    first_task.id = "task-dispatch-limit-a".into();
+    let mut second_task = new_task("project");
+    second_task.id = "task-dispatch-limit-b".into();
+    board
+        .repository
+        .lock()
+        .unwrap()
+        .create_task(&first_task)
+        .unwrap();
+    board
+        .repository
+        .lock()
+        .unwrap()
+        .create_task(&second_task)
+        .unwrap();
+    for (task_id, worktree_id) in [
+        ("task-dispatch-limit-a", "worktree-dispatch-limit-a"),
+        ("task-dispatch-limit-b", "worktree-dispatch-limit-b"),
+    ] {
         board
             .repository
             .lock()
             .unwrap()
             .attach_worktree(&WorktreeRecord {
                 id: worktree_id.into(),
-                task_id: "task-dispatch-limit".into(),
+                task_id: task_id.into(),
                 path: format!("/tmp/{worktree_id}"),
                 branch: worktree_id.into(),
                 writer_lease_id: None,
@@ -2337,11 +2429,11 @@ fn workflow_dispatch_limit_rejection_leaves_no_run_lease_or_revision_delta() {
             })
             .unwrap();
     }
-    let dispatch = |issue: &str, worktree: &str, now: u64| {
+    let dispatch = |issue: &str, task: &str, worktree: &str, now: u64| {
         json!({
             "dispatch": {
                 "issueId": issue,
-                "taskId": "task-dispatch-limit",
+                "taskId": task,
                 "worktreeId": worktree,
                 "daemonInstanceId": "daemon-test",
                 "now": now
@@ -2352,7 +2444,12 @@ fn workflow_dispatch_limit_rejection_leaves_no_run_lease_or_revision_delta() {
     let first = board_request(
         &board,
         protocol::WORKFLOW_DISPATCH,
-        dispatch("issue-limit-a", "worktree-dispatch-limit-a", base_now),
+        dispatch(
+            "issue-limit-a",
+            "task-dispatch-limit-a",
+            "worktree-dispatch-limit-a",
+            base_now,
+        ),
     );
     assert!(first.error.is_none(), "{:?}", first.error);
     let before = board.list_bot_comms(BotCommsQuery::default()).unwrap();
@@ -2361,6 +2458,7 @@ fn workflow_dispatch_limit_rejection_leaves_no_run_lease_or_revision_delta() {
         protocol::WORKFLOW_DISPATCH,
         dispatch(
             "issue-limit-b",
+            "task-dispatch-limit-b",
             "worktree-dispatch-limit-b",
             base_now + 1_000,
         ),
@@ -2394,6 +2492,7 @@ fn workflow_dispatch_limit_rejection_leaves_no_run_lease_or_revision_delta() {
         protocol::WORKFLOW_DISPATCH,
         dispatch(
             "issue-limit-a",
+            "task-dispatch-limit-a",
             "worktree-dispatch-limit-a",
             base_now + 2_000,
         ),
@@ -3879,29 +3978,28 @@ fn closing_and_reopening_a_client_keeps_the_daemon_session_snapshot() {
 #[test]
 fn bot_comms_list_filters_active_runs_and_worktrees_over_the_wire() {
     let (root, board) = board_fixture("bot-comms-run-filter-rpc");
-    let mut task = new_task("project");
-    task.id = "task-bot-comms-filter".into();
-    board.repository.lock().unwrap().create_task(&task).unwrap();
-    for worktree_id in [
-        "worktree-filter-a",
-        "worktree-filter-b",
-        "worktree-filter-c",
-    ] {
+    let task_template = new_task("project");
+    for suffix in ["a", "b", "c"] {
+        let task_id = format!("task-bot-comms-filter-{suffix}");
+        let worktree_id = format!("worktree-filter-{suffix}");
+        let mut task = task_template.clone();
+        task.id = task_id.clone();
+        board.repository.lock().unwrap().create_task(&task).unwrap();
         board
             .repository
             .lock()
             .unwrap()
             .attach_worktree(&WorktreeRecord {
-                id: worktree_id.into(),
-                task_id: "task-bot-comms-filter".into(),
-                path: root.join(worktree_id).to_string_lossy().into_owned(),
-                branch: worktree_id.into(),
+                id: worktree_id.clone(),
+                task_id,
+                path: root.join(&worktree_id).to_string_lossy().into_owned(),
+                branch: worktree_id,
                 writer_lease_id: None,
                 archived: false,
             })
             .unwrap();
     }
-    let dispatch = |issue_id: &str, worktree_id: &str, now: u64| {
+    let dispatch = |issue_id: &str, task_id: &str, worktree_id: &str, now: u64| {
         board
             .repository
             .lock()
@@ -3909,7 +4007,7 @@ fn bot_comms_list_filters_active_runs_and_worktrees_over_the_wire() {
             .dispatch_workflow(&WorkflowDispatch {
                 run_id: String::new(),
                 issue_id: issue_id.into(),
-                task_id: "task-bot-comms-filter".into(),
+                task_id: task_id.into(),
                 worktree_id: worktree_id.into(),
                 daemon_instance_id: "daemon-test".into(),
                 budgets: agentterm_core::automation::WorkflowBudgets::default(),
@@ -3923,9 +4021,24 @@ fn bot_comms_list_filters_active_runs_and_worktrees_over_the_wire() {
             })
             .unwrap()
     };
-    let older_active = dispatch("issue-filter-a", "worktree-filter-a", 1_000);
-    let newer_active = dispatch("issue-filter-b", "worktree-filter-b", 1_100);
-    let newer_paused = dispatch("issue-filter-c", "worktree-filter-c", 2_000);
+    let older_active = dispatch(
+        "issue-filter-a",
+        "task-bot-comms-filter-a",
+        "worktree-filter-a",
+        1_000,
+    );
+    let newer_active = dispatch(
+        "issue-filter-b",
+        "task-bot-comms-filter-b",
+        "worktree-filter-b",
+        1_100,
+    );
+    let newer_paused = dispatch(
+        "issue-filter-c",
+        "task-bot-comms-filter-c",
+        "worktree-filter-c",
+        2_000,
+    );
     board
         .repository
         .lock()
@@ -3997,5 +4110,946 @@ fn bot_comms_list_filters_active_runs_and_worktrees_over_the_wire() {
         scoped_leases[0]["runId"].as_str(),
         Some(older_active.run.id.as_str())
     );
+    board.shutdown();
+}
+
+fn exited_workflow_owner() -> String {
+    let mut command = if cfg!(windows) {
+        let mut command = Command::new("cmd");
+        command.args(["/C", "exit", "0"]);
+        command
+    } else {
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "exit 0"]);
+        command
+    };
+    let mut child = command.spawn().unwrap();
+    let pid = child.id();
+    assert!(child.wait().unwrap().success());
+    let owner = format!("{pid}-1");
+    assert!(agentterm_core::task_ledger::owner_has_exited(&owner));
+    owner
+}
+
+fn workflow_crash_fixture(label: &str) -> (PathBuf, BoardService, String, String) {
+    let (root, board) = board_fixture(label);
+    let project_id = temp_board_project(&format!("{label}-project"))
+        .to_string_lossy()
+        .into_owned();
+    let task_id = format!("task-{label}");
+    let mut task = new_task(&project_id);
+    task.id = task_id.clone();
+    board.repository.lock().unwrap().create_task(&task).unwrap();
+    board
+        .repository
+        .lock()
+        .unwrap()
+        .attach_worktree(&WorktreeRecord {
+            id: format!("worktree-{label}"),
+            task_id: task_id.clone(),
+            path: root.join("worktree").to_string_lossy().into_owned(),
+            branch: format!("branch-{label}"),
+            writer_lease_id: None,
+            archived: false,
+        })
+        .unwrap();
+    (root, board, project_id, task_id)
+}
+
+fn workflow_crash_dispatch(
+    task_id: &str,
+    worktree_id: &str,
+    issue_id: &str,
+    now: u64,
+) -> WorkflowDispatch {
+    WorkflowDispatch {
+        run_id: agentterm_core::automation::workflow_default_run_id(issue_id, now),
+        issue_id: issue_id.into(),
+        task_id: task_id.into(),
+        worktree_id: worktree_id.into(),
+        daemon_instance_id: "dead-daemon".into(),
+        budgets: agentterm_core::automation::WorkflowBudgets::default(),
+        initial_instruction: None,
+        verification_argv: Vec::new(),
+        coder_cli: None,
+        reviewer_cli: None,
+        child_pid: None,
+        child_start_ts: None,
+        now,
+    }
+}
+
+fn seed_workflow_queue(
+    board: &BoardService,
+    ledger: &agentterm_core::task_ledger::Ledger,
+    project_id: &str,
+    dispatch: &WorkflowDispatch,
+) -> (i64, String) {
+    let sequence = board
+        .repository
+        .lock()
+        .unwrap()
+        .enqueue_workflow(dispatch)
+        .unwrap()[0]
+        .sequence;
+    let request_id = agentterm_core::automation::workflow_queue_request_id(dispatch).unwrap();
+    ledger
+        .enqueue_with_source(
+            &dispatch.task_id,
+            project_id,
+            &request_id,
+            &format!("workflow:{}", dispatch.issue_id),
+            None,
+        )
+        .unwrap();
+    (sequence, request_id)
+}
+
+fn save_workflow_intent(
+    board: &BoardService,
+    intent: &agentterm_core::automation::WorkflowMainIntent,
+) {
+    board
+        .repository
+        .lock()
+        .unwrap()
+        .save_workflow_main_intent(intent, super::now_millis())
+        .unwrap();
+}
+
+#[test]
+fn workflow_claim_intent_before_ledger_claim_is_cleaned_idempotently() {
+    let (root, board, project_id, task_id) = workflow_crash_fixture("claim-intent-only-recovery");
+    let ledger =
+        agentterm_core::task_ledger::Ledger::at(&root.join("agentterm-main-task-ledger.log"))
+            .unwrap();
+    let before = ledger.queue_snapshot().unwrap();
+    let intent = agentterm_core::automation::WorkflowMainIntent {
+        task_id,
+        kind: agentterm_core::automation::WORKFLOW_MAIN_INTENT_CLAIM.into(),
+        project_id,
+        owner_id: exited_workflow_owner(),
+        min_generation: before.generation + 1,
+        generation: None,
+        request_id: None,
+        sequence: None,
+        dispatch_json: None,
+    };
+    save_workflow_intent(&board, &intent);
+
+    board.reconcile_workflow_state_locked().unwrap();
+    assert!(
+        board
+            .repository
+            .lock()
+            .unwrap()
+            .workflow_main_intent(&intent.task_id)
+            .unwrap()
+            .is_none()
+    );
+    assert!(ledger.queue_snapshot().unwrap().active_tasks.is_empty());
+
+    board.reconcile_workflow_state_locked().unwrap();
+    assert!(ledger.queue_snapshot().unwrap().active_tasks.is_empty());
+    board.shutdown();
+}
+
+#[test]
+fn workflow_task_reconcile_recovers_its_own_stale_claim_intent() {
+    let (root, board, project_id, task_id) = workflow_crash_fixture("claim-current-owner-recovery");
+    let ledger =
+        agentterm_core::task_ledger::Ledger::at(&root.join("agentterm-main-task-ledger.log"))
+            .unwrap();
+    let owner = board.workflow_owner_id.clone();
+    let claimed = ledger.claim(&task_id, &project_id, &owner).unwrap();
+    let generation = claimed.generation;
+    save_workflow_intent(
+        &board,
+        &agentterm_core::automation::WorkflowMainIntent {
+            task_id: task_id.clone(),
+            kind: agentterm_core::automation::WORKFLOW_MAIN_INTENT_CLAIM.into(),
+            project_id,
+            owner_id: owner,
+            min_generation: generation,
+            generation: Some(generation),
+            request_id: None,
+            sequence: None,
+            dispatch_json: None,
+        },
+    );
+
+    board.reconcile_workflow_task_slot(&task_id).unwrap();
+    assert!(ledger.queue_snapshot().unwrap().active_tasks.is_empty());
+    assert!(
+        board
+            .repository
+            .lock()
+            .unwrap()
+            .workflow_main_intent(&task_id)
+            .unwrap()
+            .is_none()
+    );
+    board.shutdown();
+}
+
+#[test]
+fn workflow_claim_intent_after_ledger_claim_cancels_an_exited_reservation() {
+    let (root, board, project_id, task_id) = workflow_crash_fixture("claim-ledger-only-recovery");
+    let ledger =
+        agentterm_core::task_ledger::Ledger::at(&root.join("agentterm-main-task-ledger.log"))
+            .unwrap();
+    let owner = exited_workflow_owner();
+    let claimed = ledger.claim(&task_id, &project_id, &owner).unwrap();
+    let generation = claimed.generation;
+    save_workflow_intent(
+        &board,
+        &agentterm_core::automation::WorkflowMainIntent {
+            task_id: task_id.clone(),
+            kind: agentterm_core::automation::WORKFLOW_MAIN_INTENT_CLAIM.into(),
+            project_id: project_id.clone(),
+            owner_id: owner.clone(),
+            min_generation: generation,
+            generation: None,
+            request_id: None,
+            sequence: None,
+            dispatch_json: None,
+        },
+    );
+    board
+        .repository
+        .lock()
+        .unwrap()
+        .save_workflow_main_slot(
+            &agentterm_core::automation::WorkflowMainSlot {
+                task_id: task_id.clone(),
+                project_id,
+                owner_id: owner,
+                generation,
+            },
+            super::now_millis(),
+        )
+        .unwrap();
+
+    board.reconcile_workflow_state_locked().unwrap();
+    assert!(ledger.queue_snapshot().unwrap().active_tasks.is_empty());
+    assert!(
+        board
+            .repository
+            .lock()
+            .unwrap()
+            .workflow_main_slot(&task_id)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        board
+            .repository
+            .lock()
+            .unwrap()
+            .workflow_main_intent(&task_id)
+            .unwrap()
+            .is_none()
+    );
+    board.shutdown();
+}
+
+#[test]
+fn workflow_claim_intent_after_sqlite_run_rebinds_the_exited_slot() {
+    let (root, board, project_id, task_id) = workflow_crash_fixture("claim-sqlite-only-recovery");
+    let ledger =
+        agentterm_core::task_ledger::Ledger::at(&root.join("agentterm-main-task-ledger.log"))
+            .unwrap();
+    let owner = exited_workflow_owner();
+    let claimed = ledger.claim(&task_id, &project_id, &owner).unwrap();
+    let generation = claimed.generation;
+    let dispatch = workflow_crash_dispatch(
+        &task_id,
+        "worktree-claim-sqlite-only-recovery",
+        "issue-claim-sqlite-only-recovery",
+        super::now_millis(),
+    );
+    board
+        .repository
+        .lock()
+        .unwrap()
+        .dispatch_workflow_with_main_ledger_admission(&dispatch)
+        .unwrap();
+    save_workflow_intent(
+        &board,
+        &agentterm_core::automation::WorkflowMainIntent {
+            task_id: task_id.clone(),
+            kind: agentterm_core::automation::WORKFLOW_MAIN_INTENT_CLAIM.into(),
+            project_id: project_id.clone(),
+            owner_id: owner,
+            min_generation: generation,
+            generation: Some(generation),
+            request_id: None,
+            sequence: None,
+            dispatch_json: None,
+        },
+    );
+
+    board.reconcile_workflow_state_locked().unwrap();
+    let snapshot = ledger.queue_snapshot().unwrap();
+    let active = snapshot.active_tasks.first().unwrap();
+    assert_eq!(active.generation, generation);
+    assert_eq!(active.task.owner_id, board.workflow_owner_id);
+    assert_eq!(
+        active.task.phase,
+        agentterm_core::task_ledger::Phase::RecoveredReserved
+    );
+    let mapping = board
+        .repository
+        .lock()
+        .unwrap()
+        .workflow_main_slot(&task_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(mapping.owner_id, board.workflow_owner_id);
+    assert!(
+        board
+            .repository
+            .lock()
+            .unwrap()
+            .workflow_run_exists(&dispatch.run_id)
+            .unwrap()
+    );
+    assert!(
+        board
+            .repository
+            .lock()
+            .unwrap()
+            .workflow_main_intent(&task_id)
+            .unwrap()
+            .is_none()
+    );
+    board.shutdown();
+}
+
+#[test]
+fn workflow_promote_intent_before_ledger_promotion_keeps_the_queue_entry() {
+    let (root, board, project_id, task_id) = workflow_crash_fixture("promote-intent-only-recovery");
+    let ledger =
+        agentterm_core::task_ledger::Ledger::at(&root.join("agentterm-main-task-ledger.log"))
+            .unwrap();
+    let dispatch = workflow_crash_dispatch(
+        &task_id,
+        "worktree-promote-intent-only-recovery",
+        "issue-promote-intent-only-recovery",
+        super::now_millis(),
+    );
+    let (sequence, request_id) = seed_workflow_queue(&board, &ledger, &project_id, &dispatch);
+    let before = ledger.queue_snapshot().unwrap();
+    save_workflow_intent(
+        &board,
+        &agentterm_core::automation::WorkflowMainIntent {
+            task_id,
+            kind: agentterm_core::automation::WORKFLOW_MAIN_INTENT_PROMOTE.into(),
+            project_id,
+            owner_id: exited_workflow_owner(),
+            min_generation: before.generation + 1,
+            generation: None,
+            request_id: Some(request_id.clone()),
+            sequence: Some(sequence),
+            dispatch_json: Some(serde_json::to_string(&dispatch).unwrap()),
+        },
+    );
+
+    board.reconcile_workflow_state_locked().unwrap();
+    let snapshot = ledger.queue_snapshot().unwrap();
+    assert!(snapshot.active_tasks.is_empty());
+    assert_eq!(snapshot.queue.len(), 1);
+    assert_eq!(snapshot.queue[0].request_id, request_id);
+    assert_eq!(board.workflow_queue_projections().unwrap().len(), 1);
+    assert!(
+        board
+            .repository
+            .lock()
+            .unwrap()
+            .workflow_main_intent(&dispatch.task_id)
+            .unwrap()
+            .is_none()
+    );
+    board.shutdown();
+}
+
+#[test]
+fn workflow_promote_intent_recovers_after_ledger_promotion_before_sqlite_run() {
+    let (root, board, project_id, task_id) = workflow_crash_fixture("promote-ledger-only-recovery");
+    let ledger =
+        agentterm_core::task_ledger::Ledger::at(&root.join("agentterm-main-task-ledger.log"))
+            .unwrap();
+    let dispatch = workflow_crash_dispatch(
+        &task_id,
+        "worktree-promote-ledger-only-recovery",
+        "issue-promote-ledger-only-recovery",
+        super::now_millis(),
+    );
+    let (sequence, request_id) = seed_workflow_queue(&board, &ledger, &project_id, &dispatch);
+    let before = ledger.queue_snapshot().unwrap();
+    let min_generation = before.generation + 1;
+    let promoted = ledger
+        .promote_next(
+            &exited_workflow_owner(),
+            before.revision,
+            &before.queue[0],
+            |_, _| Ok(()),
+        )
+        .unwrap();
+    let active = promoted.active_tasks.first().unwrap();
+    assert_eq!(active.generation, min_generation);
+    save_workflow_intent(
+        &board,
+        &agentterm_core::automation::WorkflowMainIntent {
+            task_id: task_id.clone(),
+            kind: agentterm_core::automation::WORKFLOW_MAIN_INTENT_PROMOTE.into(),
+            project_id: project_id.clone(),
+            owner_id: active.task.owner_id.clone(),
+            min_generation,
+            generation: None,
+            request_id: Some(request_id),
+            sequence: Some(sequence),
+            dispatch_json: Some(serde_json::to_string(&dispatch).unwrap()),
+        },
+    );
+
+    board.reconcile_workflow_state_locked().unwrap();
+    let snapshot = ledger.queue_snapshot().unwrap();
+    let active = snapshot.active_tasks.first().unwrap();
+    assert_eq!(active.task.owner_id, board.workflow_owner_id);
+    assert_eq!(
+        active.task.phase,
+        agentterm_core::task_ledger::Phase::RecoveredReserved
+    );
+    assert!(snapshot.queue.is_empty());
+    assert!(
+        board
+            .repository
+            .lock()
+            .unwrap()
+            .workflow_run_exists(&dispatch.run_id)
+            .unwrap()
+    );
+    assert!(board.workflow_queue_projections().unwrap().is_empty());
+    assert!(
+        board
+            .repository
+            .lock()
+            .unwrap()
+            .workflow_main_intent(&task_id)
+            .unwrap()
+            .is_none()
+    );
+    board.shutdown();
+}
+
+#[test]
+fn workflow_promote_intent_after_sqlite_run_removes_the_remaining_projection() {
+    let (root, board, project_id, task_id) = workflow_crash_fixture("promote-sqlite-run-recovery");
+    let ledger =
+        agentterm_core::task_ledger::Ledger::at(&root.join("agentterm-main-task-ledger.log"))
+            .unwrap();
+    let dispatch = workflow_crash_dispatch(
+        &task_id,
+        "worktree-promote-sqlite-run-recovery",
+        "issue-promote-sqlite-run-recovery",
+        super::now_millis(),
+    );
+    let (sequence, request_id) = seed_workflow_queue(&board, &ledger, &project_id, &dispatch);
+    let before = ledger.queue_snapshot().unwrap();
+    let min_generation = before.generation + 1;
+    let owner = exited_workflow_owner();
+    let promoted = ledger
+        .promote_next(&owner, before.revision, &before.queue[0], |_, _| Ok(()))
+        .unwrap();
+    let generation = promoted.active_tasks[0].generation;
+    board
+        .repository
+        .lock()
+        .unwrap()
+        .promote_workflow_with_main_ledger_admission(&dispatch, sequence)
+        .unwrap();
+    board
+        .repository
+        .lock()
+        .unwrap()
+        .save_workflow_main_slot(
+            &agentterm_core::automation::WorkflowMainSlot {
+                task_id: task_id.clone(),
+                project_id: project_id.clone(),
+                owner_id: owner.clone(),
+                generation,
+            },
+            super::now_millis(),
+        )
+        .unwrap();
+    save_workflow_intent(
+        &board,
+        &agentterm_core::automation::WorkflowMainIntent {
+            task_id: task_id.clone(),
+            kind: agentterm_core::automation::WORKFLOW_MAIN_INTENT_PROMOTE.into(),
+            project_id,
+            owner_id: owner,
+            min_generation,
+            generation: Some(generation),
+            request_id: Some(request_id),
+            sequence: Some(sequence),
+            dispatch_json: Some(serde_json::to_string(&dispatch).unwrap()),
+        },
+    );
+
+    board.reconcile_workflow_state_locked().unwrap();
+    let snapshot = ledger.queue_snapshot().unwrap();
+    let active = snapshot.active_tasks.first().unwrap();
+    assert_eq!(active.generation, generation);
+    assert_eq!(active.task.owner_id, board.workflow_owner_id);
+    assert!(
+        board
+            .repository
+            .lock()
+            .unwrap()
+            .workflow_run_exists(&dispatch.run_id)
+            .unwrap()
+    );
+    assert!(board.workflow_queue_projections().unwrap().is_empty());
+    let mapping = board
+        .repository
+        .lock()
+        .unwrap()
+        .workflow_main_slot(&task_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(mapping.owner_id, board.workflow_owner_id);
+    assert!(
+        board
+            .repository
+            .lock()
+            .unwrap()
+            .workflow_main_intent(&task_id)
+            .unwrap()
+            .is_none()
+    );
+    board.shutdown();
+}
+
+#[test]
+fn workflow_promote_intent_is_removed_after_projection_and_run_are_already_consumed() {
+    let (root, board, project_id, task_id) =
+        workflow_crash_fixture("promote-consumed-projection-recovery");
+    let ledger =
+        agentterm_core::task_ledger::Ledger::at(&root.join("agentterm-main-task-ledger.log"))
+            .unwrap();
+    let dispatch = workflow_crash_dispatch(
+        &task_id,
+        "worktree-promote-consumed-projection-recovery",
+        "issue-promote-consumed-projection-recovery",
+        super::now_millis(),
+    );
+    let (sequence, request_id) = seed_workflow_queue(&board, &ledger, &project_id, &dispatch);
+    let before = ledger.queue_snapshot().unwrap();
+    let min_generation = before.generation + 1;
+    let owner = exited_workflow_owner();
+    let promoted = ledger
+        .promote_next(&owner, before.revision, &before.queue[0], |_, _| Ok(()))
+        .unwrap();
+    let generation = promoted.active_tasks[0].generation;
+    board
+        .repository
+        .lock()
+        .unwrap()
+        .promote_workflow_with_main_ledger_admission(&dispatch, sequence)
+        .unwrap();
+    assert!(
+        board
+            .remove_workflow_queue_projection_if_present(&task_id, sequence)
+            .unwrap()
+    );
+    save_workflow_intent(
+        &board,
+        &agentterm_core::automation::WorkflowMainIntent {
+            task_id: task_id.clone(),
+            kind: agentterm_core::automation::WORKFLOW_MAIN_INTENT_PROMOTE.into(),
+            project_id,
+            owner_id: owner,
+            min_generation,
+            generation: Some(generation),
+            request_id: Some(request_id),
+            sequence: Some(sequence),
+            dispatch_json: Some(serde_json::to_string(&dispatch).unwrap()),
+        },
+    );
+
+    board.reconcile_workflow_state_locked().unwrap();
+    assert!(
+        board
+            .repository
+            .lock()
+            .unwrap()
+            .workflow_run_exists(&dispatch.run_id)
+            .unwrap()
+    );
+    assert!(board.workflow_queue_projections().unwrap().is_empty());
+    assert!(
+        board
+            .repository
+            .lock()
+            .unwrap()
+            .workflow_main_intent(&task_id)
+            .unwrap()
+            .is_none()
+    );
+    let snapshot = ledger.queue_snapshot().unwrap();
+    assert_eq!(
+        snapshot.active_tasks[0].task.owner_id,
+        board.workflow_owner_id
+    );
+    board.shutdown();
+}
+
+#[test]
+fn workflow_promote_accepts_preview_derived_worktree_for_empty_queue_entry() {
+    let label = "promote-derived-worktree";
+    let (_root, board, _project_id, task_id) = workflow_crash_fixture(label);
+    let queued = workflow_crash_dispatch(&task_id, "", "issue-promote-derived-worktree", 1_000);
+    let original_request_id =
+        agentterm_core::automation::workflow_queue_request_id(&queued).unwrap();
+    let sequence = board.enqueue_workflow(queued.clone()).unwrap()[0].sequence;
+    let ledger = board.main_task_ledger().unwrap();
+    assert_eq!(
+        ledger.queue_snapshot().unwrap().queue[0].request_id,
+        original_request_id
+    );
+
+    let mut bound = queued;
+    bound.worktree_id = format!("worktree-{label}");
+    bound.run_id = "remote-promote-derived-run".into();
+    bound.daemon_instance_id = "daemon-test".into();
+    bound.now = 2_000;
+    let result = board.promote_workflow(bound.clone(), sequence).unwrap();
+    assert!(result.created);
+    assert_eq!(result.run.id, bound.run_id);
+    assert_eq!(
+        result.run.worktree_id.as_deref(),
+        Some(bound.worktree_id.as_str())
+    );
+    assert!(ledger.queue_snapshot().unwrap().queue.is_empty());
+    assert!(board.workflow_queue_projections().unwrap().is_empty());
+    assert!(
+        board
+            .repository
+            .lock()
+            .unwrap()
+            .workflow_main_intent(&task_id)
+            .unwrap()
+            .is_none()
+    );
+    board.shutdown();
+}
+
+#[test]
+fn workflow_promote_rejects_rebinding_explicit_worktree_or_changed_params() {
+    let label = "promote-explicit-binding";
+    let (_root, board, _project_id, task_id) = workflow_crash_fixture(label);
+    let original = workflow_crash_dispatch(
+        &task_id,
+        &format!("worktree-{label}"),
+        "issue-promote-explicit-binding",
+        1_000,
+    );
+    let sequence = board.enqueue_workflow(original.clone()).unwrap()[0].sequence;
+    let ledger = board.main_task_ledger().unwrap();
+
+    let mut rebound = original.clone();
+    rebound.worktree_id = format!("worktree-{label}-rebound");
+    rebound.run_id = "remote-rebound-run".into();
+    rebound.daemon_instance_id = "daemon-test".into();
+    rebound.now = 2_000;
+    let error = board.promote_workflow(rebound, sequence).unwrap_err();
+    assert_eq!(error.code, "CONFLICT");
+    assert_eq!(ledger.queue_snapshot().unwrap().queue.len(), 1);
+    assert!(ledger.queue_snapshot().unwrap().active_tasks.is_empty());
+
+    let mut changed = original;
+    changed.budgets.max_loops += 1;
+    changed.run_id = "remote-changed-run".into();
+    changed.daemon_instance_id = "daemon-test".into();
+    changed.now = 2_000;
+    let error = board.promote_workflow(changed, sequence).unwrap_err();
+    assert_eq!(error.code, "CONFLICT");
+    assert_eq!(ledger.queue_snapshot().unwrap().queue.len(), 1);
+    assert!(ledger.queue_snapshot().unwrap().active_tasks.is_empty());
+    board.shutdown();
+}
+
+#[test]
+fn workflow_promote_intent_recovers_with_preview_derived_worktree() {
+    let label = "promote-derived-intent-recovery";
+    let (root, board, project_id, task_id) = workflow_crash_fixture(label);
+    let ledger =
+        agentterm_core::task_ledger::Ledger::at(&root.join("agentterm-main-task-ledger.log"))
+            .unwrap();
+    let queued =
+        workflow_crash_dispatch(&task_id, "", "issue-promote-derived-intent-recovery", 1_000);
+    let (sequence, request_id) = seed_workflow_queue(&board, &ledger, &project_id, &queued);
+    let before = ledger.queue_snapshot().unwrap();
+    let min_generation = before.generation + 1;
+    let owner = exited_workflow_owner();
+    let promoted = ledger
+        .promote_next(&owner, before.revision, &before.queue[0], |_, _| Ok(()))
+        .unwrap();
+    let active = promoted.active_tasks.first().unwrap();
+    assert_eq!(active.generation, min_generation);
+
+    let mut dispatch = queued;
+    dispatch.worktree_id = format!("worktree-{label}");
+    dispatch.run_id = "remote-derived-recovery-run".into();
+    dispatch.daemon_instance_id = "daemon-test".into();
+    dispatch.now = 2_000;
+    save_workflow_intent(
+        &board,
+        &agentterm_core::automation::WorkflowMainIntent {
+            task_id: task_id.clone(),
+            kind: agentterm_core::automation::WORKFLOW_MAIN_INTENT_PROMOTE.into(),
+            project_id,
+            owner_id: active.task.owner_id.clone(),
+            min_generation,
+            generation: None,
+            request_id: Some(request_id),
+            sequence: Some(sequence),
+            dispatch_json: Some(serde_json::to_string(&dispatch).unwrap()),
+        },
+    );
+
+    board.reconcile_workflow_state_locked().unwrap();
+    let snapshot = ledger.queue_snapshot().unwrap();
+    assert!(snapshot.queue.is_empty());
+    assert_eq!(
+        snapshot.active_tasks.first().unwrap().task.owner_id,
+        board.workflow_owner_id
+    );
+    assert!(
+        board
+            .repository
+            .lock()
+            .unwrap()
+            .workflow_run_exists(&dispatch.run_id)
+            .unwrap()
+    );
+    assert!(board.workflow_queue_projections().unwrap().is_empty());
+    assert!(
+        board
+            .repository
+            .lock()
+            .unwrap()
+            .workflow_main_intent(&task_id)
+            .unwrap()
+            .is_none()
+    );
+    board.shutdown();
+}
+
+#[test]
+fn workflow_intent_recovery_fails_closed_for_a_live_other_owner() {
+    let (root, board, project_id, task_id) = workflow_crash_fixture("intent-recovery-live-owner");
+    let ledger =
+        agentterm_core::task_ledger::Ledger::at(&root.join("agentterm-main-task-ledger.log"))
+            .unwrap();
+    let live_child = spawn_pause_sleeper();
+    let live_owner = format!("{}-1", live_child.lock().unwrap().pid());
+    let claimed = ledger.claim(&task_id, &project_id, &live_owner).unwrap();
+    let generation = claimed.generation;
+    save_workflow_intent(
+        &board,
+        &agentterm_core::automation::WorkflowMainIntent {
+            task_id: task_id.clone(),
+            kind: agentterm_core::automation::WORKFLOW_MAIN_INTENT_CLAIM.into(),
+            project_id: project_id.clone(),
+            owner_id: exited_workflow_owner(),
+            min_generation: generation,
+            generation: Some(generation),
+            request_id: None,
+            sequence: None,
+            dispatch_json: None,
+        },
+    );
+    let live_error = board.reconcile_workflow_state_locked().unwrap_err();
+    assert_eq!(live_error.code, "RECOVERY_REQUIRED");
+    assert_eq!(
+        ledger.queue_snapshot().unwrap().active_tasks[0]
+            .task
+            .owner_id,
+        live_owner
+    );
+    assert!(
+        board
+            .repository
+            .lock()
+            .unwrap()
+            .workflow_main_intent(&task_id)
+            .unwrap()
+            .is_some()
+    );
+    if let Ok(mut child) = live_child.lock() {
+        let _ = child.terminate();
+    }
+    board.shutdown();
+}
+
+#[test]
+fn workflow_intent_recovery_fails_closed_for_a_generation_mismatch() {
+    let (root, board, project_id, task_id) =
+        workflow_crash_fixture("intent-recovery-generation-mismatch");
+    let ledger =
+        agentterm_core::task_ledger::Ledger::at(&root.join("agentterm-main-task-ledger.log"))
+            .unwrap();
+    let owner = exited_workflow_owner();
+    let claimed = ledger.claim(&task_id, &project_id, &owner).unwrap();
+    let generation = claimed.generation;
+    save_workflow_intent(
+        &board,
+        &agentterm_core::automation::WorkflowMainIntent {
+            task_id: task_id.clone(),
+            kind: agentterm_core::automation::WORKFLOW_MAIN_INTENT_CLAIM.into(),
+            project_id,
+            owner_id: owner,
+            min_generation: generation + 1,
+            generation: Some(generation + 1),
+            request_id: None,
+            sequence: None,
+            dispatch_json: None,
+        },
+    );
+    let mismatch_error = board.reconcile_workflow_state_locked().unwrap_err();
+    assert_eq!(mismatch_error.code, "CONFLICT");
+    assert_eq!(
+        ledger.queue_snapshot().unwrap().active_tasks[0].generation,
+        generation
+    );
+    assert!(
+        board
+            .repository
+            .lock()
+            .unwrap()
+            .workflow_main_intent(&task_id)
+            .unwrap()
+            .is_some()
+    );
+    board.shutdown();
+}
+
+#[test]
+fn main_task_capacity_rpc_cas_persists_and_rejects_invalid_changes() {
+    let (root, board, project_id, task_id) = workflow_crash_fixture("main-task-capacity-rpc");
+    let initial = board_request(&board, protocol::MAIN_TASK_CAPACITY, json!({}));
+    assert!(initial.error.is_none(), "{:?}", initial.error);
+    let initial = initial.result.unwrap()["value"].clone();
+    assert_eq!(initial["capacity"].as_u64(), Some(1));
+    assert_eq!(initial["activeCount"].as_u64(), Some(0));
+    assert_eq!(initial["queueCount"].as_u64(), Some(0));
+    let initial_revision = initial["revision"].as_u64().unwrap();
+
+    let updated = board_request(
+        &board,
+        protocol::MAIN_TASK_SET_CAPACITY,
+        json!({ "expectedRevision": initial_revision, "capacity": 2 }),
+    );
+    assert!(updated.error.is_none(), "{:?}", updated.error);
+    let updated = updated.result.unwrap()["value"].clone();
+    assert_eq!(updated["capacity"].as_u64(), Some(2));
+    assert_eq!(updated["revision"].as_u64(), Some(initial_revision + 1));
+    let readback = board_request(&board, protocol::MAIN_TASK_CAPACITY, json!({}));
+    assert_eq!(
+        readback.result.unwrap()["value"]["capacity"].as_u64(),
+        Some(2)
+    );
+
+    let stale = board_request(
+        &board,
+        protocol::MAIN_TASK_SET_CAPACITY,
+        json!({ "expectedRevision": initial_revision, "capacity": 3 }),
+    );
+    assert_eq!(stale.error.unwrap().code, "STALE_REVISION");
+    let offset = board_request(
+        &board,
+        protocol::MAIN_TASK_SET_CAPACITY,
+        json!({ "expectedRevision": initial_revision + 7, "capacity": 3 }),
+    );
+    assert_eq!(offset.error.unwrap().code, "STALE_REVISION");
+    let zero = board_request(
+        &board,
+        protocol::MAIN_TASK_SET_CAPACITY,
+        json!({ "expectedRevision": updated["revision"].clone(), "capacity": 0 }),
+    );
+    assert_eq!(zero.error.unwrap().code, "INVALID_PARAMS");
+    let too_large = board_request(
+        &board,
+        protocol::MAIN_TASK_SET_CAPACITY,
+        json!({ "expectedRevision": updated["revision"].clone(), "capacity": 65 }),
+    );
+    assert_eq!(too_large.error.unwrap().code, "INVALID_PARAMS");
+
+    let ledger =
+        agentterm_core::task_ledger::Ledger::at(&root.join("agentterm-main-task-ledger.log"))
+            .unwrap();
+    ledger
+        .claim(&task_id, &project_id, &board.workflow_owner_id)
+        .unwrap();
+    let current = board_request(&board, protocol::MAIN_TASK_CAPACITY, json!({}));
+    let current = current.result.unwrap()["value"].clone();
+    assert_eq!(current["activeCount"].as_u64(), Some(1));
+    let resized = board_request(
+        &board,
+        protocol::MAIN_TASK_SET_CAPACITY,
+        json!({ "expectedRevision": current["revision"].clone(), "capacity": 2 }),
+    );
+    assert!(resized.error.is_none(), "{:?}", resized.error);
+    let restarted = BoardService::open_for_test(
+        &root.join("agentterm-board.sqlite3"),
+        &root.join("agentterm-board-snapshot.json"),
+        "daemon-test",
+    )
+    .unwrap();
+    let restarted_capacity = board_request(&restarted, protocol::MAIN_TASK_CAPACITY, json!({}));
+    assert_eq!(
+        restarted_capacity.result.unwrap()["value"]["capacity"].as_u64(),
+        Some(2)
+    );
+    restarted.shutdown();
+    board.shutdown();
+}
+
+#[test]
+fn main_task_capacity_rpc_rejects_capacity_below_active() {
+    let (root, board, project_id, task_id) =
+        workflow_crash_fixture("main-task-capacity-below-active");
+    let initial = board_request(&board, protocol::MAIN_TASK_CAPACITY, json!({}));
+    let initial = initial.result.unwrap()["value"].clone();
+    let resized = board_request(
+        &board,
+        protocol::MAIN_TASK_SET_CAPACITY,
+        json!({ "expectedRevision": initial["revision"].clone(), "capacity": 2 }),
+    );
+    assert!(resized.error.is_none(), "{:?}", resized.error);
+    let ledger =
+        agentterm_core::task_ledger::Ledger::at(&root.join("agentterm-main-task-ledger.log"))
+            .unwrap();
+    ledger
+        .claim(&task_id, &project_id, &board.workflow_owner_id)
+        .unwrap();
+    let second_task = format!("{task_id}-second");
+    ledger
+        .claim(&second_task, &project_id, &board.workflow_owner_id)
+        .unwrap();
+    let current = board_request(&board, protocol::MAIN_TASK_CAPACITY, json!({}));
+    let current = current.result.unwrap()["value"].clone();
+    assert_eq!(current["activeCount"].as_u64(), Some(2));
+    let error = board_request(
+        &board,
+        protocol::MAIN_TASK_SET_CAPACITY,
+        json!({ "expectedRevision": current["revision"].clone(), "capacity": 1 }),
+    )
+    .error
+    .unwrap();
+    assert_eq!(error.code, "CAPACITY_BELOW_ACTIVE");
     board.shutdown();
 }

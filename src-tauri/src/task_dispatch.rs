@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::mpsc::SyncSender;
 use std::sync::{Arc, Mutex};
@@ -12,20 +13,21 @@ use crate::task_relay::{Cli, Plan as RelayPlan, Ticket};
 pub(crate) struct ActiveDispatch {
     pub(crate) token: u128,
     pub(crate) task_id: String,
+    pub(crate) project_id: String,
     pub(crate) generation: u64,
     pub(crate) control: crate::task_process::ProcessControl,
 }
 
 #[derive(Clone)]
 pub(crate) struct DispatchRuntime {
-    pub(crate) active: Arc<Mutex<Option<ActiveDispatch>>>,
+    pub(crate) active: Arc<Mutex<HashMap<String, ActiveDispatch>>>,
     change_notifier: Option<SyncSender<()>>,
 }
 
 impl Default for DispatchRuntime {
     fn default() -> Self {
         Self {
-            active: Arc::new(Mutex::new(None)),
+            active: Arc::new(Mutex::new(HashMap::new())),
             change_notifier: None,
         }
     }
@@ -34,12 +36,12 @@ impl Default for DispatchRuntime {
 impl DispatchRuntime {
     pub(crate) fn with_change_notifier(sender: SyncSender<()>) -> Self {
         Self {
-            active: Arc::new(Mutex::new(None)),
+            active: Arc::new(Mutex::new(HashMap::new())),
             change_notifier: Some(sender),
         }
     }
 
-    pub(crate) fn lock_active(&self) -> std::sync::MutexGuard<'_, Option<ActiveDispatch>> {
+    pub(crate) fn lock_active(&self) -> std::sync::MutexGuard<'_, HashMap<String, ActiveDispatch>> {
         self.active
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -53,18 +55,18 @@ impl DispatchRuntime {
 
     fn activate_holding(
         &self,
-        active: &mut Option<ActiveDispatch>,
+        active: &mut HashMap<String, ActiveDispatch>,
         dispatch: ActiveDispatch,
     ) -> Result<(), String> {
-        if active.is_some() {
-            return Err("已有受控派发正在运行，请先核对当前状态".into());
+        if active.contains_key(&dispatch.task_id) {
+            return Err("该任务已有受控派发正在运行，请先核对当前状态".into());
         }
-        *active = Some(dispatch);
+        active.insert(dispatch.task_id.clone(), dispatch);
         Ok(())
     }
 
     #[cfg(test)]
-    fn activate(&self, dispatch: ActiveDispatch) -> Result<(), String> {
+    pub(crate) fn activate(&self, dispatch: ActiveDispatch) -> Result<(), String> {
         {
             let mut active = self.lock_active();
             self.activate_holding(&mut active, dispatch)?;
@@ -76,10 +78,11 @@ impl DispatchRuntime {
     fn clear_active(&self, token: u128, task_id: &str, generation: u64) -> bool {
         let cleared = {
             let mut active = self.lock_active();
-            if active.as_ref().is_some_and(|item| {
-                item.token == token && item.task_id == task_id && item.generation == generation
-            }) {
-                *active = None;
+            if active
+                .get(task_id)
+                .is_some_and(|item| item.token == token && item.generation == generation)
+            {
+                active.remove(task_id);
                 true
             } else {
                 false
@@ -108,22 +111,26 @@ impl Drop for DispatchLease {
 
 impl TaskLedgerState {
     pub(crate) fn is_dispatch_active(&self) -> bool {
-        self.runtime.lock_active().is_some()
+        !self.runtime.lock_active().is_empty()
     }
 
     pub(crate) fn stop_controlled_dispatches(&self, timeout: Duration) -> Result<(), String> {
-        let control = self
-            .runtime
-            .lock_active()
-            .as_ref()
-            .map(|dispatch| dispatch.control.clone());
-        let Some(control) = control else {
-            return Ok(());
+        let controls = {
+            let active = self.runtime.lock_active();
+            active
+                .values()
+                .map(|dispatch| dispatch.control.clone())
+                .collect::<Vec<_>>()
         };
-        control.request_stop();
+        if controls.is_empty() {
+            return Ok(());
+        }
+        for control in controls {
+            control.request_stop();
+        }
         let started = std::time::Instant::now();
         while started.elapsed() < timeout {
-            if self.runtime.lock_active().is_none() {
+            if self.runtime.lock_active().is_empty() {
                 return Ok(());
             }
             std::thread::sleep(Duration::from_millis(25));
@@ -133,17 +140,21 @@ impl TaskLedgerState {
 
     pub(crate) fn prepare_controlled_dispatch_holding_runtime(
         &self,
-        runtime: &std::sync::MutexGuard<'_, Option<ActiveDispatch>>,
+        runtime: &std::sync::MutexGuard<'_, HashMap<String, ActiveDispatch>>,
         sessions: &crate::sessions::SessionManager,
         task_id: &str,
         generation: u64,
         revision: u64,
         session_id: &str,
     ) -> Result<(Ticket, RelayPlan, DocumentStore), String> {
-        if runtime.is_some() {
-            return Err("已有受控派发正在运行，请先核对当前状态".into());
+        if runtime.contains_key(task_id) {
+            return Err("该任务已有受控派发正在运行，请先核对当前状态".into());
         }
-        let (snapshot, store) = self.current_store(task_id, generation, revision, true)?;
+        let (snapshot, store) = self.current_dispatch_store(task_id, generation)?;
+        let active = snapshot
+            .active
+            .as_ref()
+            .ok_or_else(|| "没有当前主任务".to_string())?;
         let document = store.snapshot()?;
         if !document.events.is_empty() {
             return Err("任务已有执行记录，不能启动旧式受控接力".into());
@@ -156,13 +167,14 @@ impl TaskLedgerState {
             return Err("任务已进入自动团队流程，不能切换到旧式受控接力".into());
         }
         let cli = validate_controlled_dispatch(
-            &snapshot, &document, &info, session_id, task_id, generation, revision,
+            &snapshot, &document, &info, session_id, task_id, generation,
         )?;
         let project_dir = PathBuf::from(&info.project_path)
             .canonicalize()
             .map_err(|_| "项目目录不可用，不能受控派发".to_string())?;
         let ticket = Ticket {
             task_id: task_id.into(),
+            project_id: active.project_id.clone(),
             owner_id: self.owner_id.clone(),
             generation,
             revision,
@@ -177,9 +189,9 @@ impl TaskLedgerState {
         Ok((ticket, plan, store))
     }
 
-    fn activate_dispatch_holding_runtime<F>(
+    pub(crate) fn activate_dispatch_holding_runtime<F>(
         &self,
-        mut runtime: std::sync::MutexGuard<'_, Option<ActiveDispatch>>,
+        mut runtime: std::sync::MutexGuard<'_, HashMap<String, ActiveDispatch>>,
         ticket: &Ticket,
         store: &DocumentStore,
         validate: F,
@@ -187,16 +199,21 @@ impl TaskLedgerState {
     where
         F: FnOnce(&ActiveTask, &Document) -> Result<(), String>,
     {
-        if runtime.is_some() {
-            return Err("已有受控派发正在运行，请先核对当前状态".into());
+        if runtime.contains_key(&ticket.task_id) {
+            return Err("该任务已有受控派发正在运行，请先核对当前状态".into());
         }
         let ledger = self.ledger()?;
+        let control = crate::task_process::ProcessControl::new();
+        let token = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
         let mut failure = None;
-        let checked = ledger.with_owned_active_task(
+        let checked = ledger.with_owned_active_task_slot(
+            &ticket.project_id,
             &self.owner_id,
             &ticket.task_id,
             ticket.generation,
-            ticket.revision,
             |active| {
                 let document = match store.snapshot() {
                     Ok(document) => document,
@@ -205,32 +222,29 @@ impl TaskLedgerState {
                         return Err(LedgerError::DocumentGate);
                     }
                 };
-                match validate(active, &document) {
-                    Ok(()) => Ok(()),
-                    Err(message) => {
-                        failure = Some(message);
-                        Err(LedgerError::DocumentGate)
-                    }
+                if let Err(message) = validate(active, &document) {
+                    failure = Some(message);
+                    return Err(LedgerError::DocumentGate);
                 }
+                if let Err(message) = self.runtime.activate_holding(
+                    &mut runtime,
+                    ActiveDispatch {
+                        token,
+                        task_id: ticket.task_id.clone(),
+                        project_id: ticket.project_id.clone(),
+                        generation: ticket.generation,
+                        control: control.clone(),
+                    },
+                ) {
+                    failure = Some(message);
+                    return Err(LedgerError::DocumentGate);
+                }
+                Ok(())
             },
         );
         if let Err(error) = checked {
             return Err(failure.unwrap_or_else(|| error.to_string()));
         }
-        let control = crate::task_process::ProcessControl::new();
-        let token = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
-        self.runtime.activate_holding(
-            &mut runtime,
-            ActiveDispatch {
-                token,
-                task_id: ticket.task_id.clone(),
-                generation: ticket.generation,
-                control: control.clone(),
-            },
-        )?;
         drop(runtime);
         self.runtime.notify_change();
         Ok((ledger, token, control))
@@ -238,11 +252,11 @@ impl TaskLedgerState {
 
     pub(crate) fn start_controlled_dispatch_holding_runtime(
         &self,
-        runtime: std::sync::MutexGuard<'_, Option<ActiveDispatch>>,
+        runtime: std::sync::MutexGuard<'_, HashMap<String, ActiveDispatch>>,
         ticket: Ticket,
         plan: RelayPlan,
         store: DocumentStore,
-    ) -> Result<(), String> {
+    ) -> Result<WorkbenchView, String> {
         let task_id = ticket.task_id.clone();
         let generation = ticket.generation;
         let (ledger, token, control) = self.activate_dispatch_holding_runtime(
@@ -260,6 +274,15 @@ impl TaskLedgerState {
                 ensure_dispatch_document(active, document, &task_id, generation)
             },
         )?;
+        // The background thread may advance the ledger immediately after spawn.
+        // Capture the accepted dispatch view before that race can make it stale.
+        let view = match self.workbench_selected(Some(&task_id)) {
+            Ok(view) => view,
+            Err(error) => {
+                self.runtime.clear_active(token, &task_id, generation);
+                return Err(error);
+            }
+        };
         let lease = DispatchLease {
             runtime: self.runtime.clone(),
             token,
@@ -282,12 +305,12 @@ impl TaskLedgerState {
                 self.runtime.clear_active(token, &task_id, generation);
                 "无法启动受控派发线程，任务继续占用".to_string()
             })?;
-        Ok(())
+        Ok(view)
     }
 
     pub(crate) fn start_team_dispatch_holding_runtime(
         &self,
-        runtime: std::sync::MutexGuard<'_, Option<ActiveDispatch>>,
+        runtime: std::sync::MutexGuard<'_, HashMap<String, ActiveDispatch>>,
         ticket: Ticket,
         plan: RelayPlan,
         store: DocumentStore,
@@ -311,7 +334,7 @@ impl TaskLedgerState {
         )?;
         // The background thread may advance the ledger immediately after spawn.
         // Capture the accepted dispatch view before that race can make it stale.
-        let view = match self.workbench() {
+        let view = match self.workbench_selected(Some(&task_id)) {
             Ok(view) => view,
             Err(error) => {
                 self.runtime.clear_active(token, &task_id, generation);
@@ -352,19 +375,17 @@ impl TaskLedgerState {
         let control = {
             let active = self.runtime.lock_active();
             let dispatch = active
-                .as_ref()
-                .ok_or_else(|| "当前没有可停止的受控派发".to_string())?;
-            if dispatch.task_id != task_id || dispatch.generation != generation {
+                .get(task_id)
+                .ok_or_else(|| "当前任务没有可停止的受控派发".to_string())?;
+            if dispatch.generation != generation {
                 return Err("当前受控派发已变化，请刷新后重试".into());
             }
             dispatch.control.clone()
         };
-        let (_, store) = self.current_store(task_id, generation, revision, true)?;
-        let active = self
-            .ledger()?
-            .snapshot()
-            .map_err(|error| error.to_string())?
+        let (snapshot, store) = self.current_store(task_id, generation, revision, true)?;
+        let active = snapshot
             .active
+            .as_ref()
             .ok_or_else(|| "没有当前主任务".to_string())?;
         if !matches!(
             active.phase,
@@ -384,7 +405,7 @@ impl TaskLedgerState {
         if active.phase != Phase::Pausing {
             let latest = self
                 .ledger()?
-                .snapshot()
+                .active_snapshot_exact(&active.project_id, task_id, generation)
                 .map_err(|error| error.to_string())?;
             let latest_active = latest
                 .active
@@ -392,17 +413,19 @@ impl TaskLedgerState {
                 .ok_or_else(|| "任务在停止请求期间已变化，请重新核对".to_string())?;
             if latest.generation != generation
                 || latest_active.task_id != task_id
+                || latest_active.project_id != active.project_id
                 || latest_active.owner_id != self.owner_id
                 || !matches!(
                     latest_active.phase,
                     Phase::Running | Phase::Verifying | Phase::Pausing
                 )
             {
-                return self.workbench();
+                return self.workbench_selected(Some(task_id));
             }
             if latest_active.phase != Phase::Pausing {
                 self.ledger()?
-                    .set_phase(
+                    .set_phase_exact(
+                        &latest_active.project_id,
                         &self.owner_id,
                         task_id,
                         generation,
@@ -412,7 +435,7 @@ impl TaskLedgerState {
                     .map_err(|error| error.to_string())?;
             }
         }
-        self.workbench()
+        self.workbench_selected(Some(task_id))
     }
 }
 
@@ -431,7 +454,6 @@ pub(crate) fn validate_controlled_dispatch(
     session_id: &str,
     task_id: &str,
     generation: u64,
-    revision: u64,
 ) -> Result<Cli, String> {
     let active = snapshot
         .active
@@ -439,8 +461,7 @@ pub(crate) fn validate_controlled_dispatch(
         .ok_or_else(|| "没有当前主任务，不能受控派发".to_string())?;
     let team_resume = document.events.iter().any(|event| event.team.is_some())
         && matches!(active.phase, Phase::WaitingInput | Phase::RecoveredReserved);
-    if snapshot.revision != revision
-        || snapshot.generation != generation
+    if snapshot.generation != generation
         || active.task_id != task_id
         || (!active.phase.is_reserved() && !team_resume)
     {
@@ -526,7 +547,7 @@ mod tests {
         .join();
 
         assert!(runtime.active.is_poisoned());
-        assert!(runtime.lock_active().is_none());
+        assert!(runtime.lock_active().is_empty());
     }
 
     #[test]
@@ -536,6 +557,7 @@ mod tests {
         let dispatch = |token| ActiveDispatch {
             token,
             task_id: "task-1".into(),
+            project_id: "project-1".into(),
             generation: 1,
             control: ProcessControl::new(),
         };
@@ -552,7 +574,7 @@ mod tests {
             generation: 1,
         };
         drop(wrong);
-        assert!(runtime.lock_active().is_some());
+        assert!(runtime.lock_active().len() == 1);
         assert!(receiver.try_recv().is_err());
 
         let lease = DispatchLease {
@@ -562,7 +584,7 @@ mod tests {
             generation: 1,
         };
         drop(lease);
-        assert!(runtime.lock_active().is_none());
+        assert!(runtime.lock_active().is_empty());
         assert!(receiver.try_recv().is_ok());
         assert!(receiver.try_recv().is_err());
     }
@@ -576,6 +598,7 @@ mod tests {
             .activate(ActiveDispatch {
                 token: 1,
                 task_id: "task-1".into(),
+                project_id: "project-1".into(),
                 generation: 1,
                 control: ProcessControl::new(),
             })
@@ -587,6 +610,6 @@ mod tests {
             generation: 1,
         };
         drop(lease);
-        assert!(runtime.lock_active().is_none());
+        assert!(runtime.lock_active().is_empty());
     }
 }

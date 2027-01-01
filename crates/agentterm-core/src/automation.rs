@@ -227,6 +227,67 @@ pub struct QueuedWorkflow {
     pub dispatch: WorkflowDispatch,
 }
 
+/// A workflow-queue projection row: sequence, cancellation flag, request id,
+/// and decoded payload.
+pub type WorkflowQueueProjection = (i64, bool, Option<String>, QueuedWorkflow);
+
+/// Stable idempotency key shared by the authoritative main-ledger FIFO entry
+/// and the SQLite workflow payload projection.
+pub fn workflow_queue_request_id(request: &WorkflowDispatch) -> Result<String, serde_json::Error> {
+    let mut stable = request.clone();
+    stable.run_id.clear();
+    stable.daemon_instance_id.clear();
+    stable.now = 0;
+    stable.child_pid = None;
+    stable.child_start_ts = None;
+    let encoded = serde_json::to_string(&stable)?;
+    let mut hash = 0xcbf29ce484222325_u64;
+    for byte in encoded.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    Ok(format!("workflow:{hash:016x}"))
+}
+
+pub fn workflow_default_run_id(issue_id: &str, now: u64) -> String {
+    let mut hash = 0xcbf29ce484222325_u64;
+    for byte in issue_id.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    format!("run-{hash:016x}-{now:x}")
+}
+
+/// Durable binding between an active workflow task and its main-task ledger
+/// slot. `generation` prevents a late transition from releasing a newer slot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkflowMainSlot {
+    pub task_id: String,
+    pub project_id: String,
+    pub owner_id: String,
+    pub generation: u64,
+}
+
+pub const WORKFLOW_MAIN_INTENT_CLAIM: &str = "claim";
+pub const WORKFLOW_MAIN_INTENT_PROMOTE: &str = "promote";
+
+/// Durable intent written before the daemon mutates the main-task ledger or
+/// its SQLite projection. Recovery must match the exact task/project/owner and
+/// use the generation stored here, or the first ledger generation created at
+/// or after `min_generation`; it must never guess a generation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkflowMainIntent {
+    pub task_id: String,
+    pub kind: String,
+    pub project_id: String,
+    pub owner_id: String,
+    pub min_generation: u64,
+    pub generation: Option<u64>,
+    pub request_id: Option<String>,
+    pub sequence: Option<i64>,
+    pub dispatch_json: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkflowDispatchResult {

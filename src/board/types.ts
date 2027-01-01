@@ -1,5 +1,4 @@
 import type { WorkflowRun } from "./botCommsTypes";
-import type { WorkflowAdmission } from "../workbenchState";
 
 export type BoardStatus =
   "Todo" | "InProgress" | "InReview" | "Blocked" | "Done";
@@ -95,7 +94,6 @@ export type BoardSnapshot = {
   reviewComments: ReviewComment[];
   taskDependencies?: Record<string, string[]>;
   parallelGroups?: ParallelWorkflowGroup[];
-  workflowAdmission?: WorkflowAdmission | null;
 };
 
 export type ParallelWorkflowGroup = {

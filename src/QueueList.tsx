@@ -4,6 +4,20 @@ import { queueStateLabel, type QueueItem } from "./workbenchState";
 /** Stable empty fallback: `queue ?? []` would re-run the reset effect every render. */
 const EMPTY_QUEUE: QueueItem[] = [];
 
+function isWorkflowQueueItem(item: QueueItem): boolean {
+  return item.summary?.trim().startsWith("workflow:") === true;
+}
+
+function externalQueueOwner(item: QueueItem): string | null {
+  if (item.taskId.startsWith("teambition-plan:")) {
+    return "来源任务需从看板来源入口处理后再预留。";
+  }
+  if (isWorkflowQueueItem(item)) {
+    return "工作流队列项需在工作流入口取消。";
+  }
+  return null;
+}
+
 function QueueListView({
   queue,
   busy = false,
@@ -60,11 +74,21 @@ function QueueListView({
   }
 
   function requestCancel(item: QueueItem) {
-    if (busy || item.state !== "queued" || !onCancel) return;
+    if (
+      busy ||
+      item.state !== "queued" ||
+      !onCancel ||
+      isWorkflowQueueItem(item)
+    )
+      return;
     setConfirmation(item);
   }
 
   function confirmCancel(item: QueueItem) {
+    if (isWorkflowQueueItem(item)) {
+      setConfirmation(null);
+      return;
+    }
     setConfirmation(null);
     const key = queueKey(item);
     setPendingKey(key);
@@ -85,7 +109,9 @@ function QueueListView({
     <section className="task-section" aria-labelledby="queue-title">
       <div className="section-heading">
         <h2 id="queue-title">排队任务</h2>
-        <span className="section-caption">FIFO · 当前任务之后</span>
+        <span className="section-caption">
+          FIFO · 按提交顺序等待空闲主任务槽
+        </span>
       </div>
       {items.length === 0 ? (
         <p className="tool-detail">当前没有排队任务。</p>
@@ -94,9 +120,16 @@ function QueueListView({
           {items.map((item) => {
             const pending = pendingKey === queueKey(item);
             const promoting = promotingKey === queueKey(item);
-            const cancellable = item.state === "queued" && !!onCancel;
+            const externalOwner = externalQueueOwner(item);
+            const cancellable =
+              item.state === "queued" &&
+              !!onCancel &&
+              !isWorkflowQueueItem(item);
             const promotable =
-              item.position === 1 && item.state === "queued" && !!onPromote;
+              item.position === 1 &&
+              item.state === "queued" &&
+              !!onPromote &&
+              externalOwner === null;
             const displayedState = pending ? "cancelling" : item.state;
             return (
               <li key={`${item.position}-${item.taskId}-${item.requestId}`}>
@@ -123,7 +156,9 @@ function QueueListView({
                       title={
                         cancellable
                           ? "取消排队后仍保留任务历史"
-                          : "状态未核实，暂不能操作"
+                          : isWorkflowQueueItem(item)
+                            ? "工作流队列项需在工作流入口取消"
+                            : "状态未核实，暂不能操作"
                       }
                       onClick={() => requestCancel(item)}
                     >
@@ -139,6 +174,9 @@ function QueueListView({
                       >
                         {promoting ? "正在预留…" : "补全计划并预留"}
                       </button>
+                    ) : null}
+                    {externalOwner ? (
+                      <p className="tool-detail">{externalOwner}</p>
                     ) : null}
                   </div>
                   <p className="task-id">任务 {item.taskId}</p>

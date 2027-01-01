@@ -1,11 +1,14 @@
 use super::cli::resolve_native;
 use super::protocol::{parse, prompt, stop_evidence};
-use super::recovery::{recover_after_failure, resume_recorded_after_recovery_with_binaries};
+use super::recovery::{
+    FailureRecoveryMode, active_snapshot_for_ticket_with_retry_observer, phase,
+    phase_with_retry_observer, recover_after_failure, resume_recorded_after_recovery_with_binaries,
+};
 use super::runner::{
     ensure_stop_request, run_observed, run_observed_with_start,
     run_recorded_with_control_with_binaries, run_with,
 };
-use super::team::{run_team_with_binary, team_next_step};
+use super::team::{finish_failed_team_run, run_team_with_binary, team_next_step};
 use super::*;
 use crate::data_mcp::QueryEvidence;
 use crate::task_document::{AttemptEvent, AttemptState, DiagnosticReportInput, DocumentStore};
@@ -31,6 +34,7 @@ fn fixture() -> (Ledger, Ticket, Plan, [PathBuf; 2]) {
     let state = ledger.claim(&id, &cwd.to_string_lossy(), "owner").unwrap();
     let ticket = Ticket {
         task_id: id,
+        project_id: cwd.to_string_lossy().into_owned(),
         owner_id: "owner".into(),
         generation: state.generation,
         revision: state.revision,
@@ -457,6 +461,259 @@ fn changed_ledger_blocks_next_launch() {
 }
 
 #[test]
+fn relay_phase_ignores_other_slot_revision_and_rejects_same_slot_pausing() {
+    let (ledger, ticket, _, _) = fixture();
+    ledger
+        .set_max_active_main_tasks(ticket.revision, 2)
+        .unwrap();
+    let other = ledger
+        .claim("other-task", "project-other", "owner-other")
+        .unwrap();
+    let current = ledger
+        .active_snapshot_exact(&ticket.project_id, &ticket.task_id, ticket.generation)
+        .unwrap();
+    let other_running = ledger
+        .set_phase_exact(
+            "project-other",
+            "owner-other",
+            "other-task",
+            other.generation,
+            current.revision,
+            Phase::Running,
+        )
+        .unwrap();
+
+    let running = phase(&ledger, &ticket, &current, Phase::Running).unwrap();
+    assert_eq!(running.revision, other_running.revision + 1);
+    assert_eq!(running.active.unwrap().phase, Phase::Running);
+
+    let before_pausing = ledger
+        .active_snapshot_exact(&ticket.project_id, &ticket.task_id, ticket.generation)
+        .unwrap();
+    let paused = ledger
+        .set_phase_exact(
+            &ticket.project_id,
+            &ticket.owner_id,
+            &ticket.task_id,
+            ticket.generation,
+            before_pausing.revision,
+            Phase::Pausing,
+        )
+        .unwrap();
+    assert!(matches!(
+        phase(&ledger, &ticket, &before_pausing, Phase::Verifying),
+        Err(RelayError::Ledger(_))
+    ));
+    let still_paused = ledger
+        .active_snapshot_exact(&ticket.project_id, &ticket.task_id, ticket.generation)
+        .unwrap();
+    assert_eq!(still_paused.revision, paused.revision);
+    assert_eq!(still_paused.active.as_ref().unwrap().phase, Phase::Pausing);
+
+    let recovered = phase(&ledger, &ticket, &still_paused, Phase::RecoveryRequired).unwrap();
+    assert_eq!(recovered.active.unwrap().phase, Phase::RecoveryRequired);
+    assert_eq!(
+        ledger
+            .active_snapshot_exact("project-other", "other-task", other.generation)
+            .unwrap()
+            .active
+            .unwrap()
+            .phase,
+        Phase::Running
+    );
+}
+
+#[test]
+fn running_phase_retries_five_lock_conflicts_without_triggering_recovery() {
+    let cwd = std::env::temp_dir().canonicalize().unwrap();
+    let task_id = format!(
+        "relay-lock-retry-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    );
+    let ledger_path = cwd.join(format!("{task_id}.log"));
+    let ledger = Ledger::at(&ledger_path).unwrap();
+    ledger.initialize().unwrap();
+    let project_id = cwd.to_string_lossy().into_owned();
+    let claimed = ledger.claim(&task_id, &project_id, "owner").unwrap();
+    let ticket = Ticket {
+        task_id: task_id.clone(),
+        project_id: project_id.clone(),
+        owner_id: "owner".into(),
+        generation: claimed.generation,
+        revision: claimed.revision,
+    };
+    let initial = ledger
+        .active_snapshot_exact(&project_id, &task_id, ticket.generation)
+        .unwrap();
+    let running = phase(&ledger, &ticket, &initial, Phase::Running).unwrap();
+
+    let mut guard_path = ledger_path.as_os_str().to_os_string();
+    guard_path.push(".lock");
+    let guard_file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(guard_path)
+        .unwrap();
+    guard_file.try_lock().unwrap();
+    let (conflict_tx, conflict_rx) = std::sync::mpsc::channel();
+    let (ack_tx, ack_rx) = std::sync::mpsc::channel();
+    let holder = std::thread::spawn(move || {
+        let mut guard_file = Some(guard_file);
+        for conflict in 0..5 {
+            if conflict_rx.recv().is_err() {
+                break;
+            }
+            if conflict == 4 {
+                guard_file.take();
+            }
+            ack_tx.send(()).unwrap();
+        }
+        drop(guard_file);
+    });
+    let conflicts = std::sync::Arc::new(AtomicU64::new(0));
+    let observed_conflicts = conflicts.clone();
+    let advanced =
+        phase_with_retry_observer(&ledger, &ticket, &running, Phase::Running, move || {
+            observed_conflicts.fetch_add(1, Ordering::Relaxed);
+            conflict_tx.send(()).unwrap();
+            ack_rx.recv().unwrap();
+        });
+    holder.join().unwrap();
+
+    let advanced = finish_failed_team_run(&ledger, &ticket, advanced.map(|_| ()));
+    assert!(advanced.is_ok(), "{advanced:?}");
+    assert_eq!(conflicts.load(Ordering::Relaxed), 5);
+    assert_eq!(
+        ledger
+            .active_snapshot_exact(&project_id, &task_id, ticket.generation)
+            .unwrap()
+            .active
+            .unwrap()
+            .phase,
+        Phase::Running
+    );
+}
+
+#[test]
+fn active_snapshot_retries_five_lock_conflicts_and_does_not_retry_stale() {
+    let cwd = std::env::temp_dir().canonicalize().unwrap();
+    let task_id = format!(
+        "relay-snapshot-lock-retry-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    );
+    let ledger_path = cwd.join(format!("{task_id}.log"));
+    let ledger = Ledger::at(&ledger_path).unwrap();
+    ledger.initialize().unwrap();
+    let project_id = cwd.to_string_lossy().into_owned();
+    let claimed = ledger.claim(&task_id, &project_id, "owner").unwrap();
+    let ticket = Ticket {
+        task_id: task_id.clone(),
+        project_id: project_id.clone(),
+        owner_id: "owner".into(),
+        generation: claimed.generation,
+        revision: claimed.revision,
+    };
+
+    let mut guard_path = ledger_path.as_os_str().to_os_string();
+    guard_path.push(".lock");
+    let guard_file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(guard_path)
+        .unwrap();
+    guard_file.try_lock().unwrap();
+    let (conflict_tx, conflict_rx) = std::sync::mpsc::channel();
+    let (ack_tx, ack_rx) = std::sync::mpsc::channel();
+    let holder = std::thread::spawn(move || {
+        let mut guard_file = Some(guard_file);
+        for conflict in 0..5 {
+            if conflict_rx.recv().is_err() {
+                break;
+            }
+            if conflict == 4 {
+                guard_file.take();
+            }
+            ack_tx.send(()).unwrap();
+        }
+        drop(guard_file);
+    });
+    let conflicts = std::sync::Arc::new(AtomicU64::new(0));
+    let observed_conflicts = conflicts.clone();
+    let snapshot = active_snapshot_for_ticket_with_retry_observer(&ledger, &ticket, move || {
+        observed_conflicts.fetch_add(1, Ordering::Relaxed);
+        conflict_tx.send(()).unwrap();
+        ack_rx.recv().unwrap();
+    });
+    holder.join().unwrap();
+
+    let snapshot = snapshot.unwrap_or_else(|error| panic!("读取应成功：{error:?}"));
+    assert_eq!(conflicts.load(Ordering::Relaxed), 5);
+    assert_eq!(snapshot.active.unwrap().task_id, task_id);
+
+    let stale_ticket = Ticket {
+        task_id: ticket.task_id.clone(),
+        project_id: ticket.project_id.clone(),
+        owner_id: ticket.owner_id.clone(),
+        generation: ticket.generation + 1,
+        revision: ticket.revision,
+    };
+    let mut stale_retries = 0;
+    let stale = active_snapshot_for_ticket_with_retry_observer(&ledger, &stale_ticket, || {
+        stale_retries += 1
+    });
+    assert!(matches!(stale, Err(RelayError::Stale)));
+    assert_eq!(stale_retries, 0);
+}
+
+#[test]
+fn active_failure_recovery_ignores_other_slot_revision() {
+    let (ledger, ticket, _, _) = fixture();
+    ledger
+        .set_max_active_main_tasks(ticket.revision, 2)
+        .unwrap();
+    let other = ledger
+        .claim("other-task", "project-other", "owner-other")
+        .unwrap();
+    let initial = ledger
+        .active_snapshot_exact(&ticket.project_id, &ticket.task_id, ticket.generation)
+        .unwrap();
+    let running = phase(&ledger, &ticket, &initial, Phase::Running).unwrap();
+    ledger
+        .set_phase_exact(
+            "project-other",
+            "owner-other",
+            "other-task",
+            other.generation,
+            running.revision,
+            Phase::Running,
+        )
+        .unwrap();
+
+    recover_after_failure(&ledger, &ticket, FailureRecoveryMode::ActiveDispatch).unwrap();
+
+    assert_eq!(
+        ledger
+            .active_snapshot_exact(&ticket.project_id, &ticket.task_id, ticket.generation)
+            .unwrap()
+            .active
+            .unwrap()
+            .phase,
+        Phase::RecoveryRequired
+    );
+    assert_eq!(
+        ledger
+            .active_snapshot_exact("project-other", "other-task", other.generation)
+            .unwrap()
+            .active
+            .unwrap()
+            .phase,
+        Phase::Running
+    );
+}
+
+#[test]
 fn stop_racing_with_handoff_or_final_report_keeps_task_recoverable() {
     for stop_after in ["worker", "reviewer"] {
         let (ledger, ticket, plan, binaries) = fixture();
@@ -533,14 +790,26 @@ fn late_failure_cleanup_cannot_overwrite_a_new_dispatch_or_owner() {
             Phase::Running,
         )
         .unwrap();
-    recover_after_failure(&ledger, &ticket, &last).unwrap();
+    recover_after_failure(
+        &ledger,
+        &ticket,
+        FailureRecoveryMode::DelayedCleanup { last: last.clone() },
+    )
+    .unwrap();
     assert_eq!(ledger.snapshot().unwrap(), new_dispatch);
 
     let wrong_owner = Ticket {
         owner_id: "another-owner".into(),
         ..ticket
     };
-    recover_after_failure(&ledger, &wrong_owner, &new_dispatch).unwrap();
+    recover_after_failure(
+        &ledger,
+        &wrong_owner,
+        FailureRecoveryMode::DelayedCleanup {
+            last: new_dispatch.clone(),
+        },
+    )
+    .unwrap();
     assert_eq!(ledger.snapshot().unwrap(), new_dispatch);
 }
 
@@ -1054,7 +1323,14 @@ fn recovery_reports_an_uninitialized_ledger_without_releasing_the_active_one() {
         .project_dir
         .join(format!("{}-missing.log", ticket.task_id));
     let missing = Ledger::at(&path).unwrap();
-    assert!(recover_after_failure(&missing, &ticket, &last).is_err());
+    assert!(
+        recover_after_failure(
+            &missing,
+            &ticket,
+            FailureRecoveryMode::DelayedCleanup { last: last.clone() },
+        )
+        .is_err()
+    );
     assert_eq!(ledger.snapshot().unwrap(), last);
     assert!(!path.exists());
 }
@@ -1428,6 +1704,7 @@ fn team_reviewer_pass_is_forced_blocked_then_retried_after_report_backfill() {
 
     let retry_ticket = Ticket {
         task_id: task_id.clone(),
+        project_id: ticket.project_id.clone(),
         owner_id: ticket.owner_id.clone(),
         generation,
         revision: snapshot.revision,
@@ -1785,6 +2062,7 @@ fn team_unverified_result_keeps_occupancy_without_replay() {
     assert!(team_next_step(&document, None).is_err());
     let next = Ticket {
         task_id: task_id.clone(),
+        project_id: ticket.project_id.clone(),
         owner_id: ticket.owner_id.clone(),
         generation,
         revision: snapshot.revision,
@@ -1818,6 +2096,7 @@ fn team_reply_rounds_are_bounded_to_four_and_retry_only_the_blocked_step() {
     let generation = ticket.generation;
     let ticket_for = |revision: u64| Ticket {
         task_id: task_id.clone(),
+        project_id: ticket.project_id.clone(),
         owner_id: owner_id.clone(),
         generation,
         revision,
@@ -1952,6 +2231,7 @@ fn team_blocked_step_resumes_with_reply_and_produces_team_evidence() {
     assert_eq!(blocked.active.as_ref().unwrap().phase, Phase::WaitingInput);
     let reply_ticket = Ticket {
         task_id: task_id.clone(),
+        project_id: ticket.project_id.clone(),
         owner_id: ticket.owner_id.clone(),
         generation,
         revision: blocked.revision,
@@ -2119,6 +2399,127 @@ fn team_review_rejects_an_artifact_appended_during_review() {
 }
 
 #[test]
+fn team_continues_after_cross_slot_revision_advance_and_records_events() {
+    let (ledger, mut ticket, plan, _) = fixture();
+    ledger
+        .set_max_active_main_tasks(ticket.revision, 2)
+        .unwrap();
+    let other = ledger
+        .claim("other-task", "project-other", "owner-other")
+        .unwrap();
+    ticket.revision = ledger
+        .active_snapshot_exact(&ticket.project_id, &ticket.task_id, ticket.generation)
+        .unwrap()
+        .revision;
+    ledger
+        .set_phase_exact(
+            "project-other",
+            "owner-other",
+            "other-task",
+            other.generation,
+            ticket.revision,
+            Phase::Running,
+        )
+        .unwrap();
+    let store = team_store(&ticket, &plan);
+    let task_id = ticket.task_id.clone();
+    let generation = ticket.generation;
+    let assignments = team_plan_assignments();
+    let mut calls = 0_usize;
+    let mut advanced_other = false;
+
+    run_team_with_binary(
+        &ledger,
+        &ticket,
+        &plan,
+        &store,
+        PathBuf::from("claude.exe"),
+        None,
+        |_spec, _timeout, event_id| {
+            calls += 1;
+            let role = event_id.split(':').nth(2).unwrap();
+            let (step, status, summary, items) = match role {
+                "2" => (
+                    "planner",
+                    "ready",
+                    "规划两项分工",
+                    Some(assignments.clone()),
+                ),
+                "3" => ("agent-1", "ready", "完成第一项", None),
+                "4" => ("agent-2", "ready", "完成第二项", None),
+                "7" => ("team-reviewer", "pass", "审查通过", None),
+                other => panic!("unexpected team role {other}"),
+            };
+            if role == "2" {
+                let current = ledger
+                    .active_snapshot_exact("project-other", "other-task", other.generation)
+                    .unwrap();
+                ledger
+                    .set_phase_exact(
+                        "project-other",
+                        "owner-other",
+                        "other-task",
+                        other.generation,
+                        current.revision,
+                        Phase::WaitingInput,
+                    )
+                    .unwrap();
+                advanced_other = true;
+            }
+            Ok(team_wire(
+                &task_id,
+                generation,
+                event_id,
+                step,
+                status,
+                summary,
+                items,
+                &format!("cross-slot-{event_id}"),
+            ))
+        },
+    )
+    .unwrap();
+
+    assert!(advanced_other);
+    assert_eq!(calls, 4);
+    let document = store.snapshot().unwrap();
+    assert_eq!(
+        document
+            .events
+            .iter()
+            .step_by(2)
+            .map(|event| event.step_id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["planner", "agent-1", "agent-2", "team-reviewer"]
+    );
+    let mut previous_sequence = 0;
+    for pair in document.events.chunks_exact(2) {
+        assert_eq!(pair[0].attempt_id, pair[1].attempt_id);
+        assert_eq!(pair[1].sequence, pair[0].sequence + 1);
+        assert!(pair[0].sequence > previous_sequence);
+        previous_sequence = pair[1].sequence;
+    }
+    assert_eq!(
+        ledger
+            .active_snapshot_exact(&ticket.project_id, &ticket.task_id, ticket.generation)
+            .unwrap()
+            .active
+            .unwrap()
+            .phase,
+        Phase::WaitingInput
+    );
+    assert_eq!(
+        ledger
+            .active_snapshot_exact("project-other", "other-task", other.generation)
+            .unwrap()
+            .active
+            .unwrap()
+            .phase,
+        Phase::WaitingInput
+    );
+}
+
+#[test]
 fn team_pausing_keeps_result_recoverable_and_failed_review_stays_waiting() {
     let (ledger, ticket, plan, _) = fixture();
     let store = team_store(&ticket, &plan);
@@ -2196,6 +2597,7 @@ fn team_pausing_keeps_result_recoverable_and_failed_review_stays_waiting() {
     );
     let next = Ticket {
         task_id: task_id.clone(),
+        project_id: ticket.project_id.clone(),
         owner_id: owner_id.clone(),
         generation,
         revision: resumed.revision,
