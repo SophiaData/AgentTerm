@@ -1429,7 +1429,7 @@ function Test-DataWorkbench($window) {
   [void] (Wait-Button $window '生成只读排障草稿' 30)
   Invoke-Button (Wait-Button $window '刷新状态' 30)
   Start-Sleep -Milliseconds 500
-  Invoke-DataButton $window '关联当前会话'
+  Click-DataButtonOnce $window '关联当前会话'
   Wait-TextContaining $window '当前 CLI 会话已关联到任务记录。' 20
   Wait-TextContaining $window '已关联 CLI 会话' 20
   $sourceTaskId = Get-ActiveTaskIdForProject $ledgerPath (Join-Path $data 'project')
@@ -1490,7 +1490,7 @@ function Test-DataWorkbench($window) {
   Invoke-DataButton $window '看板：多 Worktree 看板'
   Wait-Text $window '任务工作台' 30
   Select-ActiveSlot $window $secondTaskId 'Verify second project active task'
-  Invoke-DataButton $window '关联当前会话'
+  Click-DataButtonOnce $window '关联当前会话'
   Wait-TextContaining $window '当前 CLI 会话已关联到任务记录。' 20
   Wait-TextContaining $window '已关联 CLI 会话' 20
   Click-DataButtonOnce $window '自动拆解并派发'
