@@ -92,7 +92,7 @@ function Invoke-ResourceExitCheck {
   Invoke-ResourceRecorder @(
     'evaluate',
     '--artifact', $script:ResourceArtifact,
-    '--budgets', (Join-Path $PSScriptRoot 'resource-budgets.json')
+    '--budgets', (Join-Path $ResourceScriptDirectory 'resource-budgets.json')
   )
 }
 
