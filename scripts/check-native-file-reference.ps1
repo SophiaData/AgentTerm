@@ -189,7 +189,7 @@ function Scroll-WorkbenchToTop($window) {
   }
 }
 
-function Get-UiaDocumentText($window) {
+function Get-UiaTextPattern($window) {
   $candidates = @($window)
   $documentType = New-Object System.Windows.Automation.PropertyCondition(
     [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
@@ -205,12 +205,19 @@ function Get-UiaDocumentText($window) {
         [System.Windows.Automation.TextPattern]::Pattern,
         [ref]$pattern
       )) {
-      try {
-        $documentText = $pattern.DocumentRange.GetText(-1)
-        if ($documentText) { return $documentText }
-      } catch [System.Windows.Automation.ElementNotAvailableException] {
-      }
+      return $pattern
     }
+  }
+  return $null
+}
+
+function Get-UiaDocumentText($window) {
+  $pattern = Get-UiaTextPattern $window
+  if ($null -eq $pattern) { return $null }
+  try {
+    $documentText = $pattern.DocumentRange.GetText(-1)
+    if ($documentText) { return $documentText }
+  } catch [System.Windows.Automation.ElementNotAvailableException] {
   }
   return $null
 }
@@ -755,13 +762,33 @@ function Get-ActiveTaskIdForProject($LedgerPath, [string] $ProjectPath, [int] $S
 function Select-ActiveSlot($window, [string] $TaskId, [string] $Goal) {
   $deadline = (Get-Date).AddSeconds(60)
   do {
-    Scroll-WorkbenchToTop $window
-    $goalCondition = New-Object System.Windows.Automation.PropertyCondition(
-      [System.Windows.Automation.AutomationElement]::NameProperty,
-      $Goal
-    )
-    if ($window.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $goalCondition)) {
-      return
+    $documentText = Get-UiaDocumentText $window
+    if ($null -ne $documentText) {
+      if ($documentText.Contains($Goal)) { return }
+    } else {
+      $goalCondition = New-Object System.Windows.Automation.PropertyCondition(
+        [System.Windows.Automation.AutomationElement]::NameProperty,
+        $Goal
+      )
+      if ($window.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $goalCondition)) {
+        return
+      }
+    }
+    $scrolled = $false
+    $textPattern = Get-UiaTextPattern $window
+    if ($null -ne $textPattern) {
+      try {
+        $taskRange = $textPattern.DocumentRange.FindText($TaskId, $false, $false)
+        if ($taskRange) {
+          $taskRange.ScrollIntoView($true)
+          $scrolled = $true
+          Start-Sleep -Milliseconds 200
+        }
+      } catch [System.Windows.Automation.ElementNotAvailableException] {
+      }
+    }
+    if (-not $scrolled) {
+      Scroll-WorkbenchToTop $window
     }
     $button = Find-Button $window "$TaskId · " $true
     if ($button) {
