@@ -1,0 +1,46 @@
+# 任务 83：macOS 外部会话只读发现
+
+- 负责人：高廷凯 / 任务 83 执行代理
+- 工作树：任务 83 独立 worktree（文档不记录本机绝对路径）
+- 分支：`feat/task83-macos-external-discovery-20270101`
+- 基线：`origin/main` `8f02e5d8ce43e3990723a857000063d6827d7a1d`（任务 82 / PR #266 合并后）
+- 状态：实现与静态自审完成，等待推送、创建 PR 与 GitHub Actions 验证；未合并、未发布。
+- 修改范围：`src-tauri/src/sessions/external_discovery.rs`、任务 83 交接、任务台账、测试记录、任务日志、更新日志、README、PRD 与架构说明。
+- 边界：只补齐 macOS 只读进程发现；不接管外部会话，不读取 CLI 历史或 rollout 元数据，不启动外部命令，不修改外部进程或配置，不降低既有 Windows/Linux 的失败关闭规则。
+- 验证状态：本机未运行测试、构建、lint、格式、类型检查、安装或打包；仅做源码与文档静态审阅及 `git diff --check`。完整验证使用独立 PR 精确代码 head 的 GitHub Actions。
+
+## 问题
+
+任务 77 的外部会话只读发现把 macOS 固定标记为 `platformUnsupported`。macOS arm64 质量门和未签名预览包已由任务 82 恢复，但本机外部 Claude Code / Codex 进程仍无法在只读面板中展示。
+
+## 实现
+
+1. `discover_from_parts` 仅对真正的未实现平台返回 `platformUnsupported`，允许 `macOs` 进入既有分类、受管排除和固定原因组装流程。
+2. macOS 平台模块只使用系统进程 API，不启动任何外部命令：
+   - `proc_listallpids` 枚举进程；返回数量达到缓冲区上限时整体 `processLimitExceeded`，不静默截断。
+   - `proc_pidinfo(PROC_PIDTBSDINFO)` 读取 PID、父 PID、启动时间和状态，跳过僵尸进程。
+   - `proc_pidpath` 读取可执行路径并仅保留文件名，失败时回退 `pbi_name`/`pbi_comm`。
+   - 只对 Claude Code / Codex / Node 等候选进程，使用 `proc_pidinfo(PROC_PIDVNODEPATHINFO)` 读取 cwd，并使用 `sysctl(KERN_PROCARGS2)` 读取、解析 `argv`。
+3. `KERN_PROCARGS2` 解析严格按 `argc` 和有界参数区读取；截断、非 UTF-8、控制字符、参数数量不符时返回 `None`，由既有逻辑降级为 `commandLineUnavailable`，不猜测会话标识。
+4. 复用现有候选过滤、显式会话 ID 提取、父链校验、受管根及后代排除、确定性排序和固定不可用原因；不新增终端窗口/pane 猜测，仍返回 `terminalNotReliablyDiscoverable`。
+5. 新增 macOS 平台解析回归与 `MacOs` 分类/受管排除回归，测试不启动真实 Claude Code 或 Codex。
+
+## 保持不变
+
+- 外部会话发现只读，不提供 attach、输入、resume、停止、终止或配置写入入口。
+- 完整命令行、环境变量、凭据、令牌、终端输出不序列化、不写日志。
+- 历史记录与 rollout 元数据绝不作为当前存活证据。
+- PID 与启动时间无法精确核对时不隐藏外部进程；字段缺失、权限不足和解析失败按固定原因失败关闭。
+- Windows/Linux 现有行为与前端只读面板不变。
+
+## 验证
+
+- 本机未运行测试、构建、lint、格式或类型检查，未安装或打包；已做源码/文档静态审阅，`git diff --check` 无输出。
+- 推送后使用独立 PR 精确代码 head 的 GitHub Actions 验证 Windows 与 macOS Rust 质量门。
+- 尚未在真实 Apple Silicon 设备上核实受保护进程、系统权限差异及真实安装态外部 CLI 字段可用性；不宣称完成终端窗口/pane 映射。
+
+## 待核实项
+
+- macOS 受 SIP、权限或进程状态限制时，cwd/命令行读取失败应返回固定原因；真实设备字段可用性仍需后续人工核实。
+- macOS 与 Windows 一样，当前不读取 CLI rollout 元数据，只接受命令行显式且无冲突的会话 ID。
+- 真实 Claude Code / Codex 登录账号和外部终端中的进程不由本任务启动或接管。

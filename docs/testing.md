@@ -37,10 +37,16 @@
 
 ## 2026-12-31 · 外部会话只读发现（任务 77，待 PR 验证）
 
-- 后端分类回归使用可注入进程快照与受管身份，不启动任何 Claude Code / Codex 进程：`excludes_local_acp_and_daemon_trees_including_cli_descendants` 确认本地 PTY、ACP、daemon 根与其 CLI 后代均归为 `agentTermManaged` 并排除；`reused_pid_does_not_hide_a_new_external_process_and_parent_failure_is_explicit`、`missing_managed_start_times_do_not_hide_a_possible_external_pid_reuse` 与 `managed_descendants_require_complete_nonreversed_start_times` 覆盖 PID 复用、根/后代启动时间缺失、后代启动时间倒置时不得误排除或隐藏外部进程；`missing_and_inverted_parent_times_fail_closed` 覆盖父进程缺失、父启动时间缺失和父晚于子的固定原因；`only_explicit_valid_identifiers_are_kept_and_conflicts_fail_closed` 覆盖 Claude/Codex 显式 ID、无显式 ID、冲突 ID 和 `resume --last` 不绑定；`unavailable_fields_use_fixed_reasons_without_guessing_terminal_or_history` 确认 cwd/启动时间/命令行/终端窗口会话均以固定原因不可发现，不把历史记录当存活证据；`stable_sort_and_refresh_drop_exited_processes` 与 `node_wrappers_need_exact_cli_package_evidence` 覆盖确定性排序、刷新不残留已退出 PID 以及只在精确包路径证据下识别 Node 包装；`unsupported_platform_and_identity_failures_are_whole_snapshot_unavailable` 覆盖 macOS/平台不支持与受管身份失败时整体失败关闭。
+- 后端分类回归使用可注入进程快照与受管身份，不启动任何 Claude Code / Codex 进程：`excludes_local_acp_and_daemon_trees_including_cli_descendants` 确认本地 PTY、ACP、daemon 根与其 CLI 后代均归为 `agentTermManaged` 并排除；`reused_pid_does_not_hide_a_new_external_process_and_parent_failure_is_explicit`、`missing_managed_start_times_do_not_hide_a_possible_external_pid_reuse` 与 `managed_descendants_require_complete_nonreversed_start_times` 覆盖 PID 复用、根/后代启动时间缺失、后代启动时间倒置时不得误排除或隐藏外部进程；`missing_and_inverted_parent_times_fail_closed` 覆盖父进程缺失、父启动时间缺失和父晚于子的固定原因；`only_explicit_valid_identifiers_are_kept_and_conflicts_fail_closed` 覆盖 Claude/Codex 显式 ID、无显式 ID、冲突 ID 和 `resume --last` 不绑定；`unavailable_fields_use_fixed_reasons_without_guessing_terminal_or_history` 确认 cwd/启动时间/命令行/终端窗口会话均以固定原因不可发现，不把历史记录当存活证据；`stable_sort_and_refresh_drop_exited_processes` 与 `node_wrappers_need_exact_cli_package_evidence` 覆盖确定性排序、刷新不残留已退出 PID 以及只在精确包路径证据下识别 Node 包装；`macos_process_snapshot_is_available_and_keeps_managed_exclusions` 覆盖 macOS 可用快照与受管排除；`unsupported_platform_and_identity_failures_are_whole_snapshot_unavailable` 覆盖未实现平台与受管身份失败时整体失败关闭。
 - 受管身份来源回归覆盖 `SessionManager::managed_process_identities` 汇总本地 PTY、ACP 与 daemon 根身份；本地/ACP 使用启动时记录的操作系统启动时间，daemon 使用 checkpoint PID 与不晚于会话创建时间的当前操作系统启动时间，并沿同一快照内父子链覆盖 CLI 后代。发现逻辑不调用外部命令，不读取 CLI 历史或 rollout 元数据，不序列化完整命令行、环境变量、终端输出、Cookie 或令牌。
 - 前端回归 `ExternalSessionsDialog.test.tsx` 使用 mock Tauri `invoke`，确认打开即调用 `list_external_sessions`、显示固定不可发现原因、刷新后不残留已退出 PID，并且按钮集合只有“刷新/关闭”，不存在接管、输入、resume、停止或继续操作；`WorkspaceSidebar.test.tsx` 确认已有项目与会话状态下仍能从侧栏打开该只读入口。侧栏入口不受项目或运行会话条件控制，不新增 attach/接管命令。
 - 本机未运行测试、构建、lint、格式、检查、安装或打包（包括 `git diff --check`）；完整验证交由独立 PR 的 GitHub Actions，macOS 保持暂停。CLI rollout 元数据读取/匹配当前未实现；真实 Windows Terminal、提权进程与线上真实 CLI 账号尚未在本机核实。
+
+## 2027-01-01 · macOS 外部会话只读发现（任务 83，待 PR 验证）
+
+- `src-tauri/src/sessions/external_discovery.rs` 新增 macOS 平台分支，复用现有分类、受管排除与固定不可用原因逻辑，使用 `proc_listallpids`、`proc_pidinfo(PROC_PIDTBSDINFO/PROC_PIDVNODEPATHINFO)`、`proc_pidpath` 与 `sysctl(KERN_PROCARGS2)` 读取本机进程快照，不启动外部命令。
+- 新增 `procargs_parser_reads_exact_argument_count`、`procargs_parser_rejects_truncated_or_non_utf8_input`、`procargs_parser_preserves_node_wrapper_evidence`、`vnode_path_conversion_handles_fixed_buffer_layout` 回归，并在 `unsupported_platform_and_identity_failures_are_whole_snapshot_unavailable` 中覆盖 macOS 外部会话分类、显式 ID 和受管进程树排除。
+- 本机未运行测试、构建、lint、格式、检查、安装或打包（包括 `git diff --check`）；完整验证交由独立 PR 的 GitHub Actions。真实 Apple Silicon 设备与外部 CLI 字段可用性尚未核实。
 
 ## 2026-12-31 · daemon 会话定时任务能力（任务 76，待 PR 验证）
 

@@ -9,6 +9,12 @@
 - 同 head 的仅 macOS [Build packages run `53168771521`](https://github.com/SophiaData/AgentTerm/actions/runs/53168771521) 成功生成并上传未签名 `darwin-aarch64-dmg` 与 `agentterm-macos-arm64` 产物，完成内置 daemon、两页 PDF 预览、真实 macOS CLI PTY 和退出清理验收。Windows、npm 与发布 job 均跳过。
 - 当前只证明 GitHub Actions 隔离 macOS arm64 runner 上的未签名预览包构建与产品验收。真实 Apple Silicon 用户设备、Developer ID 签名、公证和正式安装/升级仍未完成。PR #266 未合并、未发布；完整证据见[任务 82 交接](docs/handoffs/task-82.md)。
 
+## 未发布：macOS 外部会话只读发现（任务 83，待验证）
+
+- 将外部会话只读发现从 Windows/Linux 补齐到 macOS，使用本机 `proc_*` 与 `sysctl(KERN_PROCARGS2)` 只读 API 获取进程、父 PID、启动时间、cwd、可执行文件与命令行，不启动 shell、`ps`、`lsof` 或其他外部命令。
+- 复用既有 Claude Code / Codex 候选识别、显式会话 ID 提取、AgentTerm 本地 PTY/ACP/daemon 受管根及后代排除、固定不可发现原因和确定性排序；不读取 CLI 历史或 rollout 元数据，不提供 attach、输入、resume、停止或配置写入。
+- 新增 macOS `KERN_PROCARGS2`、固定长度 vnode 路径解析与平台分类/受管排除回归；本机未运行测试、构建、lint、格式或检查，完整验证交由独立 PR 的 GitHub Actions。真实 Apple Silicon 设备、受保护进程字段可用性与终端窗口/pane 映射仍未验收。
+
 ## 未发布：跨项目多槽主任务产品化（任务 79，PR #262 代码验证通过、未合并）
 
 - 主任务工作台支持独立于项目或会话设置容量 `1..=64`，展示多个并行任务和队列。不同项目任务可在容量内并行，同一任务不可并发；容量增加或槽位释放不自动提升，用户需显式补全并晋升队首一项。
@@ -25,7 +31,7 @@
 ## 未发布：外部会话只读发现（任务 77，待验证）
 
 - 侧栏新增「外部会话」入口，命令面板也可打开同一只读面板；已有项目和运行会话时仍能查看本机外部 Claude Code / Codex 进程，只提供刷新与关闭，不接管、不输入、不 resume、不停止。
-- 后端只读命令 `list_external_sessions` 仅使用本机进程/OS API，不读取 CLI 历史、rollout 文件或外部配置，也不启动 shell、PowerShell、WMI、`tasklist`、`ps` 或 `lsof` 等外部命令。Windows 优先读取 ToolHelp、进程启动时间与只读 PEB/命令行，Linux 为 `/proc` best-effort，macOS 明确返回平台不支持。
+- 后端只读命令 `list_external_sessions` 仅使用本机进程/OS API，不读取 CLI 历史、rollout 文件或外部配置，也不启动 shell、PowerShell、WMI、`tasklist`、`ps` 或 `lsof` 等外部命令。Windows 优先读取 ToolHelp、进程启动时间与只读 PEB/命令行，Linux 为 `/proc` best-effort，macOS 使用 `proc_*` 与 `sysctl(KERN_PROCARGS2)` 直接读取进程（任务 83）。
 - 每项结果包含 PID、可执行文件、cwd、父 PID/启动时间/可验证父子关系、终端窗口或会话、启动时间、命令行显式给出的 session 标识与来源分类；本地 PTY、ACP、daemon 受管根仅在 PID 与操作系统启动时间均存在且完全一致时排除，后代也只沿每级父子启动时间完整且不倒退的父子链排除，时间缺失或 PID 复用时不隐藏。页面单独列明已排除来源。
 - 字段缺失、权限不足、PID 复用、父链倒置、无显式会话 ID、冲突 ID 或终端映射不可靠时均返回固定不可发现原因；CLI 历史、rollout 元数据与“最新 rollout”不能猜成当前存活会话。刷新不缓存旧 PID，多个外部会话稳定排序。
 - 新增可注入进程快照与受管身份的后端分类回归、前端只读/刷新/不可用原因与侧栏入口回归。本机未运行测试、构建、lint、格式、检查、安装或打包（含 `git diff --check`）；完整验证交由独立 PR 的 GitHub Actions，macOS 保持暂停，精确 head 结果待回填。
