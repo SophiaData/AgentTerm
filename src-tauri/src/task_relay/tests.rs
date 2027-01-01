@@ -1,6 +1,9 @@
 use super::cli::resolve_native;
 use super::protocol::{parse, prompt, stop_evidence};
-use super::recovery::{recover_after_failure, resume_recorded_after_recovery_with_binaries};
+use super::recovery::{
+    FailureRecoveryMode, phase, recover_after_failure,
+    resume_recorded_after_recovery_with_binaries,
+};
 use super::runner::{
     ensure_stop_request, run_observed, run_observed_with_start,
     run_recorded_with_control_with_binaries, run_with,
@@ -458,6 +461,115 @@ fn changed_ledger_blocks_next_launch() {
 }
 
 #[test]
+fn relay_phase_ignores_other_slot_revision_and_rejects_same_slot_pausing() {
+    let (ledger, ticket, _, _) = fixture();
+    ledger
+        .set_max_active_main_tasks(ticket.revision, 2)
+        .unwrap();
+    let other = ledger
+        .claim("other-task", "project-other", "owner-other")
+        .unwrap();
+    let current = ledger
+        .active_snapshot_exact(&ticket.project_id, &ticket.task_id, ticket.generation)
+        .unwrap();
+    let other_running = ledger
+        .set_phase_exact(
+            "project-other",
+            "owner-other",
+            "other-task",
+            other.generation,
+            current.revision,
+            Phase::Running,
+        )
+        .unwrap();
+
+    let running = phase(&ledger, &ticket, &current, Phase::Running).unwrap();
+    assert_eq!(running.revision, other_running.revision + 1);
+    assert_eq!(running.active.unwrap().phase, Phase::Running);
+
+    let before_pausing = ledger
+        .active_snapshot_exact(&ticket.project_id, &ticket.task_id, ticket.generation)
+        .unwrap();
+    let paused = ledger
+        .set_phase_exact(
+            &ticket.project_id,
+            &ticket.owner_id,
+            &ticket.task_id,
+            ticket.generation,
+            before_pausing.revision,
+            Phase::Pausing,
+        )
+        .unwrap();
+    assert!(matches!(
+        phase(&ledger, &ticket, &before_pausing, Phase::Verifying),
+        Err(RelayError::Ledger(_))
+    ));
+    let still_paused = ledger
+        .active_snapshot_exact(&ticket.project_id, &ticket.task_id, ticket.generation)
+        .unwrap();
+    assert_eq!(still_paused.revision, paused.revision);
+    assert_eq!(still_paused.active.unwrap().phase, Phase::Pausing);
+
+    let recovered = phase(&ledger, &ticket, &still_paused, Phase::RecoveryRequired).unwrap();
+    assert_eq!(recovered.active.unwrap().phase, Phase::RecoveryRequired);
+    assert_eq!(
+        ledger
+            .active_snapshot_exact("project-other", "other-task", other.generation)
+            .unwrap()
+            .active
+            .unwrap()
+            .phase,
+        Phase::Running
+    );
+}
+
+#[test]
+fn active_failure_recovery_ignores_other_slot_revision() {
+    let (ledger, ticket, _, _) = fixture();
+    ledger
+        .set_max_active_main_tasks(ticket.revision, 2)
+        .unwrap();
+    let other = ledger
+        .claim("other-task", "project-other", "owner-other")
+        .unwrap();
+    let initial = ledger
+        .active_snapshot_exact(&ticket.project_id, &ticket.task_id, ticket.generation)
+        .unwrap();
+    let running = phase(&ledger, &ticket, &initial, Phase::Running).unwrap();
+    ledger
+        .set_phase_exact(
+            "project-other",
+            "owner-other",
+            "other-task",
+            other.generation,
+            running.revision,
+            Phase::Running,
+        )
+        .unwrap();
+
+    recover_after_failure(&ledger, &ticket, FailureRecoveryMode::ActiveDispatch).unwrap();
+
+    assert_eq!(
+        ledger
+            .active_snapshot_exact(&ticket.project_id, &ticket.task_id, ticket.generation)
+            .unwrap()
+            .active
+            .unwrap()
+            .phase,
+        Phase::RecoveryRequired
+    );
+    assert_eq!(
+        ledger
+            .active_snapshot_exact("project-other", "other-task", other.generation)
+            .unwrap()
+            .active
+            .unwrap()
+            .phase,
+        Phase::Running
+    );
+}
+
+#[test]
 fn stop_racing_with_handoff_or_final_report_keeps_task_recoverable() {
     for stop_after in ["worker", "reviewer"] {
         let (ledger, ticket, plan, binaries) = fixture();
@@ -534,14 +646,26 @@ fn late_failure_cleanup_cannot_overwrite_a_new_dispatch_or_owner() {
             Phase::Running,
         )
         .unwrap();
-    recover_after_failure(&ledger, &ticket, &last).unwrap();
+    recover_after_failure(
+        &ledger,
+        &ticket,
+        FailureRecoveryMode::DelayedCleanup { last: &last },
+    )
+    .unwrap();
     assert_eq!(ledger.snapshot().unwrap(), new_dispatch);
 
     let wrong_owner = Ticket {
         owner_id: "another-owner".into(),
         ..ticket
     };
-    recover_after_failure(&ledger, &wrong_owner, &new_dispatch).unwrap();
+    recover_after_failure(
+        &ledger,
+        &wrong_owner,
+        FailureRecoveryMode::DelayedCleanup {
+            last: &new_dispatch,
+        },
+    )
+    .unwrap();
     assert_eq!(ledger.snapshot().unwrap(), new_dispatch);
 }
 
@@ -1055,7 +1179,14 @@ fn recovery_reports_an_uninitialized_ledger_without_releasing_the_active_one() {
         .project_dir
         .join(format!("{}-missing.log", ticket.task_id));
     let missing = Ledger::at(&path).unwrap();
-    assert!(recover_after_failure(&missing, &ticket, &last).is_err());
+    assert!(
+        recover_after_failure(
+            &missing,
+            &ticket,
+            FailureRecoveryMode::DelayedCleanup { last: &last },
+        )
+        .is_err()
+    );
     assert_eq!(ledger.snapshot().unwrap(), last);
     assert!(!path.exists());
 }
@@ -2121,6 +2252,127 @@ fn team_review_rejects_an_artifact_appended_during_review() {
     assert!(last.summary.contains("任务输入或产物已变化"));
     assert!(document.evidence.is_none());
     assert!(!store.evidence_valid_for_document(&document));
+}
+
+#[test]
+fn team_continues_after_cross_slot_revision_advance_and_records_events() {
+    let (ledger, mut ticket, plan, _) = fixture();
+    ledger
+        .set_max_active_main_tasks(ticket.revision, 2)
+        .unwrap();
+    let other = ledger
+        .claim("other-task", "project-other", "owner-other")
+        .unwrap();
+    ticket.revision = ledger
+        .active_snapshot_exact(&ticket.project_id, &ticket.task_id, ticket.generation)
+        .unwrap()
+        .revision;
+    ledger
+        .set_phase_exact(
+            "project-other",
+            "owner-other",
+            "other-task",
+            other.generation,
+            ticket.revision,
+            Phase::Running,
+        )
+        .unwrap();
+    let store = team_store(&ticket, &plan);
+    let task_id = ticket.task_id.clone();
+    let generation = ticket.generation;
+    let assignments = team_plan_assignments();
+    let mut calls = 0_usize;
+    let mut advanced_other = false;
+
+    run_team_with_binary(
+        &ledger,
+        &ticket,
+        &plan,
+        &store,
+        PathBuf::from("claude.exe"),
+        None,
+        |_spec, _timeout, event_id| {
+            calls += 1;
+            let role = event_id.split(':').nth(2).unwrap();
+            let (step, status, summary, items) = match role {
+                "2" => (
+                    "planner",
+                    "ready",
+                    "规划两项分工",
+                    Some(assignments.clone()),
+                ),
+                "3" => ("agent-1", "ready", "完成第一项", None),
+                "4" => ("agent-2", "ready", "完成第二项", None),
+                "7" => ("team-reviewer", "pass", "审查通过", None),
+                other => panic!("unexpected team role {other}"),
+            };
+            if role == "2" {
+                let current = ledger
+                    .active_snapshot_exact("project-other", "other-task", other.generation)
+                    .unwrap();
+                ledger
+                    .set_phase_exact(
+                        "project-other",
+                        "owner-other",
+                        "other-task",
+                        other.generation,
+                        current.revision,
+                        Phase::WaitingInput,
+                    )
+                    .unwrap();
+                advanced_other = true;
+            }
+            Ok(team_wire(
+                &task_id,
+                generation,
+                event_id,
+                step,
+                status,
+                summary,
+                items,
+                &format!("cross-slot-{event_id}"),
+            ))
+        },
+    )
+    .unwrap();
+
+    assert!(advanced_other);
+    assert_eq!(calls, 4);
+    let document = store.snapshot().unwrap();
+    assert_eq!(
+        document
+            .events
+            .iter()
+            .step_by(2)
+            .map(|event| event.step_id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["planner", "agent-1", "agent-2", "team-reviewer"]
+    );
+    let mut previous_sequence = 0;
+    for pair in document.events.chunks_exact(2) {
+        assert_eq!(pair[0].attempt_id, pair[1].attempt_id);
+        assert_eq!(pair[1].sequence, pair[0].sequence + 1);
+        assert!(pair[0].sequence > previous_sequence);
+        previous_sequence = pair[1].sequence;
+    }
+    assert_eq!(
+        ledger
+            .active_snapshot_exact(&ticket.project_id, &ticket.task_id, ticket.generation)
+            .unwrap()
+            .active
+            .unwrap()
+            .phase,
+        Phase::WaitingInput
+    );
+    assert_eq!(
+        ledger
+            .active_snapshot_exact("project-other", "other-task", other.generation)
+            .unwrap()
+            .active
+            .unwrap()
+            .phase,
+        Phase::WaitingInput
+    );
 }
 
 #[test]

@@ -10,7 +10,8 @@ use std::time::Duration;
 use super::model::{Plan, RelayError, ReportStatus, Ticket};
 use super::protocol::stop_evidence;
 use super::recovery::{
-    active_snapshot_for_ticket, phase, phase_from_current, recover_after_failure,
+    FailureRecoveryMode, active_snapshot_for_ticket, phase, phase_from_current,
+    recover_after_failure,
 };
 use super::runner::{ensure_stop_request, validate_plan};
 
@@ -60,18 +61,12 @@ pub(super) fn finish_failed_team_run(
     ticket: &Ticket,
     result: Result<(), RelayError>,
 ) -> Result<(), RelayError> {
-    if result.is_err() {
-        match active_snapshot_for_ticket(ledger, ticket) {
-            Ok(current) => {
-                if let Err(error) = recover_after_failure(ledger, ticket, &current) {
-                    eprintln!("AgentTerm team recovery failed: {error}");
-                }
-            }
-            Err(error) => eprintln!(
-                "AgentTerm team recovery skipped after ledger snapshot failure: {:?}",
-                error
-            ),
-        }
+    // The owning team thread calls this before its per-task dispatch lease ends.
+    if result.is_err()
+        && let Err(error) =
+            recover_after_failure(ledger, ticket, FailureRecoveryMode::ActiveDispatch)
+    {
+        eprintln!("AgentTerm team recovery failed: {error}");
     }
     result
 }
@@ -158,7 +153,6 @@ pub(super) fn run_team_with_binary(
         .canonicalize()
         .map_err(|_| RelayError::InvalidPlan)?;
     if before.generation != ticket.generation
-        || before.revision != ticket.revision
         || active.task_id != ticket.task_id
         || active.owner_id != ticket.owner_id
         || !matches!(
@@ -181,14 +175,21 @@ pub(super) fn run_team_with_binary(
         let document = store.snapshot().map_err(RelayError::Document)?;
         let step = team_next_step(&document, reply.as_deref())?;
         let role = team_role_number(&step).ok_or(RelayError::InvalidPlan)?;
-        let next_revision = current
-            .revision
-            .checked_add(1)
-            .ok_or(RelayError::InvalidPlan)?;
+        let next_phase = if step == "team-reviewer" {
+            Phase::Verifying
+        } else {
+            Phase::Running
+        };
+        current = phase(ledger, ticket, &current, next_phase)?;
+        let next_revision = current.revision;
         let dispatch = format!("{}:{}:{}", ticket.generation, next_revision, role);
-        let event_sequence = next_revision
-            .checked_mul(2)
-            .ok_or(RelayError::InvalidPlan)?;
+        let event_sequence = match next_revision.checked_mul(2) {
+            Some(sequence) => sequence,
+            None => {
+                recover_failed_team_prompt(ledger, ticket, &current);
+                return Err(RelayError::InvalidPlan);
+            }
+        };
         let prompt = match crate::task_team::prompt_result(
             ticket,
             &document,
@@ -225,15 +226,6 @@ pub(super) fn run_team_with_binary(
         } else {
             None
         };
-        let next_phase = if step == "team-reviewer" {
-            Phase::Verifying
-        } else {
-            Phase::Running
-        };
-        current = phase(ledger, ticket, &current, next_phase)?;
-        if current.revision != next_revision {
-            return Err(RelayError::Stale);
-        }
         let start_event = AttemptEvent {
             id: format!("{dispatch}:start"),
             sequence: event_sequence,

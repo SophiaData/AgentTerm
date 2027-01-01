@@ -136,14 +136,23 @@ pub(super) fn phase(
     current: &Snapshot,
     next: Phase,
 ) -> Result<Snapshot, RelayError> {
+    let active = current.active.as_ref().ok_or(RelayError::Stale)?;
+    if current.generation != ticket.generation
+        || active.task_id != ticket.task_id
+        || active.project_id != ticket.project_id
+        || active.owner_id != ticket.owner_id
+    {
+        return Err(RelayError::Stale);
+    }
+    let expected_phase = active.phase;
     let mut lock_retries = 0;
     loop {
-        match ledger.set_phase_exact(
+        match ledger.advance_phase_exact(
             &ticket.project_id,
             &ticket.owner_id,
             &ticket.task_id,
             ticket.generation,
-            current.revision,
+            expected_phase,
             next,
         ) {
             Err(crate::task_ledger::LedgerError::LockUnavailable) if lock_retries < 4 => {
@@ -164,16 +173,28 @@ pub(super) fn phase_from_current(
 ) -> Result<Snapshot, RelayError> {
     let current = active_snapshot_for_ticket(ledger, ticket)?;
     let active = current.active.as_ref().ok_or(RelayError::Stale)?;
-    if active.task_id != ticket.task_id || active.owner_id != ticket.owner_id {
+    if current.generation != ticket.generation
+        || active.task_id != ticket.task_id
+        || active.project_id != ticket.project_id
+        || active.owner_id != ticket.owner_id
+    {
         return Err(RelayError::Stale);
     }
     phase(ledger, ticket, &current, next)
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum FailureRecoveryMode<'a> {
+    /// The synchronous owner still holds this task's dispatch lease.
+    ActiveDispatch,
+    /// A later cleanup may run after a new same-task dispatch has started.
+    DelayedCleanup { last: &'a Snapshot },
+}
+
 pub(super) fn recover_after_failure(
     ledger: &Ledger,
     ticket: &Ticket,
-    last: &Snapshot,
+    mode: FailureRecoveryMode<'_>,
 ) -> Result<(), crate::task_ledger::LedgerError> {
     use crate::task_ledger::LedgerError;
     for retry in 0..5 {
@@ -190,7 +211,8 @@ pub(super) fn recover_after_failure(
             let Some(active) = &current.active else {
                 return Ok(());
             };
-            if active.task_id != ticket.task_id
+            if active.project_id != ticket.project_id
+                || active.task_id != ticket.task_id
                 || active.owner_id != ticket.owner_id
                 || !matches!(
                     active.phase,
@@ -199,25 +221,44 @@ pub(super) fn recover_after_failure(
             {
                 return Ok(());
             }
-            // Only our last state or one intervening stop/handoff belongs to
-            // this dispatch. Recovery followed by a new dispatch advances
-            // further; an old failure must never overwrite that new attempt.
-            let next_revision = last.revision.checked_add(1) == Some(current.revision);
-            if current != *last
-                && !(next_revision && matches!(active.phase, Phase::Pausing | Phase::Verifying))
-            {
-                return Ok(());
+            match mode {
+                FailureRecoveryMode::ActiveDispatch => {
+                    match ledger.advance_phase_exact(
+                        &ticket.project_id,
+                        &ticket.owner_id,
+                        &ticket.task_id,
+                        ticket.generation,
+                        active.phase,
+                        Phase::RecoveryRequired,
+                    ) {
+                        Ok(_) | Err(LedgerError::RecoveryRequired) => Ok(()),
+                        Err(error) => Err(error),
+                    }
+                }
+                FailureRecoveryMode::DelayedCleanup { last } => {
+                    // Only our last state or one intervening stop/handoff
+                    // belongs to this dispatch. Recovery followed by a new
+                    // dispatch advances further; an old failure must never
+                    // overwrite that new attempt.
+                    let next_revision = last.revision.checked_add(1) == Some(current.revision);
+                    if current != *last
+                        && !(next_revision
+                            && matches!(active.phase, Phase::Pausing | Phase::Verifying))
+                    {
+                        return Ok(());
+                    }
+                    ledger
+                        .set_phase_exact(
+                            &ticket.project_id,
+                            &ticket.owner_id,
+                            &ticket.task_id,
+                            ticket.generation,
+                            current.revision,
+                            Phase::RecoveryRequired,
+                        )
+                        .map(|_| ())
+                }
             }
-            ledger
-                .set_phase_exact(
-                    &ticket.project_id,
-                    &ticket.owner_id,
-                    &ticket.task_id,
-                    ticket.generation,
-                    current.revision,
-                    Phase::RecoveryRequired,
-                )
-                .map(|_| ())
         })();
         match result {
             Err(LedgerError::LockUnavailable | LedgerError::Stale) if retry < 4 => {

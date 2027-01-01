@@ -10,7 +10,8 @@ use std::time::Duration;
 use super::model::{Outcome, Plan, RelayError, ReportStatus, Role, TEXT_LIMIT, Ticket};
 use super::protocol::{parse, prompt, stop_evidence};
 use super::recovery::{
-    active_snapshot_for_ticket, phase, phase_from_current, recover_after_failure,
+    FailureRecoveryMode, active_snapshot_for_ticket, phase, phase_from_current,
+    recover_after_failure,
 };
 
 /// Executes at most two fresh processes, sequentially. Nothing is retried or
@@ -194,8 +195,7 @@ pub(super) fn run_observed_with_start(
         .map_err(|_| RelayError::InvalidPlan)?;
     let before = active_snapshot_for_ticket(ledger, ticket)?;
     let active = before.active.as_ref().ok_or(RelayError::Stale)?;
-    if before.revision != ticket.revision
-        || before.generation != ticket.generation
+    if before.generation != ticket.generation
         || active.task_id != ticket.task_id
         || active.owner_id != ticket.owner_id
         || !active.phase.is_reserved()
@@ -336,8 +336,10 @@ pub(super) fn run_observed_with_start(
         Ok(())
     })();
     // Preserve the dispatch error even if recording the recovery phase fails.
+    // The owning relay thread still holds its per-task dispatch lease here.
     if result.is_err()
-        && let Err(error) = recover_after_failure(ledger, ticket, &outcome.snapshot)
+        && let Err(error) =
+            recover_after_failure(ledger, ticket, FailureRecoveryMode::ActiveDispatch)
     {
         eprintln!("AgentTerm relay recovery failed: {error}");
     }
