@@ -4,7 +4,7 @@
 - 工作树：任务 83 独立 worktree（文档不记录本机绝对路径）
 - 分支：`feat/task83-macos-external-discovery-20270101`
 - 基线：`origin/main` `8f02e5d8ce43e3990723a857000063d6827d7a1d`（任务 82 / PR #266 合并后）
-- 状态：[PR #267](https://github.com/SophiaData/AgentTerm/pull/267) 已创建，等待精确代码 head 的 GitHub Actions 验证；未合并、未发布。
+- 状态：[PR #267](https://github.com/SophiaData/AgentTerm/pull/267) OPEN、已验证、未合并、未发布。精确代码 head 为 `c31c41c689d4f561203546c7ab632c689cf8de7b`；文档回填提交不改变本文件绑定到该代码 head 的 CI 证据。
 - 修改范围：`src-tauri/src/sessions/external_discovery.rs`、`src-tauri/src/resource_usage.rs`、`src-tauri/src/resource_usage/platform.rs`、任务 83 交接、任务台账、测试记录、任务日志、更新日志、README、PRD 与架构说明。
 - 边界：只补齐 macOS 只读进程发现；不接管外部会话，不读取 CLI 历史或 rollout 元数据，不启动外部命令，不修改外部进程或配置，不降低既有 Windows/Linux 的失败关闭规则。
 - 验证状态：本机仅进行源码阅读、编辑和 diff 审查，未运行测试、构建、lint、格式或类型检查，也未安装或打包；本地审查输出不作为验证证据。完整验证使用独立 PR 精确代码 head 的 GitHub Actions。
@@ -37,7 +37,8 @@
 ## 验证
 
 - 本机仅做源码阅读、编辑和 diff 审查，未运行测试、构建、lint、格式或类型检查，未安装或打包；本地审查输出不作为验证证据。
-- 推送后使用独立 PR 精确代码 head 的 GitHub Actions 验证 Windows 与 macOS Rust 质量门。
+- 精确代码 head `c31c41c689d4f561203546c7ab632c689cf8de7b` 的 [Project quality run `53178657356`](https://github.com/SophiaData/AgentTerm/actions/runs/53178657356) 全绿：`changes`、`frontend`、`rust-windows` 与 `quality (macos-latest)` 全部成功，macOS job 实际执行。
+- macOS job 的 Rust workspace checks 通过，`agentterm` lib 为 `640 passed; 0 failed; 8 ignored`；新增的 `managed_process_birth_matches_external_snapshot_start_time` 与 `macos_process_snapshot_is_available_and_keeps_managed_exclusions` 均明确通过；同 job 的真实 macOS CLI steering/session resume 验收通过。
 - 尚未在真实 Apple Silicon 设备上核实受保护进程、系统权限差异及真实安装态外部 CLI 字段可用性；不宣称完成终端窗口/pane 映射。
 
 ## 待核实项

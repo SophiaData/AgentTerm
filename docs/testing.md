@@ -43,11 +43,12 @@
 - 前端回归 `ExternalSessionsDialog.test.tsx` 使用 mock Tauri `invoke`，确认打开即调用 `list_external_sessions`、显示固定不可发现原因、刷新后不残留已退出 PID，并且按钮集合只有“刷新/关闭”，不存在接管、输入、resume、停止或继续操作；`WorkspaceSidebar.test.tsx` 确认已有项目与会话状态下仍能从侧栏打开该只读入口。侧栏入口不受项目或运行会话条件控制，不新增 attach/接管命令。
 - 本机未运行测试、构建、lint、格式、检查、安装或打包（包括 `git diff --check`）；完整验证交由独立 PR 的 GitHub Actions，macOS 保持暂停。CLI rollout 元数据读取/匹配当前未实现；真实 Windows Terminal、提权进程与线上真实 CLI 账号尚未在本机核实。
 
-## 2027-01-01 · macOS 外部会话只读发现（任务 83，待 PR 验证）
+## 2027-01-01 · macOS 外部会话只读发现（任务 83，PR #267）
 
 - `src-tauri/src/sessions/external_discovery.rs` 新增 macOS 平台分支，复用现有分类、受管排除与固定不可用原因逻辑，使用 `proc_listallpids`、`proc_pidinfo(PROC_PIDTBSDINFO/PROC_PIDVNODEPATHINFO)`、`proc_pidpath` 与 `sysctl(KERN_PROCARGS2)` 读取本机进程快照，不启动外部命令。
 - 新增 `procargs_parser_reads_exact_argument_count`、`procargs_parser_rejects_truncated_or_non_utf8_input`、`procargs_parser_preserves_node_wrapper_evidence`、`vnode_path_conversion_handles_fixed_buffer_layout`、`managed_process_birth_matches_external_snapshot_start_time` 回归，并在 `macos_process_snapshot_is_available_and_keeps_managed_exclusions` 中覆盖 macOS 外部会话分类、显式 ID 和受管进程树排除。
 - 本机仅做源码阅读、编辑和 diff 审查，未运行测试、构建、lint、格式或类型检查，未安装或打包；本地审查输出不作为验证证据。完整验证交由独立 PR 的 GitHub Actions。真实 Apple Silicon 设备与外部 CLI 字段可用性尚未核实。
+- 精确代码 head `c31c41c689d4f561203546c7ab632c689cf8de7b` 的 [Project quality run `53178657356`](https://github.com/SophiaData/AgentTerm/actions/runs/53178657356) 全绿：`changes`、`frontend`、`rust-windows` 与 `quality (macos-latest)` 全部成功；macOS job 的 `agentterm` lib 为 `640 passed; 0 failed; 8 ignored`，新增启动时间一致性与 macOS 分类/受管排除回归通过，真实 macOS CLI steering/session resume 验收通过。
 
 ## 2026-12-31 · daemon 会话定时任务能力（任务 76，待 PR 验证）
 
