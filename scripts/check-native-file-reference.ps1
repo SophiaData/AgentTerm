@@ -162,7 +162,7 @@ function Wait-TextContaining($window, [string] $text, [int] $seconds = 30) {
   throw "UIA text containing '$text' not found"
 }
 
-function Scroll-WorkbenchToTop($window) {
+function Get-WorkbenchScrollPattern($window) {
   $nameCondition = New-Object System.Windows.Automation.PropertyCondition(
     [System.Windows.Automation.AutomationElement]::NameProperty,
     '任务工作台'
@@ -180,12 +180,19 @@ function Scroll-WorkbenchToTop($window) {
           [System.Windows.Automation.ScrollPattern]::Pattern,
           [ref]$scroll
         ) -and $scroll.Current.VerticallyScrollable) {
-        $scroll.SetScrollPercent(-1.0, 0.0)
-        Start-Sleep -Milliseconds 250
-        return
+        return $scroll
       }
       $element = $walker.GetParent($element)
     }
+  }
+  return $null
+}
+
+function Scroll-WorkbenchToTop($window) {
+  $scroll = Get-WorkbenchScrollPattern $window
+  if ($null -ne $scroll) {
+    $scroll.SetScrollPercent(-1.0, 0.0)
+    Start-Sleep -Milliseconds 250
   }
 }
 
@@ -761,10 +768,18 @@ function Get-ActiveTaskIdForProject($LedgerPath, [string] $ProjectPath, [int] $S
 
 function Select-ActiveSlot($window, [string] $TaskId, [string] $Goal) {
   $deadline = (Get-Date).AddSeconds(60)
+  $scroll = Get-WorkbenchScrollPattern $window
+  if ($null -ne $scroll) {
+    $scroll.SetScrollPercent(-1.0, 0.0)
+  }
+  $clicked = $false
   do {
     $documentText = Get-UiaDocumentText $window
     if ($null -ne $documentText) {
-      if ($documentText.Contains($Goal)) { return }
+      $activeTaskPattern = '当前任务\s*' + [System.Text.RegularExpressions.Regex]::Escape($Goal)
+      if ([System.Text.RegularExpressions.Regex]::IsMatch($documentText, $activeTaskPattern)) {
+        return
+      }
     } else {
       $goalCondition = New-Object System.Windows.Automation.PropertyCondition(
         [System.Windows.Automation.AutomationElement]::NameProperty,
@@ -774,29 +789,29 @@ function Select-ActiveSlot($window, [string] $TaskId, [string] $Goal) {
         return
       }
     }
-    $scrolled = $false
-    $textPattern = Get-UiaTextPattern $window
-    if ($null -ne $textPattern) {
-      try {
-        $taskRange = $textPattern.DocumentRange.FindText($TaskId, $false, $false)
-        if ($taskRange) {
-          $taskRange.ScrollIntoView($true)
-          $scrolled = $true
-          Start-Sleep -Milliseconds 200
-        }
-      } catch [System.Windows.Automation.ElementNotAvailableException] {
-      }
-    }
-    if (-not $scrolled) {
-      Scroll-WorkbenchToTop $window
-    }
     $button = Find-Button $window "$TaskId · " $true
-    if ($button) {
+    if ($button -and -not $clicked) {
       Invoke-Button $button
-      Start-Sleep -Milliseconds 300
+      $clicked = $true
+      Start-Sleep -Milliseconds 500
       continue
     }
-    Start-Sleep -Milliseconds 250
+    if ($null -ne $scroll) {
+      $before = $scroll.Current.VerticalScrollPercent
+      $scroll.Scroll(
+        [System.Windows.Automation.ScrollAmount]::NoAmount,
+        [System.Windows.Automation.ScrollAmount]::LargeIncrement
+      )
+      Start-Sleep -Milliseconds 250
+      $after = $scroll.Current.VerticalScrollPercent
+      if ([Math]::Abs($after - $before) -lt 0.1) {
+        $scroll.SetScrollPercent(-1.0, 0.0)
+        $clicked = $false
+        Start-Sleep -Milliseconds 500
+      }
+    } else {
+      Start-Sleep -Milliseconds 250
+    }
   } while ((Get-Date) -lt $deadline)
   throw "Active task slot '$TaskId' did not display goal '$Goal'"
 }
