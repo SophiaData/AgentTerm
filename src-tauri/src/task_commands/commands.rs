@@ -168,24 +168,48 @@ pub fn enqueue_workbench_task(
     summary: String,
     source_session_id: Option<String>,
 ) -> Result<WorkbenchView, String> {
-    let source_session_id = source_session_id
+    let source_session = source_session_id
         .map(|session_id| {
-            let info = sessions
+            sessions
                 .session_info(&session_id)
-                .map_err(|_| "来源会话不存在或已经结束，不能排队".to_string())?;
-            if info.project_path != project_id {
-                return Err("来源会话不属于当前项目，不能排队".to_string());
-            }
-            Ok(info.id)
+                .map_err(|_| "来源会话不存在或已经结束，不能排队".to_string())
         })
         .transpose()?;
-    state.enqueue_with_source(
+    enqueue_workbench_task_with_source(
+        &state,
         &projects,
-        source_session_id.as_deref(),
+        source_session.as_ref(),
         &task_id,
         &project_id,
         &request_id,
         &summary,
+    )
+}
+
+pub(super) fn enqueue_workbench_task_with_source(
+    state: &TaskLedgerState,
+    projects: &ProjectStore,
+    source_session: Option<&crate::sessions::SessionInfo>,
+    task_id: &str,
+    project_id: &str,
+    request_id: &str,
+    summary: &str,
+) -> Result<WorkbenchView, String> {
+    let source_session_id = source_session
+        .map(|info| {
+            if info.project_path != project_id {
+                return Err("来源会话不属于当前项目，不能排队".to_string());
+            }
+            Ok(info.id.as_str())
+        })
+        .transpose()?;
+    state.enqueue_with_source(
+        projects,
+        source_session_id,
+        task_id,
+        project_id,
+        request_id,
+        summary,
     )
 }
 

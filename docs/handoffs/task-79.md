@@ -132,6 +132,7 @@
 - Teambition 来源预留后端不再按全局 `queue_pending`、`parallel_occupied` 或 `managed_occupied` 拒绝；`BoardSnapshot`、Rust/TS 类型和前端已删除 `workflowAdmission` 旧协议字段，避免两套准入口径并存。
 - Windows 安装态探针在同一已安装 app 内启动两个项目的 CLI 会话和任务，通过真实 loopback 团队 fixture 的双 planner barrier 证明两个 `dispatch_active` 同时存在、账本两个槽同时运行、两路文档独立推进；释放后 FIFO 不自动提升，用户显式补全并晋升恰好一项。
 - 项目/来源写冲突继续由 Worktree 写者租约和来源任务占用检查阻断；容量只裁决跨任务主槽，不替代同项目写冲突检查。
+- 排队来源会话是可选字段；显式提供时必须存在并属于目标项目，前端只在与目标项目精确匹配时传入当前会话，后端继续拒绝不存在或跨项目的来源会话。
 
 ## 验收
 
@@ -152,6 +153,6 @@
 - Windows 安装态矩阵：`windows-data-workbench` 使用 `cli: [claude, codex]`、`max-parallel: 1`、`fail-fast: false`。每个 CLI 使用独立 fresh GitHub hosted runner，安装两份官方 CLI 后由 `AGENTTERM_DESKTOP_DATA_CLI` 只验证对应矩阵项，保留双项目并发、两独立 session、10 秒静置、现有超时和全部业务断言。
 - Windows 安装态覆盖：`scripts/check-native-file-reference.ps1` 作为已安装 app 产品入口，验证容量 0/65、低于 active 数、2 项目同时占槽、两个 FIFO 项、容量调整不自动提升、两个独立会话并行派发且同时显示“派发中”、双 planner 在 loopback fixture barrier 同时到达后分别推进、来源任务人工完成、第二项目任务人工结束、槽位释放不自动提升、显式晋升恰好一项、重启后容量保持 2。`scripts/check-native-codex.py` 逐任务校验团队调用、账本阶段、文档事件和人工决定绑定。
 - 静态复读（不作为运行验证证据）：`ActiveDispatch` 全部构造带 `project_id`；生产主任务路径无账本 `snapshot()` / `while_unoccupied()`；`QueueItemView` 与 TS 队列 fixture 带 `projectId`；`QueueList` 下拉对 `project`/`project-two` 使用精确匹配；Python/PowerShell 探针分支与断言已复读。
-- 精确代码 head 验证：`7a008b3a24f9a5b7007d28dc11a270650e15840c` 的 [Project quality run `53134544234`](https://github.com/SophiaData/AgentTerm/actions/runs/53134544234) 通过（`changes`、`frontend`、`rust-windows` 成功，`quality (macos-latest)` 跳过）。同 head 的仅 Windows [Build packages run `53135675041`](https://github.com/SophiaData/AgentTerm/actions/runs/53135675041) 通过，`desktop (windows-latest)`、`windows-codex-reference`、`windows-data-workbench (claude)`、`windows-data-workbench (codex)` 全部成功，`tui`、`publish-prerelease`、`publish-npm` 与 macOS 作业跳过。未发布 npm 或 Release，PR #262 未合并。
+- 精确代码 head 验证：`7a008b3a24f9a5b7007d28dc11a270650e15840c` 的 [Project quality run `53134544234`](https://github.com/SophiaData/AgentTerm/actions/runs/53134544234) 通过（`changes`、`frontend`、`rust-windows` 成功，`quality (macos-latest)` 跳过）。同 head 的仅 Windows [Build packages run `53135675041`](https://github.com/SophiaData/AgentTerm/actions/runs/53135675041) 通过，`desktop (windows-latest)`、`windows-codex-reference`、`windows-data-workbench (claude)`、`windows-data-workbench (codex)` 全部成功，`tui`、`publish-prerelease`、`publish-npm` 与 macOS 作业跳过。未发布 npm 或 Release，PR #262 已合入 `main`（合并提交 `84b6868fc526c9dff21ac0cd4d42c755d9eaedd8`）。
 - 文档 head 边界：每次文档回填都会产生新的 PR head，并由后续 CI 再次验证；本文件不预写尚未产生的文档 head 结果。
 - 本机限制与误操作披露：本机未运行 `cargo`、npm、测试、构建、安装、lint、格式、打包或其它检查。执行过程中曾两次误运行只读 `git diff --check`，两次均无输出，且均不作为验证证据。

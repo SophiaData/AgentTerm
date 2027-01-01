@@ -2658,6 +2658,73 @@ fn controlled_dispatch_requires_a_matching_live_session_link() {
 }
 
 #[test]
+fn queued_source_session_must_match_the_target_project_without_mutating_the_ledger() {
+    let (_fixture, state, projects, project) = configured();
+    let other_project = "/other-project";
+    let source_session = SessionInfo {
+        id: "source-session-1".into(),
+        tool_id: "claude".into(),
+        tool_name: "Claude Code".into(),
+        project_path: other_project.into(),
+        title: None,
+        cli_session_id: None,
+        schedule_task_available: None,
+        daemon_failure_reason: None,
+        reattached: None,
+        replay_gap: None,
+        reattach_notice: None,
+    };
+    let before = state.ledger().unwrap().queue_snapshot().unwrap();
+    let error = super::commands::enqueue_workbench_task_with_source(
+        &state,
+        &projects,
+        Some(&source_session),
+        "queued-mismatch",
+        &project,
+        "request-mismatch",
+        "来源会话不应跨项目排队",
+    )
+    .unwrap_err();
+    assert_eq!(error, "来源会话不属于当前项目，不能排队");
+    assert_eq!(state.ledger().unwrap().queue_snapshot().unwrap(), before);
+}
+
+#[test]
+fn queued_source_session_from_the_target_project_is_preserved_on_the_queue_item() {
+    let (_fixture, state, projects, project) = configured();
+    let source_session = SessionInfo {
+        id: "source-session-1".into(),
+        tool_id: "claude".into(),
+        tool_name: "Claude Code".into(),
+        project_path: project.clone(),
+        title: None,
+        cli_session_id: None,
+        schedule_task_available: None,
+        daemon_failure_reason: None,
+        reattached: None,
+        replay_gap: None,
+        reattach_notice: None,
+    };
+    let queued = super::commands::enqueue_workbench_task_with_source(
+        &state,
+        &projects,
+        Some(&source_session),
+        "queued-match",
+        &project,
+        "request-match",
+        "来源会话同项目排队",
+    )
+    .unwrap();
+    assert_eq!(queued.queue.len(), 1);
+    assert_eq!(queued.queue[0].task_id, "queued-match");
+    assert_eq!(queued.queue[0].project_id, project);
+    assert_eq!(
+        queued.queue[0].request_source_session_id.as_deref(),
+        Some("source-session-1")
+    );
+}
+
+#[test]
 fn controlled_dispatch_blocks_effective_unresolved_receipts_until_manual_reconciliation() {
     let link = SessionLink {
         id: "session-controlled".into(),
