@@ -2515,7 +2515,7 @@ fn session_recovery_gate(
     }
     #[cfg(not(windows))]
     {
-        return (false, Some("当前平台无法证明旧进程已退出，暂不允许接续"));
+        (false, Some("当前平台无法证明旧进程已退出，暂不允许接续"))
     }
     #[cfg(windows)]
     {

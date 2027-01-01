@@ -3281,13 +3281,18 @@ mod tests {
     }
 
     fn start_request(session_id: &str) -> DaemonPtyStartRequest {
+        let project_path = if cfg!(windows) {
+            "E:\\project"
+        } else {
+            "/tmp/AgentTerm"
+        };
         DaemonPtyStartRequest {
             session_id: session_id.to_string(),
             tool_id: "codex".to_string(),
             tool_name: "Codex".to_string(),
-            checkpoint_project_path: "E:\\project".to_string(),
-            project_path: "E:\\project".to_string(),
-            cwd: std::path::PathBuf::from("E:\\project"),
+            checkpoint_project_path: project_path.to_string(),
+            project_path: project_path.to_string(),
+            cwd: std::path::PathBuf::from(project_path),
             binary: std::path::PathBuf::from("codex"),
             args: vec!["--sandbox".to_string(), "workspace-write".to_string()],
             rows: 24,
@@ -3342,7 +3347,7 @@ mod tests {
     static CHECKPOINT_SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
     fn checkpoint_store(label: &str) -> (DaemonCheckpointStore, PathBuf) {
-        let directory = std::env::temp_dir().join(format!(
+        let directory = std::env::temp_dir().canonicalize().unwrap().join(format!(
             "agentterm-daemon-reattach-{label}-{}-{}",
             std::process::id(),
             CHECKPOINT_SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
@@ -3538,7 +3543,7 @@ mod tests {
             let backend = FakeBackend::new(Vec::new());
             let sessions = DaemonPtySessions::with_backend(backend.clone());
             let agy_path = (tool_id == "agy").then(|| {
-                let path = std::env::temp_dir().join(format!(
+                let path = std::env::temp_dir().canonicalize().unwrap().join(format!(
                     "agentterm-daemon-schedule-agy-{}-{tool_id}.json",
                     std::process::id()
                 ));
