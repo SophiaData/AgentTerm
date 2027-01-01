@@ -17,7 +17,9 @@ Windows 首次运行时可能出现 SmartScreen 提示。
 [PR #249](https://github.com/SophiaData/AgentTerm/pull/249) 合入 `main`（merge `73c39eb8ce7e796d332d04c868502f849670cffd`，主线
 [Project quality 52762415400](https://github.com/SophiaData/AgentTerm/actions/runs/52762415400) 通过）；任务 62 的 Windows 安装态
 Claude Code 与 Codex 自动团队验收已通过 [PR #246](https://github.com/SophiaData/AgentTerm/pull/246) 合入 `main`（最终 head `002afa0a214058feefccd4a3d4e834b91030ce3c`，merge `4e05ab7cbfcf5cff54850605b5bcef8e357c2131`，Project quality `52795011976` 与仅 Windows 完整 Build packages `52795071996` 通过）。
-macOS 验证按当前项目安排暂停。
+截至 2027-01-01，macOS arm64 GitHub Actions 隔离 runner 的质量门、真实 Claude CLI、HTTPS 控制面、未签名 DMG、内置 daemon、PDF 预览与 TUI 已通过
+[PR #266](https://github.com/SophiaData/AgentTerm/pull/266)。当前发布页仍未提供正式 macOS 安装包，真实 Apple Silicon 真机、
+Developer ID 签名、公证和正式安装/升级尚未验收。
 
 [下载最新测试版](https://github.com/SophiaData/AgentTerm/releases) ·
 [查看当前开发状态](docs/tasks.md) ·
@@ -125,7 +127,8 @@ agentterm
 npm 包内置桌面程序、daemon 和移动页面资源。当前发布版本可在 [npm](https://www.npmjs.com/package/agentterm) 查看。
 
 macOS 预览包要求 Apple Silicon；当前测试版不提供 Intel Mac 包。
-当前发布页的可下载安装资产为 Windows x64。macOS 测试按项目安排暂停。
+当前发布页的可下载安装资产为 Windows x64。macOS arm64 已在 GitHub Actions 隔离 runner 通过未签名预览包与产品验收，
+真实 Apple Silicon 真机、签名、公证和正式安装/升级仍未验收。
 
 ![AgentTerm 项目文件浏览](docs/images/agentterm-files.png)
 
@@ -190,8 +193,8 @@ pnpm dev:app
 pnpm check
 ```
 
-完整测试和打包优先由 GitHub Actions 执行；当前 Windows 质量门、桌面打包和安装态
-验收使用独立 job，macOS 工作流按项目安排暂停。项目结构、存储边界和原生验收
+完整测试和打包优先由 GitHub Actions 执行；Windows 与 macOS 质量门、桌面打包和安装态
+验收使用独立 job，macOS GitHub Actions 验收已恢复。项目结构、存储边界和原生验收
 记录按问题从 [项目索引](PROJECT_INDEX.md) 定位。上述命令是使用说明，
 不构成执行授权，也不表示本轮已运行。
 

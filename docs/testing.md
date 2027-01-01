@@ -1,5 +1,16 @@
 # Testing policy
 
+## 2027-01-01 · macOS arm64 GitHub Actions 产品验收恢复（任务 82，PR #266）
+
+- 质量门修复覆盖 macOS Clippy `needless_return`、Unix 测试临时目录系统别名规范化、Windows `git worktree` 不接受 verbatim 临时路径前缀，以及 `daemon_adapter` 测试夹具使用宿主机平台绝对路径。生产路径不得经过符号链接或 Windows 重解析点的校验和既有负向测试均未放宽。
+- `background_pty.rs` 的 Unix 进程组探测将 macOS 仅剩未回收僵尸进程时的 `EPERM` 视为进程组仍存在，继续等待 `ESRCH` 或 10 秒确认超时。初次 `SIGKILL` 失败、未知错误和超时仍失败关闭，`STOP_UNCONFIRMED` 的会话保留与禁止重复停止/输入/缩放语义未变。
+- `scripts/check-mobile-https.py` 改用显式 OpenSSL 配置文件生成临时 CA，确保 macOS LibreSSL 也写入 `basicConstraints=critical,CA:TRUE`、`keyUsage=critical,keyCertSign,cRLSign` 与 `subjectKeyIdentifier=hash`。服务器证书继续携带 `DNS:localhost` SAN 与 CA 主体键标识，Python 继续使用 `ssl.create_default_context(cafile=...)` 严格校验证书链和主机名，未使用 `CERT_NONE` 或关闭主机名校验。
+- 精确代码 head `56939529bfa92cd0ce7f8719e62baf105848558b` 的 [Project quality run `53166986196`](https://github.com/SophiaData/AgentTerm/actions/runs/53166986196) 全绿：`changes`、`frontend`、`rust-windows` 与 `quality (macos-latest)`（job `164640194541`）全部成功，macOS job 实际执行。
+- macOS job 的 Rust 回归中 `agentterm` lib 为 `634 passed; 0 failed; 8 ignored`，`daemon_process_e2e` 为 `17 passed; 0 failed`，`background_pty_owns_tree_replay_input_stop_confirmation_and_restart_liveness` 明确通过。真实 Claude CLI steering/session resume 与移动 HTTPS 控制面验收通过，日志输出 `HTTPS: two isolated daemons, one admitted worker, reconnect verified, replay denied` 与 `Mobile HTTPS: verified TLS, bundled page, scoped approval, receipt and revocation`。
+- 同 head 的仅 macOS [Build packages run `53168771521`](https://github.com/SophiaData/AgentTerm/actions/runs/53168771521) 全绿，上传 `darwin-aarch64-dmg`（7,673,976 字节）与 `agentterm-macos-arm64`（294,064 字节）产物。`desktop (macos-latest)`（job `164645817167`）覆盖 arm64 daemon、桌面安装包、内置 daemon、文件预览与真实 macOS CLI PTY 清理，日志确认 `WKWebView: rendered both bundled PDF pages and released the worker`、`Desktop started its bundled daemon` 与 `No surviving bundled daemon after native desktop exit`。`tui (macos-latest)`（job `164645817613`）成功。
+- 打包 run 中 Windows、`windows-codex-reference`、`windows-data-workbench`、`publish-npm` 与 `publish-prerelease` 均按参数跳过，没有发布或生成正式 Release。仓库变量 `PAUSE_MACOS_QUALITY=false` 由主审另行恢复，不属于代码提交。
+- 本机未运行测试、构建、lint、格式、类型检查、安装或打包（包括 `git diff --check`）。已验证范围是 GitHub Actions 隔离 macOS arm64 runner 上的未签名预览包构建与产品验收，真实 Apple Silicon 用户设备、Developer ID 签名、公证、正式安装/升级和真实移动设备仍未验收。完整证据见[任务 82 交接](handoffs/task-82.md)。
+
 ## 2026-12-31 · 跨项目多槽主任务产品化（任务 79，PR #262）
 
 - 主任务账本 v3 继续作为唯一容量、FIFO 与 active 来源；回归覆盖本机容量读取/CAS 调整、容量 0/65/低于 active 数拒绝、跨项目多 active、同一任务并发派发拒绝、精确停止/恢复/释放，以及容量增加或槽位释放后 FIFO 不自动提升。

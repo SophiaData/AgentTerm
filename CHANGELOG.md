@@ -2,6 +2,13 @@
 
 > 给老板看的白话流水账：每完成一个功能记一条，新条目在最上面。
 
+## 未发布：macOS arm64 GitHub Actions 产品验收恢复（任务 82，PR #266 已验证、未合并）
+
+- 恢复 macOS arm64 质量门。修复 macOS Clippy 多余返回、测试临时目录和宿主机绝对路径夹具、macOS 僵尸进程组探测返回 `EPERM` 时的停止确认，以及 LibreSSL 下临时 CA 扩展生成。生产路径安全校验、进程树停止确认和 HTTPS 主机名/证书校验都没有放宽。
+- 精确代码 head `56939529bfa92cd0ce7f8719e62baf105848558b` 的 [Project quality run `53166986196`](https://github.com/SophiaData/AgentTerm/actions/runs/53166986196) 全绿，`quality (macos-latest)` 实际执行并通过 Rust 全量回归、真实 Claude CLI 与 HTTPS 控制面验收。
+- 同 head 的仅 macOS [Build packages run `53168771521`](https://github.com/SophiaData/AgentTerm/actions/runs/53168771521) 成功生成并上传未签名 `darwin-aarch64-dmg` 与 `agentterm-macos-arm64` 产物，完成内置 daemon、两页 PDF 预览、真实 macOS CLI PTY 和退出清理验收。Windows、npm 与发布 job 均跳过。
+- 当前只证明 GitHub Actions 隔离 macOS arm64 runner 上的未签名预览包构建与产品验收。真实 Apple Silicon 用户设备、Developer ID 签名、公证和正式安装/升级仍未完成。PR #266 未合并、未发布；完整证据见[任务 82 交接](docs/handoffs/task-82.md)。
+
 ## 未发布：跨项目多槽主任务产品化（任务 79，PR #262 代码验证通过、未合并）
 
 - 主任务工作台支持独立于项目或会话设置容量 `1..=64`，展示多个并行任务和队列。不同项目任务可在容量内并行，同一任务不可并发；容量增加或槽位释放不自动提升，用户需显式补全并晋升队首一项。
