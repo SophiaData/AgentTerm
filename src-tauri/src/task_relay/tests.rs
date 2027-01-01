@@ -2,8 +2,7 @@ use super::cli::resolve_native;
 use super::protocol::{parse, prompt, stop_evidence};
 use super::recovery::{
     FailureRecoveryMode, active_snapshot_for_ticket_with_retry_observer, phase,
-    phase_with_retry_observer, recover_after_failure,
-    resume_recorded_after_recovery_with_binaries,
+    phase_with_retry_observer, recover_after_failure, resume_recorded_after_recovery_with_binaries,
 };
 use super::runner::{
     ensure_stop_request, run_observed, run_observed_with_start,
@@ -661,11 +660,9 @@ fn active_snapshot_retries_five_lock_conflicts_and_does_not_retry_stale() {
         revision: ticket.revision,
     };
     let mut stale_retries = 0;
-    let stale = active_snapshot_for_ticket_with_retry_observer(
-        &ledger,
-        &stale_ticket,
-        || stale_retries += 1,
-    );
+    let stale = active_snapshot_for_ticket_with_retry_observer(&ledger, &stale_ticket, || {
+        stale_retries += 1
+    });
     assert!(matches!(stale, Err(RelayError::Stale)));
     assert_eq!(stale_retries, 0);
 }
