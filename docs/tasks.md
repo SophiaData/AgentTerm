@@ -103,4 +103,4 @@
 
 79. **跨项目多槽主任务产品化（[PR #262](https://github.com/SophiaData/AgentTerm/pull/262)，代码验证通过、未合并）**。主任务账本 v3 为唯一容量、FIFO 与 active 来源；桌面提供独立于项目或会话的容量入口，默认 1、范围 1..=64，并展示完整的多 active 选择、队列和选中任务详情。不同项目任务可在容量内并行，同一任务不可并发；受管 workflow、parallel group、Autopilot 与 Teambition 来源计划共用同一容量和 FIFO。容量增加或槽位释放不自动提升，用户需显式补全并晋升队首一项；同项目写冲突继续由 Worktree/写者租约阻断，手动终端、外部作业和普通自由文本定时任务不进入主任务账本。当前代码验证通过，未合并、未发布；文档回填 head 由后续 PR CI 再验证，精确实现修复、代码 SHA、run ID、矩阵证据与边界见[任务 79 交接](handoffs/task-79.md)。
 
-80. **Windows 安装态多槽探针交互稳定性与诊断（PR 待创建）**。仅修复已合入 PR #262 的 Windows 安装态探针：只读容量文案等待临时滚顶后恢复原滚动位置，下拉选择先确保目标控件可见并按选择模式回读，文案超时时补充过滤后的 UIA 文本及账本 active、queue、capacity、revision 诊断；不改产品实现、不放宽断言与超时，macOS 保持暂停。根因、修改边界、精确 head 与 CI 结果见[任务 80 交接](handoffs/task-80.md)。
+80. **Windows 安装态多槽探针交互稳定性与诊断（[PR #263](https://github.com/SophiaData/AgentTerm/pull/263)，未合并）**。仅修复已合入 PR #262 的 Windows 安装态探针：只读容量文案等待临时滚顶后恢复原滚动位置，下拉选择先确保目标控件可见并按选择模式回读，文案超时时补充过滤后的 UIA 文本及账本 active、queue、capacity、revision 诊断；不改产品实现、不放宽断言与超时，macOS 保持暂停。根因、修改边界、精确 head 与 CI 结果见[任务 80 交接](handoffs/task-80.md)。
