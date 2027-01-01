@@ -107,6 +107,13 @@ pub(crate) fn process_birth(pid: u32) -> Option<u64> {
     platform::process_birth(pid)
 }
 
+#[cfg(target_os = "macos")]
+pub(crate) fn macos_process_started_at_ms(start_tvsec: u64, start_tvusec: u64) -> Option<u64> {
+    start_tvsec
+        .checked_mul(1_000)
+        .and_then(|millis| millis.checked_add(start_tvusec / 1_000))
+}
+
 impl ResourceSampler {
     fn sample(
         &self,

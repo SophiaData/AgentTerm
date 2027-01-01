@@ -4,7 +4,7 @@
 - 工作树：任务 82 独立 worktree（文档不记录本机绝对路径）
 - 分支：`fix/task82-macos-quality-20270101`
 - 基线：`origin/main` `ca1d7ee4105cf770eab43583eb58fbd69ea0e391`
-- 状态：[PR #266](https://github.com/SophiaData/AgentTerm/pull/266) OPEN、已验证、未合并、未发布。精确代码 head 为 `56939529bfa92cd0ce7f8719e62baf105848558b`，文档回填提交不改变本文件绑定到该代码 head 的 CI 证据。
+- 状态：[PR #266](https://github.com/SophiaData/AgentTerm/pull/266) 已合入 `main`（merge `8f02e5d8ce43e3990723a857000063d6827d7a1d`，最终 head `8be844c7bf11bac4921bb1bbc2ced33fe33bb520`），未发布。代码验证证据仍绑定精确代码 head `56939529bfa92cd0ce7f8719e62baf105848558b`，文档回填提交不改变该 CI 证据。
 - 修改范围：`src-tauri/src/sessions/mod.rs`、`src-tauri/src/sessions/daemon_adapter.rs`、`src-tauri/src/sessions/daemon_checkpoint.rs`、`src-tauri/src/worktree.rs`、`crates/agenttermd/src/background_pty.rs`、`scripts/check-mobile-https.py`、任务 82 交接与任务/测试/更新日志/README 索引。
 - 边界：不降低 Clippy、Rust 测试、路径安全、进程树停止确认或 TLS 校验强度。不合并、不发布、不生成正式 Release，也不在代码提交中修改 GitHub 仓库变量。
 - 验证状态：本机不执行测试、构建、lint、格式、类型检查、安装、打包或 `git diff --check`。完整验证使用独立 PR 精确代码 head 的 GitHub Actions。仓库变量 `PAUSE_MACOS_QUALITY=false` 由主审另行恢复，不属于本 PR 的代码提交。
@@ -50,4 +50,4 @@
 
 - 已验证范围是 GitHub Actions 隔离 macOS arm64 runner 上的未签名预览包构建与产品验收。
 - 真实 Apple Silicon 用户设备、Developer ID 签名、公证、正式安装/升级和真实移动设备仍未验收。
-- PR #266 未合并，正式发布和仓库变量仍不在任务 82 的自动化写入范围。
+- PR #266 已合入 `main`（merge `8f02e5d8ce43e3990723a857000063d6827d7a1d`，最终 head `8be844c7bf11bac4921bb1bbc2ced33fe33bb520`），未发布；正式发布和仓库变量仍不在任务 82 的自动化写入范围。

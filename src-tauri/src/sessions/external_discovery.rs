@@ -194,10 +194,7 @@ fn discover_from_parts(
     managed: Result<Vec<ManagedProcessIdentity>, DiscoveryUnavailableReason>,
     processes: Result<Vec<ObservedProcess>, DiscoveryUnavailableReason>,
 ) -> ExternalSessionDiscovery {
-    if matches!(
-        platform,
-        DiscoveryPlatform::Unsupported | DiscoveryPlatform::MacOs
-    ) {
+    if platform == DiscoveryPlatform::Unsupported {
         return unavailable(
             captured_at_ms,
             platform,
@@ -1031,7 +1028,366 @@ mod platform {
     }
 }
 
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(target_os = "macos")]
+mod platform {
+    use super::*;
+    use std::ffi::c_void;
+
+    const PROCARGS_HEADER_BYTES: usize = std::mem::size_of::<i32>();
+    const PROCARGS_EXECUTABLE_BYTES: usize = 4096;
+
+    fn macos_path_to_string(raw: &[libc::c_char]) -> Option<String> {
+        let length = raw
+            .iter()
+            .position(|value| *value == 0)
+            .unwrap_or(raw.len());
+        if length == 0 {
+            return None;
+        }
+        let bytes: Vec<u8> = raw[..length].iter().map(|value| *value as u8).collect();
+        let value = String::from_utf8(bytes).ok()?;
+        if value.is_empty() || value.chars().any(char::is_control) {
+            return None;
+        }
+        Some(value)
+    }
+
+    fn vnode_path_to_string(raw: &[[libc::c_char; 32]]) -> Option<String> {
+        let mut bytes = Vec::with_capacity(raw.len() * 32);
+        for chunk in raw {
+            for value in chunk {
+                if *value == 0 {
+                    return parse_path_bytes(&bytes);
+                }
+                bytes.push(*value as u8);
+            }
+        }
+        parse_path_bytes(&bytes)
+    }
+
+    fn parse_path_bytes(bytes: &[u8]) -> Option<String> {
+        if bytes.is_empty() {
+            return None;
+        }
+        let value = String::from_utf8(bytes.to_vec()).ok()?;
+        if value.is_empty() || value.chars().any(char::is_control) {
+            return None;
+        }
+        Some(value)
+    }
+
+    fn command_line_from_procargs(raw: &[u8]) -> Option<Vec<String>> {
+        if raw.len() < PROCARGS_HEADER_BYTES || raw.len() > MAX_COMMAND_LINE_BYTES {
+            return None;
+        }
+        let argc = i32::from_ne_bytes(raw[..PROCARGS_HEADER_BYTES].try_into().ok()?);
+        let argc = usize::try_from(argc).ok()?;
+        if argc == 0 || argc > raw.len() {
+            return None;
+        }
+        let mut offset = PROCARGS_HEADER_BYTES;
+        let executable_end = offset
+            .checked_add(PROCARGS_EXECUTABLE_BYTES)
+            .map(|end| end.min(raw.len()))
+            .filter(|end| *end > offset)?;
+        let nul = raw[offset..executable_end]
+            .iter()
+            .position(|byte| *byte == 0)?;
+        offset += nul;
+        while offset < raw.len() && raw[offset] == 0 {
+            offset += 1;
+        }
+        let mut args = Vec::with_capacity(argc);
+        while args.len() < argc && offset < raw.len() {
+            let end = raw[offset..]
+                .iter()
+                .position(|byte| *byte == 0)
+                .map(|length| offset + length)?;
+            let value = parse_path_bytes(&raw[offset..end])?;
+            args.push(value);
+            offset = end.saturating_add(1);
+        }
+        (args.len() == argc).then_some(args)
+    }
+
+    fn bsd_info(pid: u32) -> Option<libc::proc_bsdinfo> {
+        let pid = i32::try_from(pid).ok()?;
+        let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+        let size = i32::try_from(std::mem::size_of_val(&info)).ok()?;
+        let written = unsafe {
+            libc::proc_pidinfo(
+                pid,
+                libc::PROC_PIDTBSDINFO,
+                0,
+                std::ptr::from_mut(&mut info).cast(),
+                size,
+            )
+        };
+        (written == size && info.pbi_status != libc::SZOMB).then_some(info)
+    }
+
+    fn executable_path(pid: u32) -> Option<String> {
+        let pid = i32::try_from(pid).ok()?;
+        let mut raw = [0_i8; PROCARGS_EXECUTABLE_BYTES];
+        let written = unsafe {
+            libc::proc_pidpath(pid, raw.as_mut_ptr().cast(), u32::try_from(raw.len()).ok()?)
+        };
+        if written <= 0 || usize::try_from(written).ok()? > raw.len() {
+            return None;
+        }
+        let length = usize::try_from(written).ok()?;
+        let end = raw[..length]
+            .iter()
+            .position(|value| *value == 0)
+            .unwrap_or(length);
+        let bytes: Vec<u8> = raw[..end].iter().map(|value| *value as u8).collect();
+        parse_path_bytes(&bytes).map(|path| executable_basename(&path))
+    }
+
+    fn current_directory(pid: u32) -> Option<String> {
+        let pid = i32::try_from(pid).ok()?;
+        let mut info: libc::proc_vnodepathinfo = unsafe { std::mem::zeroed() };
+        let size = i32::try_from(std::mem::size_of_val(&info)).ok()?;
+        let written = unsafe {
+            libc::proc_pidinfo(
+                pid,
+                libc::PROC_PIDVNODEPATHINFO,
+                0,
+                std::ptr::from_mut(&mut info).cast(),
+                size,
+            )
+        };
+        if written == size {
+            vnode_path_to_string(&info.pvi_cdir.vip_path)
+        } else {
+            None
+        }
+    }
+
+    fn argument_maximum() -> Option<usize> {
+        let mut name = [libc::CTL_KERN, libc::KERN_ARGMAX];
+        let mut size = std::mem::size_of::<i32>();
+        let mut value = 0_i32;
+        let result = unsafe {
+            libc::sysctl(
+                name.as_mut_ptr(),
+                name.len().try_into().ok()?,
+                std::ptr::from_mut(&mut value).cast::<c_void>(),
+                &mut size,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        if result == 0
+            && size == std::mem::size_of::<i32>()
+            && value > 0
+            && let Ok(value) = usize::try_from(value)
+        {
+            Some(value)
+        } else {
+            None
+        }
+    }
+
+    fn command_line(pid: u32) -> Option<Vec<String>> {
+        let pid = i32::try_from(pid).ok()?;
+        let argmax = argument_maximum()?;
+        if argmax < PROCARGS_HEADER_BYTES {
+            return None;
+        }
+        let mut name = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
+        let mut size = argmax.min(MAX_COMMAND_LINE_BYTES);
+        let mut raw = vec![0_u8; size];
+        let result = unsafe {
+            libc::sysctl(
+                name.as_mut_ptr(),
+                name.len().try_into().ok()?,
+                raw.as_mut_ptr().cast::<c_void>(),
+                &mut size,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        if result != 0 || size < PROCARGS_HEADER_BYTES {
+            return None;
+        }
+        raw.truncate(size);
+        command_line_from_procargs(&raw)
+    }
+
+    fn inspect_candidate(name: &str) -> bool {
+        matches!(
+            normalized_executable(name).as_str(),
+            "claude" | "claude-code" | "codex" | "node" | "nodejs" | "bun"
+        )
+    }
+
+    fn enumerate_pids(limit: usize) -> Result<Vec<u32>, DiscoveryUnavailableReason> {
+        let mut pids = vec![0_i32; limit];
+        let bytes = i32::try_from(std::mem::size_of_val(pids.as_slice()))
+            .map_err(|_| DiscoveryUnavailableReason::ProcessEnumerationFailed)?;
+        let count = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), bytes) };
+        if count <= 0 {
+            return Err(DiscoveryUnavailableReason::ProcessEnumerationFailed);
+        }
+        let count = usize::try_from(count)
+            .map_err(|_| DiscoveryUnavailableReason::ProcessEnumerationFailed)?;
+        if count >= limit {
+            return Err(DiscoveryUnavailableReason::ProcessLimitExceeded);
+        }
+        let mut result: Vec<u32> = pids
+            .into_iter()
+            .take(count)
+            .filter(|pid| *pid > 0)
+            .map(|pid| pid as u32)
+            .collect();
+        result.sort_unstable();
+        result.dedup();
+        Ok(result)
+    }
+
+    pub(super) fn snapshot() -> Result<Vec<ObservedProcess>, DiscoveryUnavailableReason> {
+        let pids = enumerate_pids(MAX_PROCESSES)?;
+        let mut observed = Vec::with_capacity(pids.len());
+        for pid in pids {
+            let Some(info) = bsd_info(pid) else {
+                continue;
+            };
+            let started_at_ms = crate::resource_usage::macos_process_started_at_ms(
+                info.pbi_start_tvsec,
+                info.pbi_start_tvusec,
+            );
+            let executable = executable_path(pid)
+                .or_else(|| macos_path_to_string(&info.pbi_name))
+                .or_else(|| macos_path_to_string(&info.pbi_comm));
+            let Some(executable) = executable else {
+                continue;
+            };
+            let (cwd, command_line) = if inspect_candidate(&executable) {
+                (current_directory(pid), command_line(pid))
+            } else {
+                (None, None)
+            };
+            observed.push(ObservedProcess {
+                pid,
+                parent_pid: (info.pbi_ppid != 0).then_some(info.pbi_ppid),
+                executable,
+                started_at_ms,
+                cwd,
+                command_line,
+            });
+        }
+        Ok(observed)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        fn procargs_fixture(args: &[&str]) -> Vec<u8> {
+            let mut raw = Vec::new();
+            raw.extend_from_slice(&i32::try_from(args.len()).unwrap().to_ne_bytes());
+            let executable = args.first().copied().unwrap_or("/usr/bin/node");
+            raw.extend_from_slice(executable.as_bytes());
+            raw.push(0);
+            while raw.len() < PROCARGS_HEADER_BYTES + PROCARGS_EXECUTABLE_BYTES {
+                raw.push(0);
+            }
+            for arg in args {
+                raw.extend_from_slice(arg.as_bytes());
+                raw.push(0);
+            }
+            raw
+        }
+
+        #[test]
+        fn procargs_parser_reads_exact_argument_count() {
+            let raw = procargs_fixture(&[
+                "/usr/local/bin/node",
+                "/opt/lib/node_modules/@openai/codex/bin/codex.js",
+                "resume",
+                "33333333-3333-4333-8333-333333333333",
+            ]);
+            assert_eq!(
+                command_line_from_procargs(&raw),
+                Some(vec![
+                    "/usr/local/bin/node".to_string(),
+                    "/opt/lib/node_modules/@openai/codex/bin/codex.js".to_string(),
+                    "resume".to_string(),
+                    "33333333-3333-4333-8333-333333333333".to_string(),
+                ])
+            );
+        }
+
+        #[test]
+        fn procargs_parser_preserves_node_wrapper_evidence() {
+            let raw = procargs_fixture(&[
+                "node",
+                "/opt/lib/node_modules/@openai/codex/bin/codex.js",
+                "resume",
+                "33333333-3333-4333-8333-333333333333",
+            ]);
+            let args = command_line_from_procargs(&raw).expect("parse procargs");
+            assert_eq!(detect_tool("node", Some(&args)), Some("codex"));
+        }
+
+        #[test]
+        fn procargs_parser_rejects_truncated_or_non_utf8_input() {
+            let too_short = [0_u8; 3];
+            assert_eq!(command_line_from_procargs(&too_short), None);
+
+            let mut short = Vec::new();
+            short.extend_from_slice(&2_i32.to_ne_bytes());
+            short.extend_from_slice(b"/usr/bin/claude\0");
+            short.extend_from_slice(b"claude\0--resume\0");
+            assert_eq!(
+                command_line_from_procargs(&short),
+                Some(vec!["claude".to_string(), "--resume".to_string()])
+            );
+
+            let mut truncated = procargs_fixture(&["/usr/bin/claude", "--resume"]);
+            truncated.truncate(PROCARGS_HEADER_BYTES + PROCARGS_EXECUTABLE_BYTES + 4);
+            assert_eq!(command_line_from_procargs(&truncated), None);
+
+            let mut non_utf8 = procargs_fixture(&["/usr/bin/claude", "--resume"]);
+            non_utf8[PROCARGS_HEADER_BYTES + PROCARGS_EXECUTABLE_BYTES] = 0xff;
+            assert_eq!(command_line_from_procargs(&non_utf8), None);
+        }
+
+        #[test]
+        fn vnode_path_conversion_handles_fixed_buffer_layout() {
+            let mut raw = [[0_i8; 32]; 32];
+            for (index, byte) in b"/tmp/agentterm".iter().enumerate() {
+                raw[index / 32][index % 32] = *byte as i8;
+            }
+            assert_eq!(
+                vnode_path_to_string(&raw).as_deref(),
+                Some("/tmp/agentterm")
+            );
+        }
+
+        #[test]
+        fn managed_process_birth_matches_external_snapshot_start_time() {
+            let mut child = std::process::Command::new("/bin/sleep")
+                .arg("10")
+                .spawn()
+                .expect("spawn sleep fixture");
+            let pid = child.id();
+            let info = bsd_info(pid).expect("managed child must have BSD info");
+            let snapshot_started_at_ms = crate::resource_usage::macos_process_started_at_ms(
+                info.pbi_start_tvsec,
+                info.pbi_start_tvusec,
+            );
+            let identity_started_at_ms = crate::resource_usage::process_birth(pid);
+            child.kill().expect("kill sleep fixture");
+            child.wait().expect("reap sleep fixture");
+            assert!(snapshot_started_at_ms.is_some());
+            assert_eq!(identity_started_at_ms, snapshot_started_at_ms);
+        }
+    }
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 mod platform {
     use super::*;
 
@@ -1446,10 +1802,80 @@ mod tests {
     }
 
     #[test]
+    fn macos_process_snapshot_is_available_and_keeps_managed_exclusions() {
+        let macos =
+            discover_from_parts(20, DiscoveryPlatform::MacOs, Ok(Vec::new()), Ok(Vec::new()));
+        assert!(macos.available);
+        assert_eq!(macos.platform, DiscoveryPlatform::MacOs);
+        assert!(macos.sessions.is_empty());
+
+        let mut macos_claude = process(25, Some(24), "/usr/local/bin/claude", 250);
+        macos_claude.cwd = Some("/tmp/external".to_string());
+        macos_claude.command_line = Some(vec![
+            "claude".to_string(),
+            "--resume".to_string(),
+            CLAUDE_1.to_string(),
+        ]);
+        let macos_external = discover_from_parts(
+            21,
+            DiscoveryPlatform::MacOs,
+            Ok(Vec::new()),
+            Ok(vec![process(24, None, "/sbin/launchd", 200), macos_claude]),
+        );
+        assert!(macos_external.available);
+        assert_eq!(macos_external.platform, DiscoveryPlatform::MacOs);
+        assert_eq!(macos_external.sessions.len(), 1);
+        assert_eq!(macos_external.sessions[0].pid, 25);
+        assert_eq!(macos_external.sessions[0].executable, "claude");
+        assert_eq!(
+            macos_external.sessions[0]
+                .session_identifier
+                .as_ref()
+                .map(|identifier| identifier.value.as_str()),
+            Some(CLAUDE_1)
+        );
+        assert!(macos_external.sessions[0].parent_relationship_verified);
+
+        let mut macos_managed_claude = process(31, Some(30), "/usr/local/bin/claude", 310);
+        macos_managed_claude.command_line = Some(vec!["claude".to_string()]);
+        let macos_managed = discover_from_parts(
+            22,
+            DiscoveryPlatform::MacOs,
+            Ok(vec![managed(
+                ManagedRuntimeKind::Daemon,
+                "mac-daemon",
+                "claude",
+                30,
+                Some(300),
+            )]),
+            Ok(vec![
+                process(30, None, "/usr/local/bin/claude", 300),
+                macos_managed_claude,
+            ]),
+        );
+        assert!(macos_managed.available);
+        assert!(macos_managed.sessions.is_empty());
+        assert_eq!(macos_managed.excluded_managed.len(), 1);
+        assert_eq!(macos_managed.excluded_managed[0].covered_descendants, 1);
+
+        let macos_failure = discover_from_parts(
+            23,
+            DiscoveryPlatform::MacOs,
+            Ok(Vec::new()),
+            Err(DiscoveryUnavailableReason::ProcessEnumerationFailed),
+        );
+        assert!(!macos_failure.available);
+        assert_eq!(
+            macos_failure.unavailable_reason,
+            Some(DiscoveryUnavailableReason::ProcessEnumerationFailed)
+        );
+    }
+
+    #[test]
     fn unsupported_platform_and_identity_failures_are_whole_snapshot_unavailable() {
         let unsupported = discover_from_parts(
             20,
-            DiscoveryPlatform::MacOs,
+            DiscoveryPlatform::Unsupported,
             Ok(Vec::new()),
             Err(DiscoveryUnavailableReason::PlatformUnsupported),
         );

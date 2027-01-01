@@ -447,7 +447,7 @@ Windows 手动 PTY 启动通过仓库内最小修补的 `portable-pty` 路径创
 
 ### 外部会话只读发现（2026-12-31，任务 77）
 
-- Tauri 只读命令 `list_external_sessions` 仅观察当前本机进程快照，不读取 CLI 历史或 rollout 元数据，不启动 shell、PowerShell、`wmic`、`tasklist`、`ps`、`lsof` 或任何外部命令，也不提供 attach、输入、resume、停止、终止、配置写入或会话注册能力。Windows 使用 ToolHelp 进程快照（含 `szExeFile`）、进程创建时间、只读 PEB 与 `CommandLineToArgvW`，`Toolhelp32ReadProcessMemory` 仅用于读取 PEB/UNICODE_STRING；Linux 直接读取 `/proc`；macOS 和其它未实现平台明确返回 `platformUnsupported`，不伪造结果。
+- Tauri 只读命令 `list_external_sessions` 仅观察当前本机进程快照，不读取 CLI 历史或 rollout 元数据，不启动 shell、PowerShell、`wmic`、`tasklist`、`ps`、`lsof` 或任何外部命令，也不提供 attach、输入、resume、停止、终止、配置写入或会话注册能力。Windows 使用 ToolHelp 进程快照（含 `szExeFile`）、进程创建时间、只读 PEB 与 `CommandLineToArgvW`，`Toolhelp32ReadProcessMemory` 仅用于读取 PEB/UNICODE_STRING；Linux 直接读取 `/proc`；macOS 使用 `proc_listallpids`、`proc_pidinfo`、`proc_pidpath` 与 `sysctl(KERN_PROCARGS2)` 直接读取进程、启动时间、cwd、可执行文件和命令行，不启动外部命令；其它未实现平台明确返回 `platformUnsupported`，不伪造结果。
 - `ExternalSessionDiscovery` 返回是否可用、固定不可用原因、时间、平台、`sessions` 与 `excludedManaged`。每项外部会话包含 PID、工具、可执行文件名、cwd、父 PID/启动时间/关系验证、终端窗口或会话、启动时间、命令行显式给出的 session 标识与 `source=externalAlive`；不可读字段为空并附固定原因。完整命令行、环境变量、输出、凭据和令牌不序列化、不写日志。
 - 受管排除以 `SessionManager` 当前持有的真实根身份为准：本地 PTY 与 ACP 使用根 PID + 启动时记录的操作系统启动时间，daemon 使用 checkpoint PID + 不晚于 daemon 会话创建时间的当前操作系统启动时间。只有根 PID 与启动时间均存在且完全一致才排除；任一缺失或已知不一致都不隐藏该根。后代遍历只从已验证根开始，每级父/子启动时间都必须存在且子不早于父，否则该节点及其后续分支不标记为受管；通过的根在 `excludedManaged` 中标记 `localPty`、`acp` 或 `daemon`。
 - 父进程关系必须由同一快照中的父 PID 与双方启动时间共同验证；父进程缺失、启动时间缺失或父晚于子时标记未验证。终端窗口/pane/会话当前没有稳定跨进程只读映射，统一返回 `terminalNotReliablyDiscoverable`，不根据父进程名或标题猜测。
