@@ -1479,9 +1479,9 @@ describe("task workbench", () => {
       render(workbenchElement());
     });
     expect(await screen.findByText("2 项当前任务")).toBeTruthy();
-    expect(
-      screen.getByText("当前 2/2 占用 · 0 项排队 · revision 6"),
-    ).toBeTruthy();
+    const capacitySummary = "当前 2/2 占用 · 0 项排队 · revision 6";
+    expect(screen.getByText(capacitySummary)).toBeTruthy();
+    expect(screen.getByLabelText(capacitySummary)).toBeTruthy();
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: /task-2/ }));
     });

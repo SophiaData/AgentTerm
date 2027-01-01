@@ -437,6 +437,9 @@ export default function TaskWorkbench({
   const active = view?.ledger.active;
   const activeTasks = view?.ledger.activeTasks ?? (active ? [active] : []);
   const activeCount = view?.ledger.activeCount ?? activeTasks.length;
+  const capacitySummary = view
+    ? `当前 ${activeCount}/${view.ledger.capacity} 占用 · ${view.ledger.queueCount} 项排队 · revision ${view.ledger.revision}`
+    : "";
   const capacity = capacityDraft || String(view?.ledger.capacity ?? 1);
   useEffect(() => {
     if (view) {
@@ -1061,9 +1064,8 @@ export default function TaskWorkbench({
         >
           <div className="section-heading">
             <h2>主任务容量</h2>
-            <span className="section-caption">
-              当前 {activeCount}/{view.ledger.capacity} 占用 ·{" "}
-              {view.ledger.queueCount} 项排队 · revision {view.ledger.revision}
+            <span className="section-caption" aria-label={capacitySummary}>
+              {capacitySummary}
             </span>
           </div>
           <form
