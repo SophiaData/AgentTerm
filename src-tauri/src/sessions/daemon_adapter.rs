@@ -3281,13 +3281,18 @@ mod tests {
     }
 
     fn start_request(session_id: &str) -> DaemonPtyStartRequest {
+        let project_path = if cfg!(windows) {
+            "E:\\project"
+        } else {
+            "/tmp/AgentTerm"
+        };
         DaemonPtyStartRequest {
             session_id: session_id.to_string(),
             tool_id: "codex".to_string(),
             tool_name: "Codex".to_string(),
-            checkpoint_project_path: "E:\\project".to_string(),
-            project_path: "E:\\project".to_string(),
-            cwd: std::path::PathBuf::from("E:\\project"),
+            checkpoint_project_path: project_path.to_string(),
+            project_path: project_path.to_string(),
+            cwd: std::path::PathBuf::from(project_path),
             binary: std::path::PathBuf::from("codex"),
             args: vec!["--sandbox".to_string(), "workspace-write".to_string()],
             rows: 24,
