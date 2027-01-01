@@ -1799,7 +1799,12 @@ mod tests {
                 .unwrap()
                 .as_nanos();
             let seq = TEST_TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
-            let path = std::env::temp_dir().canonicalize().unwrap().join(format!(
+            // Unix 先解析系统临时目录别名；Windows 保留普通绝对路径，避免 \\?\ 前缀传给 git。
+            #[cfg(windows)]
+            let temp_dir = std::env::temp_dir();
+            #[cfg(not(windows))]
+            let temp_dir = std::env::temp_dir().canonicalize().unwrap();
+            let path = temp_dir.join(format!(
                 "agentterm-worktree-{label}-{}-{nonce}-{seq}",
                 std::process::id()
             ));
