@@ -9,6 +9,27 @@ use std::time::Duration;
 use super::model::{AttemptRecovery, Outcome, Plan, RecoveryObservation, RelayError, Ticket};
 use super::runner::{run_recorded_with_control_with_binaries, validate_plan};
 
+const LOCK_RETRIES: usize = 8;
+const LOCK_RETRY_DELAY: Duration = Duration::from_millis(20);
+
+fn retry_lock_unavailable<T>(
+    mut operation: impl FnMut() -> Result<T, LedgerError>,
+    mut on_lock_unavailable: impl FnMut(),
+) -> Result<T, LedgerError> {
+    for attempt in 0..=LOCK_RETRIES {
+        match operation() {
+            Err(LedgerError::LockUnavailable) if attempt < LOCK_RETRIES => {
+                // Only contention before a transaction may be retried. Never
+                // retry I/O with an unknown commit state, or a CLI invocation.
+                on_lock_unavailable();
+                std::thread::sleep(LOCK_RETRY_DELAY);
+            }
+            result => return result,
+        }
+    }
+    unreachable!("bounded lock retry loop always returns")
+}
+
 /// Read-only assessment for a restarted coordinator. It does not mutate the
 /// document or ledger and never treats a probe result as permission to retry.
 pub(crate) fn assess_recovery(document: &Document) -> Vec<AttemptRecovery> {
@@ -136,6 +157,27 @@ pub(super) fn phase(
     current: &Snapshot,
     next: Phase,
 ) -> Result<Snapshot, RelayError> {
+    phase_with_lock_retry(ledger, ticket, current, next, || {})
+}
+
+#[cfg(test)]
+pub(super) fn phase_with_retry_observer(
+    ledger: &Ledger,
+    ticket: &Ticket,
+    current: &Snapshot,
+    next: Phase,
+    on_lock_unavailable: impl FnMut(),
+) -> Result<Snapshot, RelayError> {
+    phase_with_lock_retry(ledger, ticket, current, next, on_lock_unavailable)
+}
+
+fn phase_with_lock_retry(
+    ledger: &Ledger,
+    ticket: &Ticket,
+    current: &Snapshot,
+    next: Phase,
+    on_lock_unavailable: impl FnMut(),
+) -> Result<Snapshot, RelayError> {
     let active = current.active.as_ref().ok_or(RelayError::Stale)?;
     if current.generation != ticket.generation
         || active.task_id != ticket.task_id
@@ -145,25 +187,20 @@ pub(super) fn phase(
         return Err(RelayError::Stale);
     }
     let expected_phase = active.phase;
-    let mut lock_retries = 0;
-    loop {
-        match ledger.advance_phase_exact(
-            &ticket.project_id,
-            &ticket.owner_id,
-            &ticket.task_id,
-            ticket.generation,
-            expected_phase,
-            next,
-        ) {
-            Err(crate::task_ledger::LedgerError::LockUnavailable) if lock_retries < 4 => {
-                // Only contention before a transaction may be retried. Never
-                // retry I/O with an unknown commit state, or a CLI invocation.
-                lock_retries += 1;
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            result => return result.map_err(ledger_error),
-        }
-    }
+    retry_lock_unavailable(
+        || {
+            ledger.advance_phase_exact(
+                &ticket.project_id,
+                &ticket.owner_id,
+                &ticket.task_id,
+                ticket.generation,
+                expected_phase,
+                next,
+            )
+        },
+        on_lock_unavailable,
+    )
+    .map_err(ledger_error)
 }
 
 pub(super) fn phase_from_current(
@@ -197,8 +234,8 @@ pub(super) fn recover_after_failure(
     mode: FailureRecoveryMode,
 ) -> Result<(), crate::task_ledger::LedgerError> {
     use crate::task_ledger::LedgerError;
-    for retry in 0..5 {
-        let result = (|| {
+    retry_lock_unavailable(
+        || {
             let current = match ledger.active_snapshot_exact(
                 &ticket.project_id,
                 &ticket.task_id,
@@ -260,15 +297,9 @@ pub(super) fn recover_after_failure(
                         .map(|_| ())
                 }
             }
-        })();
-        match result {
-            Err(LedgerError::LockUnavailable | LedgerError::Stale) if retry < 4 => {
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            result => return result,
-        }
-    }
-    unreachable!("bounded recovery attempts always return")
+        },
+        || {},
+    )
 }
 
 pub(super) fn active_snapshot_for_ticket(

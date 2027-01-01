@@ -1,13 +1,14 @@
 use super::cli::resolve_native;
 use super::protocol::{parse, prompt, stop_evidence};
 use super::recovery::{
-    FailureRecoveryMode, phase, recover_after_failure, resume_recorded_after_recovery_with_binaries,
+    FailureRecoveryMode, phase, phase_with_retry_observer, recover_after_failure,
+    resume_recorded_after_recovery_with_binaries,
 };
 use super::runner::{
     ensure_stop_request, run_observed, run_observed_with_start,
     run_recorded_with_control_with_binaries, run_with,
 };
-use super::team::{run_team_with_binary, team_next_step};
+use super::team::{finish_failed_team_run, run_team_with_binary, team_next_step};
 use super::*;
 use crate::data_mcp::QueryEvidence;
 use crate::task_document::{AttemptEvent, AttemptState, DiagnosticReportInput, DocumentStore};
@@ -514,6 +515,83 @@ fn relay_phase_ignores_other_slot_revision_and_rejects_same_slot_pausing() {
     assert_eq!(
         ledger
             .active_snapshot_exact("project-other", "other-task", other.generation)
+            .unwrap()
+            .active
+            .unwrap()
+            .phase,
+        Phase::Running
+    );
+}
+
+#[test]
+fn running_phase_retries_five_lock_conflicts_without_triggering_recovery() {
+    let cwd = std::env::temp_dir().canonicalize().unwrap();
+    let task_id = format!(
+        "relay-lock-retry-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    );
+    let ledger_path = cwd.join(format!("{task_id}.log"));
+    let ledger = Ledger::at(&ledger_path).unwrap();
+    ledger.initialize().unwrap();
+    let project_id = cwd.to_string_lossy().into_owned();
+    let claimed = ledger.claim(&task_id, &project_id, "owner").unwrap();
+    let ticket = Ticket {
+        task_id: task_id.clone(),
+        project_id: project_id.clone(),
+        owner_id: "owner".into(),
+        generation: claimed.generation,
+        revision: claimed.revision,
+    };
+    let initial = ledger
+        .active_snapshot_exact(&project_id, &task_id, ticket.generation)
+        .unwrap();
+    let running = phase(&ledger, &ticket, &initial, Phase::Running).unwrap();
+
+    let mut guard_path = ledger_path.as_os_str().to_os_string();
+    guard_path.push(".lock");
+    let guard_file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(guard_path)
+        .unwrap();
+    guard_file.try_lock().unwrap();
+    let (conflict_tx, conflict_rx) = std::sync::mpsc::channel();
+    let (ack_tx, ack_rx) = std::sync::mpsc::channel();
+    let holder = std::thread::spawn(move || {
+        let mut guard_file = Some(guard_file);
+        for conflict in 0..5 {
+            if conflict_rx.recv().is_err() {
+                break;
+            }
+            if conflict == 4 {
+                guard_file.take();
+            }
+            ack_tx.send(()).unwrap();
+        }
+        drop(guard_file);
+    });
+    let conflicts = std::sync::Arc::new(AtomicU64::new(0));
+    let observed_conflicts = conflicts.clone();
+    let advanced = phase_with_retry_observer(
+        &ledger,
+        &ticket,
+        &running,
+        Phase::Running,
+        move || {
+            observed_conflicts.fetch_add(1, Ordering::Relaxed);
+            conflict_tx.send(()).unwrap();
+            ack_rx.recv().unwrap();
+        },
+    );
+    holder.join().unwrap();
+
+    let advanced = finish_failed_team_run(&ledger, &ticket, advanced.map(|_| ()));
+    assert!(advanced.is_ok(), "{advanced:?}");
+    assert_eq!(conflicts.load(Ordering::Relaxed), 5);
+    assert_eq!(
+        ledger
+            .active_snapshot_exact(&project_id, &task_id, ticket.generation)
             .unwrap()
             .active
             .unwrap()
