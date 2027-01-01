@@ -3,7 +3,7 @@
 - 负责人：高廷凯 / 任务 80 执行代理
 - 工作树：任务 80 独立 worktree（文档不记录本机绝对路径）
 - 分支：`fix/task80-windows-multislot-probe-20270101`
-- PR：[PR #263](https://github.com/SophiaData/AgentTerm/pull/263)（未合并、未发布）
+- PR：[PR #263](https://github.com/SophiaData/AgentTerm/pull/263)（已合入、未发布；最终 head `76be3ea7c86d81a909219c4d9e1baf4b9c4244cd`，合并提交 `cc83cbc95924bf53334261842a795c2027dca19d`）
 - 基线：`origin/main` `84b6868fc526c9dff21ac0cd4d42c755d9eaedd8`（PR #262 合并提交）
 - 修改范围：`scripts/check-native-file-reference.ps1`、`docs/handoffs/task-80.md`、`docs/tasks.md`、`docs/task-log/2027-01.md`
 - 边界：仅修复 Windows 安装态多槽探针交互稳定性与超时诊断；不修改产品实现、不放宽断言与超时、不吞异常、不合并、不发布。
@@ -36,4 +36,4 @@
 
 - 分支从 PR #262 合并提交 `84b6868fc526c9dff21ac0cd4d42c755d9eaedd8` 创建，并在同一 PR #263 继续修订；本机仅做源码阅读、编辑和 diff 审查，未运行任何本地测试、构建、lint、格式或质量检查。
 - 每轮提交推送后均以该轮精确 head 先等待 `Project quality` 全绿，再按仓库现有方式仅触发 Windows `Build packages`，跳过 TUI、npm、prerelease 与 macOS；若失败，按该 head 的 Actions 日志修复并重新验证新 head。
-- 当前精确 head、run 与 job 结果以 PR 描述和 GitHub Actions 检查为准；未确认前不宣称通过，不合并、不发布。
+- 当前精确 head、run 与 job 结果以 PR 描述和 GitHub Actions 检查为准；PR #263 已合入 `main`，保持未发布。
