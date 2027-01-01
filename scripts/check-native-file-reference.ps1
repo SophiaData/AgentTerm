@@ -912,6 +912,41 @@ function Get-ActiveSlotScrollDiagnostic($window) {
   }
 }
 
+function Format-ActiveSlotRect($Rect) {
+  if ($null -eq $Rect) { return '<unavailable>' }
+  try {
+    return (@(
+      "left=$($Rect.Left)",
+      "top=$($Rect.Top)",
+      "right=$($Rect.Right)",
+      "bottom=$($Rect.Bottom)"
+    ) -join ' ')
+  } catch {
+    return '<unavailable>'
+  }
+}
+
+function Get-ActiveSlotClickDiagnostic($window, [string] $TaskId, $ClickPoint, $ButtonRect, $ClientRect, $ScreenRect, [string] $ClickResult, [bool] $ClickSent) {
+  $pointText = '<unavailable>'
+  if ($null -ne $ClickPoint) {
+    $pointText = "x=$($ClickPoint.X) y=$($ClickPoint.Y)"
+  }
+  $foreground = [ProbeWindow]::GetForegroundWindow()
+  $expected = $desktop.MainWindowHandle
+  $buttonText = Get-ActiveSlotButtonDiagnostic $window $TaskId
+  return (@(
+    "point=$pointText",
+    "buttonRect=$(Format-ActiveSlotRect $ButtonRect)",
+    "clientRect=$(Format-ActiveSlotRect $ClientRect)",
+    "screenRect=$(Format-ActiveSlotRect $ScreenRect)",
+    "foreground=$($foreground.ToInt64())",
+    "expectedForeground=$($expected.ToInt64())",
+    "clickSent=$ClickSent",
+    "result=$ClickResult",
+    "button=[$buttonText]"
+  ) -join '; ')
+}
+
 function Get-ActiveTaskTextSummary($window) {
   $texts = @(Get-UiaDocumentTexts $window)
   $snippets = @()
@@ -949,130 +984,57 @@ function Get-ActiveTaskTextSummary($window) {
 
 function Select-ActiveSlot($window, [string] $TaskId, [string] $Goal) {
   $deadline = (Get-Date).AddSeconds(60)
+  $handle = $desktop.MainWindowHandle
   $scroll = Get-WorkbenchScrollPattern $window
   if ($null -ne $scroll) {
     try {
       $scroll.SetScrollPercent(-1.0, 0.0)
       Start-Sleep -Milliseconds 250
     } catch [System.Windows.Automation.ElementNotAvailableException] {
+    } catch [System.InvalidOperationException] {
     }
   }
-  $lastSelectionAttempt = $null
   $lastHiddenScan = $null
-  $selectionAttempts = 0
   $lastAction = 'none'
+  $clickAt = $null
+  $clickPoint = $null
+  $buttonRect = $null
+  $clientRect = $null
+  $screenRect = $null
+  $clickResult = 'not attempted'
   do {
     $button = Find-ActiveSlotButton $window $TaskId
     $toggleState = $null
     $enabled = $false
+    $offscreen = $true
     if ($null -ne $button) {
       try {
         $enabled = [bool] $button.Current.IsEnabled
+        $offscreen = [bool] $button.Current.IsOffscreen
         $toggleState = Get-ActiveSlotToggleState $button
       } catch [System.Windows.Automation.ElementNotAvailableException] {
         $button = $null
       }
     }
     $currentTaskConfirmed = Test-ActiveTaskConfirmed $window $Goal
-    if ($currentTaskConfirmed -and $null -ne $button) {
-      if ($toggleState -eq [System.Windows.Automation.ToggleState]::On) {
-        return
-      }
-      if ($null -eq $toggleState -and -not $enabled) {
-        return
-      }
+    if ($currentTaskConfirmed -and
+        $null -ne $button -and
+        $toggleState -eq [System.Windows.Automation.ToggleState]::On) {
+      return
     }
-    $canAttemptSelection = (
-      $null -ne $button -and
-      $toggleState -ne [System.Windows.Automation.ToggleState]::On -and
-      $enabled -and
-      ($null -eq $lastSelectionAttempt -or
-        ((Get-Date) - $lastSelectionAttempt).TotalMilliseconds -ge 1500)
-    )
-    if ($canAttemptSelection) {
-      $visibilityAttempted = $false
-      $itemScroll = $null
-      if ($button.TryGetCurrentPattern(
-          [System.Windows.Automation.ScrollItemPattern]::Pattern,
-          [ref]$itemScroll
-        )) {
-        try {
-          $itemScroll.ScrollIntoView()
-          $visibilityAttempted = $true
-        } catch {
-        }
+    if ($null -ne $clickAt) {
+      if ((Get-Date) -ge $deadline) {
+        $lastAction = 'pointer click did not reach Toggle On and exact goal'
+        break
       }
-      if (-not $visibilityAttempted) {
-        try {
-          $button.SetFocus()
-          $visibilityAttempted = $true
-        } catch {
-        }
-      }
-      if ($visibilityAttempted) {
-        Start-Sleep -Milliseconds 200
-      }
-      # Reacquire after scrolling because the UIA node may be recreated.
-      $button = Find-ActiveSlotButton $window $TaskId
-      $stillOffscreen = $true
-      if ($null -ne $button) {
-        try {
-          $stillOffscreen = [bool] $button.Current.IsOffscreen
-        } catch [System.Windows.Automation.ElementNotAvailableException] {
-          $button = $null
-        }
-      }
-      if ($stillOffscreen) {
-        $scroll = Get-WorkbenchScrollPattern $window
-        if ($null -ne $scroll) {
-          try {
-            $scroll.Scroll(
-              [System.Windows.Automation.ScrollAmount]::NoAmount,
-              [System.Windows.Automation.ScrollAmount]::LargeIncrement
-            )
-            Start-Sleep -Milliseconds 250
-            $button = Find-ActiveSlotButton $window $TaskId
-          } catch [System.Windows.Automation.ElementNotAvailableException] {
-          } catch [System.InvalidOperationException] {
-          }
-        }
-      }
-      if ($null -ne $button) {
-        try {
-          $enabled = [bool] $button.Current.IsEnabled
-          $toggleState = Get-ActiveSlotToggleState $button
-        } catch [System.Windows.Automation.ElementNotAvailableException] {
-          $button = $null
-        }
-      }
-      if ($null -ne $button -and
-          $enabled -and
-          $toggleState -ne [System.Windows.Automation.ToggleState]::On) {
-        try {
-          Invoke-Button $button
-          $lastAction = 'invoke accepted'
-        } catch {
-          $lastAction = "invoke error: $($_.Exception.Message)"
-        }
-        $selectionAttempts++
-        $lastSelectionAttempt = Get-Date
-        Start-Sleep -Milliseconds 500
-      } else {
-        Start-Sleep -Milliseconds 250
-      }
-    } else {
-      if ($null -eq $button) {
-        $lastAction = 'target button absent; waiting for UIA tree'
-      } elseif ($toggleState -eq [System.Windows.Automation.ToggleState]::On) {
-        $lastAction = 'toggle On; waiting for current task confirmation'
-      } elseif (-not $enabled) {
-        $lastAction = 'target button disabled; waiting'
-      } elseif ($currentTaskConfirmed) {
-        $lastAction = 'current task confirmed; waiting for toggle state'
-      }
-      if ($null -eq $button -and
-          ($null -eq $lastHiddenScan -or
-            ((Get-Date) - $lastHiddenScan).TotalMilliseconds -ge 1000)) {
+      $lastAction = 'pointer click sent; waiting for Toggle On and exact goal'
+      Start-Sleep -Milliseconds 250
+      continue
+    }
+    if ($null -eq $button) {
+      $lastAction = 'target button absent; waiting for UIA tree'
+      if ($null -eq $lastHiddenScan -or
+          ((Get-Date) - $lastHiddenScan).TotalMilliseconds -ge 1000) {
         if ($null -eq $scroll) {
           $scroll = Get-WorkbenchScrollPattern $window
         }
@@ -1095,16 +1057,206 @@ function Select-ActiveSlot($window, [string] $TaskId, [string] $Goal) {
         $lastHiddenScan = Get-Date
       }
       Start-Sleep -Milliseconds 250
+      continue
     }
+    if ($toggleState -eq [System.Windows.Automation.ToggleState]::On) {
+      $lastAction = 'toggle On; waiting for current task confirmation'
+      Start-Sleep -Milliseconds 250
+      continue
+    }
+    if (-not $enabled) {
+      $lastAction = 'target button disabled; waiting'
+      Start-Sleep -Milliseconds 250
+      continue
+    }
+
+    if ([ProbeWindow]::GetForegroundWindow() -ne $handle) {
+      [void] [ProbeWindow]::SetForegroundWindow($handle)
+      Start-Sleep -Milliseconds 250
+    }
+    if ([ProbeWindow]::GetForegroundWindow() -ne $handle) {
+      $clickResult = 'foreground unavailable before pointer click'
+      $lastAction = 'waiting for AgentTerm foreground'
+      Start-Sleep -Milliseconds 250
+      continue
+    }
+
+    $button = Find-ActiveSlotButton $window $TaskId
+    if ($null -eq $button) {
+      $lastAction = 'target button disappeared before pointer click'
+      Start-Sleep -Milliseconds 250
+      continue
+    }
+    $visibilityAttempted = $false
+    $itemScroll = $null
+    if ($button.TryGetCurrentPattern(
+        [System.Windows.Automation.ScrollItemPattern]::Pattern,
+        [ref]$itemScroll
+      )) {
+      try {
+        $itemScroll.ScrollIntoView()
+        $visibilityAttempted = $true
+      } catch {
+      }
+    }
+    if (-not $visibilityAttempted) {
+      try {
+        $button.SetFocus()
+        $visibilityAttempted = $true
+      } catch {
+      }
+    }
+    if ($visibilityAttempted) {
+      Start-Sleep -Milliseconds 200
+    }
+    $button = Find-ActiveSlotButton $window $TaskId
+    if ($null -ne $button) {
+      try {
+        $offscreen = [bool] $button.Current.IsOffscreen
+      } catch [System.Windows.Automation.ElementNotAvailableException] {
+        $button = $null
+      }
+    }
+    if ($null -ne $button -and $offscreen) {
+      $scroll = Get-WorkbenchScrollPattern $window
+      if ($null -ne $scroll) {
+        try {
+          $scroll.Scroll(
+            [System.Windows.Automation.ScrollAmount]::NoAmount,
+            [System.Windows.Automation.ScrollAmount]::LargeIncrement
+          )
+          Start-Sleep -Milliseconds 250
+          $button = Find-ActiveSlotButton $window $TaskId
+        } catch [System.Windows.Automation.ElementNotAvailableException] {
+        } catch [System.InvalidOperationException] {
+        }
+      }
+    }
+    if ($null -ne $button) {
+      try {
+        $offscreen = [bool] $button.Current.IsOffscreen
+        $enabled = [bool] $button.Current.IsEnabled
+        $toggleState = Get-ActiveSlotToggleState $button
+      } catch [System.Windows.Automation.ElementNotAvailableException] {
+        $button = $null
+      }
+    }
+    if ($null -eq $button) {
+      $clickResult = 'target button disappeared during visibility preparation'
+      $lastAction = 'waiting for target button to reappear'
+      Start-Sleep -Milliseconds 250
+      continue
+    }
+    if ($offscreen) {
+      $clickResult = 'button remained offscreen after visibility attempts'
+      $lastAction = 'waiting for visible target button'
+      Start-Sleep -Milliseconds 250
+      continue
+    }
+    if (-not $enabled -or
+        $toggleState -eq [System.Windows.Automation.ToggleState]::On) {
+      Start-Sleep -Milliseconds 250
+      continue
+    }
+    if ([ProbeWindow]::GetForegroundWindow() -ne $handle) {
+      $clickResult = 'foreground changed before pointer click'
+      $lastAction = 'waiting for AgentTerm foreground'
+      Start-Sleep -Milliseconds 250
+      continue
+    }
+
+    $clickPoint = $null
+    $buttonRect = $null
+    $clientRect = $null
+    $screenRect = $null
+    try {
+      $buttonRect = $button.Current.BoundingRectangle
+    } catch [System.Windows.Automation.ElementNotAvailableException] {
+      $clickResult = 'button bounding rectangle became unavailable'
+      $lastAction = 'waiting for stable target button geometry'
+      Start-Sleep -Milliseconds 250
+      continue
+    }
+    $point = New-Object System.Windows.Point
+    if (-not $button.TryGetClickablePoint([ref]$point)) {
+      $clickResult = 'button clickable point unavailable'
+      $lastAction = 'waiting for clickable target button'
+      Start-Sleep -Milliseconds 250
+      continue
+    }
+    $clickX = [int][Math]::Round($point.X)
+    $clickY = [int][Math]::Round($point.Y)
+    $clickPoint = [pscustomobject]@{ X = $clickX; Y = $clickY }
+    $buttonRectValid = (
+      $null -ne $buttonRect -and
+      -not $buttonRect.IsEmpty -and
+      $buttonRect.Width -gt 0 -and
+      $buttonRect.Height -gt 0
+    )
+    if (-not $buttonRectValid -or
+        $clickX -le $buttonRect.Left -or
+        $clickX -ge $buttonRect.Right -or
+        $clickY -le $buttonRect.Top -or
+        $clickY -ge $buttonRect.Bottom) {
+      $clickResult = 'clickable point was not strictly inside button rectangle'
+      $lastAction = 'rejected invalid target button geometry'
+      Start-Sleep -Milliseconds 250
+      continue
+    }
+    $clientRect = New-Object ProbeWindow+Rect
+    if (-not [ProbeWindow]::GetClientScreenRect($handle, [ref]$clientRect)) {
+      $clickResult = 'AgentTerm client rectangle unavailable'
+      $lastAction = 'rejected click without verified client rectangle'
+      Start-Sleep -Milliseconds 250
+      continue
+    }
+    $screenRect = [ProbeWindow]::GetVirtualScreenRect()
+    $clientRectValid = (
+      $clickX -gt $clientRect.Left -and
+      $clickX -lt $clientRect.Right -and
+      $clickY -gt $clientRect.Top -and
+      $clickY -lt $clientRect.Bottom
+    )
+    if (-not $clientRectValid) {
+      $clickResult = 'clickable point was not strictly inside AgentTerm client area'
+      $lastAction = 'rejected click outside window client area'
+      Start-Sleep -Milliseconds 250
+      continue
+    }
+    $screenRectValid = (
+      $clickX -gt $screenRect.Left -and
+      $clickX -lt $screenRect.Right -and
+      $clickY -gt $screenRect.Top -and
+      $clickY -lt $screenRect.Bottom
+    )
+    if (-not $screenRectValid) {
+      $clickResult = 'clickable point was not strictly inside virtual screen'
+      $lastAction = 'rejected click outside screen bounds'
+      Start-Sleep -Milliseconds 250
+      continue
+    }
+    if (-not [ProbeWindow]::ClickWithinWindow($handle, $clickX, $clickY)) {
+      $clickResult = 'ClickWithinWindow rejected the validated point'
+      $lastAction = 'pointer click hit-test rejected the point'
+      Start-Sleep -Milliseconds 250
+      continue
+    }
+    $clickAt = Get-Date
+    $deadline = $clickAt.AddSeconds(20)
+    $clickResult = "pointer click sent at ($clickX,$clickY)"
+    $lastAction = 'pointer click sent; waiting for Toggle On and exact goal'
+    Start-Sleep -Milliseconds 300
   } while ((Get-Date) -lt $deadline)
+
   $buttonDiagnostic = Get-ActiveSlotButtonDiagnostic $window $TaskId
   $scrollDiagnostic = Get-ActiveSlotScrollDiagnostic $window
   $textSummary = Get-ActiveTaskTextSummary $window
+  $clickDiagnostic = Get-ActiveSlotClickDiagnostic $window $TaskId $clickPoint $buttonRect $clientRect $screenRect $clickResult ($null -ne $clickAt)
   $message = @(
     "Active task slot selection failed: taskId='$TaskId', goal='$Goal'; ",
     "button=[$buttonDiagnostic]; ",
+    "click=[$clickDiagnostic]; ",
     "scroll=[$scrollDiagnostic]; ",
-    "attempts=$selectionAttempts; ",
     "lastAction=$lastAction; ",
     "currentTask=[$textSummary]"
   ) -join ''
@@ -2125,8 +2277,36 @@ public static class ProbeWindow {
   [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr window, IntPtr insertAfter, int x, int y, int width, int height, uint flags);
   [DllImport("user32.dll")] private static extern IntPtr WindowFromPoint(Point point);
   [DllImport("user32.dll")] private static extern IntPtr GetAncestor(IntPtr window, uint flags);
+  [DllImport("user32.dll")] private static extern bool ClientToScreen(IntPtr window, ref Point point);
   [DllImport("user32.dll")] private static extern bool SetCursorPos(int x, int y);
   [DllImport("user32.dll")] private static extern void mouse_event(uint flags, uint x, uint y, uint data, UIntPtr extra);
+  [DllImport("user32.dll")] private static extern int GetSystemMetrics(int index);
+  public static bool GetClientScreenRect(IntPtr window, out Rect rect) {
+    rect = new Rect();
+    Rect client;
+    if (!GetClientRect(window, out client)) return false;
+    Point topLeft = new Point { X = client.Left, Y = client.Top };
+    Point bottomRight = new Point { X = client.Right, Y = client.Bottom };
+    if (!ClientToScreen(window, ref topLeft)) return false;
+    if (!ClientToScreen(window, ref bottomRight)) return false;
+    rect.Left = topLeft.X;
+    rect.Top = topLeft.Y;
+    rect.Right = bottomRight.X;
+    rect.Bottom = bottomRight.Y;
+    return true;
+  }
+  public static Rect GetVirtualScreenRect() {
+    int left = GetSystemMetrics(76);
+    int top = GetSystemMetrics(77);
+    int width = GetSystemMetrics(78);
+    int height = GetSystemMetrics(79);
+    Rect rect;
+    rect.Left = left;
+    rect.Top = top;
+    rect.Right = left + width;
+    rect.Bottom = top + height;
+    return rect;
+  }
   public static bool ClickWithinWindow(IntPtr window, int x, int y) {
     var hit = WindowFromPoint(new Point { X = x, Y = y });
     if (GetForegroundWindow() != window || GetAncestor(hit, 2) != window || !SetCursorPos(x, y)) return false;
