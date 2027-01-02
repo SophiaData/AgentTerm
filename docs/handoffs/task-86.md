@@ -1,0 +1,194 @@
+# 任务 86：外部会话历史只读发现与受控恢复
+
+- 负责人 高廷凯 / 任务 86 执行代理
+- 分支 `feat/task86-external-session-resume-20270102`
+- 基线 `origin/main` `b9565324edeb0d74ee9b6d7c451d3aef322a1090`（任务 85 / PR #269 合入后）
+- 状态 设计中、未开工。当前仅完成设计交接，未写产品代码，未运行测试、构建、lint、格式、类型检查或 `git diff --check`，未发布。
+- 本阶段修改范围 仅新增本文件并更新 `docs/tasks.md` 中任务 85 状态与任务 86 登记。产品代码、测试和 README/PRD 不在本阶段修改。
+- 共享资源 无生产数据、真实 CLI 账号、凭据、外部终端或发布资源占用。未经用户显式确认，不写任何外部状态，不启动恢复进程。
+
+## 产品目标
+
+在现有“外部会话只读发现”之外，增加一个独立的“CLI 历史记录”只读视图。历史来源仅限 Claude Code 与 Codex 自己拥有的索引或 rollout 元数据，只抽取完成发现和受控恢复所需的最小身份、规范项目路径、时间与状态信息。接口、内存模型和前端均不读入、保留或返回会话正文、提示词、消息、工具输出、附件或终端内容。
+
+用户可以从历史列表明确选择一个可用记录，在确认界面看到目标 provider、规范项目路径和 session ID。界面必须明确说明此操作会新建一个 AgentTerm 受管会话并调用官方 CLI 原生 resume，不是 attach 或接管现有终端。只有用户显式勾选确认后，才允许通过正常 `start_session` 新建受管会话。刷新列表、打开应用或发现错误都不得自动恢复。
+
+历史元数据只证明“CLI 曾经记录过该会话”，不证明会话当前存活。历史列表中的记录永远不能进入 `externalAlive` 列表。当前存活与 AgentTerm 受管归属只认 OS 进程快照。
+
+## 非目标
+
+- 不实现 live attach、终端接管、向外部终端输入、向外部进程发送信号、停止或杀死外部进程。
+- 不自动恢复、后台恢复、启动时恢复或在刷新后恢复最近会话。
+- 不从会话正文、消息事件、标题猜测身份、项目、时间或存活状态。
+- 不运行 `claude`、`codex`、shell、PowerShell、WMI、`ps`、`lsof` 或任何外部命令来辅助枚举历史。
+- 不写 CLI 索引、rollout 文件、项目文件、用户配置、环境变量或其他外部状态。
+- 不接受前端传入的任意根目录、provider、命令、参数、环境变量或原始元数据。
+- 不把其他 CLI 或 AgentTerm 历史记录伪装成 Claude Code/Codex 外部历史。
+- 不在本设计中宣称已经证明 CLI 版本兼容性或并发排他性。
+
+## 源码已定位的复用入口与当前边界
+
+### 存活发现与受管排除
+
+- `src-tauri/src/sessions/external_discovery.rs` 当前提供 `list_external_sessions`，只基于 OS 进程快照返回外部存活 Claude Code/Codex 进程。Windows、Linux 和 macOS 都有进程只读实现，其他平台返回 `platformUnsupported`。
+- `ExternalSessionDiscovery.sessions` 只承载 `externalAlive`。现有 `SessionSource::HistoryRecord` 仅用于明确历史记录不属于存活列表，不能被提升为当前外部会话。
+- `SessionManager::managed_process_identities` 汇集 Local PTY、ACP 与 daemon 的受管进程根。`external_discovery::classify_managed` 只在 PID 与 OS 启动时间精确一致时排除受管根，并沿已核对启动时间的后代链排除 CLI 后代。
+- 任务 86 必须继续复用这套 OS 进程快照、PID 加启动时间核对和受管后代排除逻辑，禁止从元数据推导存活或受管归属。
+
+### CLI 元数据与历史 ID
+
+- `src-tauri/src/sessions/cli_history.rs` 已定位受信任根目录来源，包括 `CLAUDE_CONFIG_DIR`、`CODEX_HOME` 以及用户目录下的 Claude/Codex 默认目录，并提供 `normalize_comparable_path`、Claude 项目目录编码和 Codex rollout 候选收集。
+- Codex 现有解析只读取 rollout 第一行的 `session_meta` 元数据，并抽取 `payload.id`、`cwd` 与 `timestamp`。这类仅含身份和项目的元数据可以硬化后复用。
+- Claude 现有受管会话补齐逻辑会读取 transcript JSONL 的前若干行以核对 `sessionId` 与 `cwd`。该路径可能触达消息记录，且现有目录遍历没有覆盖本任务要求的完整符号链接、重解析点、重复与越界约束，因此不能直接暴露为本任务的只读历史枚举。
+- 若 Claude Code 目标版本没有可安全验证的官方索引或纯元数据入口，该 provider 必须返回固定不可发现原因，不得退回到读取 transcript 正文。
+
+### 受管启动、会话登记与原生恢复
+
+- `src-tauri/src/sessions/mod.rs` 的 `start_session` 负责项目登记校验、会话 reservation、受管 PTY 或 daemon 启动、`SessionRecord` 登记和退出记录。`ProjectStore::with_registered_project` 会先规范化并核对已登记项目。
+- `build_tool_launch_args` 已有 resume 分支，`start_session` 已接受恢复模式与明确 CLI session ID。实现前必须核对目标 CLI 版本的官方参数，本文件不把任何具体 resume 参数写成已确认事实。
+- `SessionManager::reserve_start` 已通过 `starting` 表、当前存活会话和 AgentTerm 历史记录约束同一 CLI session ID 的并发恢复。`recovery_source_id` 的现有语义专用于 AgentTerm 尚未确认结束的历史记录，任务 86 不应把外部历史直接塞入该字段。
+- `src-tauri/src/session_history.rs` 的 `SessionRecord`、`SessionHistory` 和 `is_valid_cli_session_id` 可作为新建受管会话登记、进程身份保存和 ID 校验的复用入口。
+- `src-tauri/src/codex_sessions.rs` 连接现有 Codex app-server 并查询或控制本地会话轮次，不属于本任务的只读历史枚举或新建受管 PTY 恢复路径。
+
+### 前端入口
+
+- `src/ExternalSessionsDialog.tsx` 当前只调用 `list_external_sessions`，仅有刷新和关闭，不提供 attach、输入、resume 或停止操作。任务 86 应保持“外部存活”区完全只读，并把历史记录放到独立区域。
+- `src/terminal/useLauncher.ts` 的 `start` 已通过正常 `start_session` 创建 AgentTerm 会话，并支持恢复所需参数。`App.tsx`、`WorkspaceStartView.tsx` 已有显式恢复 AgentTerm 历史的交互与迟到响应保护，可复用其请求时序和导航 epoch 思路。
+- 现有相关测试位于 `src-tauri/src/sessions/external_discovery.rs`、`src/ExternalSessionsDialog.test.tsx`、`src/terminal/useLauncher.test.ts`、`src/App.recovery.test.tsx` 与 `src-tauri/src/sessions/mod.rs`。本阶段未运行这些测试。
+
+## 历史发现数据模型
+
+建议使用独立于 `ExternalSessionDiscovery` 的只读历史快照，防止历史项误入存活列表。每条可用历史记录只包含以下最小字段。
+
+- `provider`，仅允许 `claude` 或 `codex`。
+- `canonicalProjectPath`，由受信任元数据中的项目路径经平台文件系统规则规范化后得到。
+- `sessionId`，按对应 provider 的严格格式校验。
+- `startedAt`、`updatedAt`，仅在 CLI 元数据给出可靠数值时返回，否则明确标记不可用。
+- `historyState`，固定表示来自 CLI 历史元数据。不得返回 `running`、`managed` 或 `externalAlive`。
+- `unavailableReason`，使用固定机器可读原因，不返回原始 OS 错误、命令行、文件正文或环境值。
+
+发现快照还应返回固定 `revision`，它只绑定本次已校验的历史元数据集合与候选身份，不绑定 OS 进程快照时间。任何候选字段、集合或目标项目解析变化都必须使旧 revision 失效。
+
+## 关联规则与失败关闭
+
+- 唯一关联键为 `provider + canonical project path + session ID`。三部分必须全部存在、格式合法且相互一致，禁止仅凭最近修改时间、最近记录或项目目录唯一文件进行猜测。
+- provider 根目录只来自后端受信任环境或既有默认规则。显式设置 `CLAUDE_CONFIG_DIR` 或 `CODEX_HOME` 时不回退到其他目录。
+- 根目录、项目目录和候选元数据文件必须是预期类型的真实目录或真实文件。发现符号链接、junction、重解析点、规范化后越出已验证根目录、路径长度越界或控制字符时，整次 provider 历史发现失败关闭。
+- 所有递归和读取必须有固定上限，至少覆盖目录深度、文件数、单条元数据字节数、字符串长度和候选数量。达到或超过任一上限时返回固定不可发现原因，不截断后继续假装完整枚举。
+- 任一记录出现缺字段、类型错误、畸形 JSON、未知 schema、非法 session ID、非法项目路径或无法解析的时间时，provider 历史发现失败关闭，不返回混合了正常项与异常项的局部结果。
+- 同一 provider 与 session ID 出现多个项目、同一 `provider + project + session ID` 出现多条记录、同一项目出现无法消歧的重复身份，或者索引与 rollout 元数据冲突时，失败关闭。相同重复项也不能静默去重。
+- 目标项目必须能映射到恰好一个已登记且当前仍可规范化的项目目录。路径别名、Windows verbatim 前缀、大小写差异、符号链接或重解析点导致映射不唯一时，拒绝恢复，不把字符串前缀相等当作同项目。
+- 所有拒绝使用固定错误码和简短中文说明，不把原始路径、OS 错误文本、元数据原文或正文返回前端。
+
+## 存活、冲突与恢复前置条件
+
+历史列表只展示历史元数据。是否允许恢复必须在用户确认后的 preflight 和 `start_session` 启动前重新核对当前状态，不能复用历史列表阶段的存活判断。
+
+### 必须拒绝恢复的冲突
+
+- 同一 provider 与 session ID 存在任一当前外部存活进程。
+- 同一 provider 与 session ID 已被 AgentTerm 受管会话、ACP 会话、daemon 会话或正在启动的 reservation 占用。
+- 目标项目存在同一 provider 的存活外部进程，但其 session ID 缺失、无效或冲突，导致无法排除它就是待恢复会话。
+- OS 进程快照不可用、平台不支持、受管身份不可用、权限不足或父进程与启动时间无法可靠核对。
+- 历史候选在发现后发生变化、被删除、变成重复或冲突，或者目标项目登记状态、规范路径与当前可用性发生变化。
+- 目标项目不唯一、未登记、已移除、规范路径不一致，或者工作树映射使实际启动目录偏离候选的规范项目路径。
+- 传入任意不在固定契约内的 provider、CLI 参数、额外环境变量或路径覆盖。
+
+只要存在一个无法核实的同 provider 占用，就不能假定“没有冲突”。实现必须返回固定阻断原因，并让前端重置确认。
+
+## 显式确认与受控原生恢复流程
+
+1. 用户打开外部会话面板，历史区只读列出通过全部校验的 CLI 历史记录。打开、刷新或发现成功都不调用 `start_session`。
+2. 用户明确选择一条历史记录。界面显示 provider、规范项目路径、session ID、可用时间与“新建 AgentTerm 受管会话并调用官方 CLI 原生 resume”的说明，同时明确这不是接管现有终端或外部进程。
+3. 用户显式勾选确认框。确认框默认不勾选，按钮在未勾选或请求在途时禁用。
+4. 用户提交后，通过正常 `start_session` 新建一个全新的 AgentTerm session ID。后端在接受请求时重新枚举受信任元数据并核对历史 revision，再抓取当前 OS 进程快照、受管进程身份、AgentTerm pending reservation 与目标项目登记状态。
+5. 仅当历史身份仍唯一、目标项目仍唯一且无任一存活或不确定占用时，后端才创建 AgentTerm reservation，构建官方 CLI 原生 resume 调用，并在候选的规范项目目录启动全新的 AgentTerm 受管 PTY 或既有受管 daemon 会话。
+6. 启动成功后，`SessionRecord` 记录新的 AgentTerm session ID、provider、规范项目路径、目标 CLI session ID、OS PID 与启动身份。之后该新进程由既有 `managed_process_identities` 路径识别并从外部存活列表中排除。
+7. 新受管会话显示为正常 AgentTerm 终端标签。旧外部终端、外部进程和 CLI 历史文件保持不变。
+
+外部历史恢复模式必须与 AgentTerm `recovery_source_id` 语义分离。若为 `start_session` 增加外部历史来源字段，应由后端重新验证全部身份与当前快照，不能接受前端伪造的“已验证”标记，也不能让外部历史复用 AgentTerm 未结束记录的确认路径。
+
+## 失败清理与无副作用
+
+- 历史枚举和 preflight 必须纯只读。不得创建目录、锁文件、缓存、任务记录、会话记录或临时 CLI 文件，不得调用外部 CLI，不得修改文件时间或外部状态。
+- 用户确认前不得创建 AgentTerm session、`SessionRecord` 或 reservation。
+- 项目校验、元数据复核、OS 快照或冲突检查失败时，不启动进程，不写会话记录，不留下 pending reservation。
+- 新进程启动失败时，只清理本次新建的 AgentTerm 子进程树或 daemon 会话，撤销本次签发的调度或 MCP 能力，移除本次 pending 状态。不得向原外部进程发送信号。
+- 新进程已启动但受管登记、PID 加启动时间采集或会话历史写入失败时，必须按同一范围清理本次新建会话，不留下半会话、孤儿标签或幽灵历史。若无法确认清理完成，返回固定“清理待核实”错误并保留可审计恢复入口，不能伪装成功。
+- 重复点击、并发请求、迟到响应、面板关闭或切换选择时，旧请求结果不得创建新会话，也不得覆盖当前 UI 状态。
+
+## UI 与确认重置
+
+- “外部存活”区继续只提供刷新和关闭，不增加 attach、输入、resume 或停止入口。
+- “CLI 历史记录”区只展示最小元数据。缺少可选时间时显示固定不可用原因，不显示正文、摘要、标题猜测或最近消息。
+- 确认界面必须明确标注“新建受管恢复，不是接管”，并显示当前 provider、规范项目路径和 session ID。
+- 选择不同记录、provider、目标项目或 session ID 时重置确认。
+- 历史 `revision` 变化、项目登记变化、刷新、错误、关闭并重新打开面板、请求失败或迟到响应时重置确认。
+- 请求在途时锁定重复提交。一个确认只允许发起一次 `start_session`，不自动重试，不自动重发。
+- 恢复成功后只保留新建的 AgentTerm 受管会话，历史列表不新增或修改外部记录。
+
+## 验收计划
+
+下列项目是后续实现阶段必须覆盖的验收，不代表本阶段已经实现或运行。
+
+### 正常枚举
+
+- 使用隔离临时目录和合成 Claude 索引/元数据与 Codex `session_meta` rollout，准确返回 provider、规范项目路径、session ID、可靠时间和固定历史状态。
+- 响应和序列化结果不含任何正文、提示词、消息、工具输出、附件、完整命令行或环境变量 sentinel。
+- 结果排序稳定，重复刷新不依赖文件系统遍历顺序。
+- 数量、深度、单条读取字节和字段长度在上限内正常返回，超过上限失败关闭。
+
+### 拒绝访问与路径安全
+
+- 根目录不存在、不可读、权限拒绝、根类型错误或显式覆盖目录不可用时，返回固定不可发现原因，且不回退到其他根。
+- 根、子目录或候选文件是符号链接、junction 或重解析点，或规范化后越出受信任根时，失败关闭且不跟随打开。
+- 畸形 JSON、缺字段、类型错误、未知 schema、控制字符、非法 session ID、非法绝对路径与路径映射冲突均失败关闭。
+- 单条元数据超长、文件过多、目录过深、路径过长或扫描超限时失败关闭，不返回截断结果。
+
+### 重复、冲突与受管排除
+
+- 同一 provider 与 session ID 对应多个项目，或同一 `provider + canonical project path + session ID` 出现重复记录，包括完全相同的重复项，均失败关闭。
+- 索引与 rollout 元数据字段冲突、目标项目解析到多个已登记项目或规范路径不唯一时，拒绝恢复。
+- Local PTY、ACP、daemon 根及其核对过的 CLI 后代继续被 `managed_process_identities` 排除出外部存活列表。
+- PID 复用、启动时间缺失或不一致时不得错误隐藏外部进程，也不得据此放行恢复。
+- 同一 provider 与 session ID 存在外部存活、受管存活或 pending reservation 时，`start_session` 必须拒绝。
+- 目标项目存在同一 provider 但 session ID 不可核实的存活进程时，必须按不确定占用拒绝。
+
+### 历史非存活与无预览写入
+
+- 只有历史元数据时，该记录不出现在 `externalAlive`，不标记为运行中。
+- OS 进程消失或文件仍旧存在时，历史记录仍只表示历史，当前冲突状态以最新 OS 快照为准。
+- 历史枚举、刷新和 preflight 不创建或修改任何文件，不新增 AgentTerm `SessionRecord`，不创建进程，不调用外部 CLI，不修改 CLI 索引或 rollout。
+
+### 显式确认、preflight 与 UI 重置
+
+- 未勾选确认时无法提交，界面文案明确“新建受管恢复，不是接管”。
+- 切换记录、provider、目标项目或 session ID，或者 revision、刷新、错误、面板重开变化时，确认立即重置。
+- 发现到确认之间出现元数据变化、重复、项目登记变化、OS 快照不可用或任一存活占用时，`start_session` 在启动前拒绝，UI 重置确认并显示固定原因。
+- 并发点击只产生一次 `start_session`，迟到响应不打开新会话，不在关闭面板后修改状态。
+- 现有外部存活区的操作仍只有刷新与关闭，不出现 attach、输入、resume 或停止按钮。
+
+### 原生 resume 参数与成功启动
+
+- 实现前先核对 Claude Code 2.1.358 与 Codex 0.180.0 官方参数，不能凭记忆。测试只断言核对后的固定参数、候选规范项目 cwd 与精确 session ID，拒绝任意附加参数或环境覆盖。
+- 成功确认后生成新的 AgentTerm session ID 和新的受管进程，并在 `SessionRecord` 中记录 provider、项目、CLI session ID、PID 与启动身份。
+- 新受管进程随后可被 OS 进程快照识别为 AgentTerm 受管并排除。任何测试都不得向真实外部终端输入、attach 或停止真实外部进程。
+
+### 失败清理
+
+- 项目校验失败、preflight 失败、参数核对失败、spawn 失败、会话登记失败或历史写入失败时，不留下 pending reservation、终端标签、存活表项或半条 `SessionRecord`。
+- 仅允许清理本次新建的 AgentTerm 子进程树或 daemon 会话，并撤销本次签发的调度与 MCP 能力。不得触碰原外部进程。
+- 清理结果无法确认时显示固定待核实错误，不能宣称恢复成功或已清理。
+
+## 待核实项与未解决风险
+
+- 需实现前核对 Claude Code 2.1.358 与 Codex 0.180.0 官方参数，不能凭记忆。还需核对该版本的官方历史索引位置、元数据字段、状态语义和版本变化处理方式。
+- 跨应用无法原子阻止外部 CLI 同时 resume 同一 session。AgentTerm 只能在自身 `start_session` 内持有 pending reservation 并立刻重核，外部终端或另一 CLI 进程仍可能在我方重核后并发打开同一会话。该竞态本设计未解决，界面与文档不得宣称已接管或已实现排他保证。
+- Claude Code 与 Codex 是否对同一 session ID 的并发 resume 提供官方锁或拒绝语义尚待核实。若没有，AgentTerm 无法仅靠只读发现证明外部独占。
+- 元数据读取与打开之间仍存在文件系统竞态。需要实现在 Windows、Linux 和 macOS 上验证可用的句柄校验、重解析点识别、ACL 与 TOCTOU 防护，本设计不能保证所有平台都能原子固定同一文件对象。
+- 各平台路径等价规则尚未完全统一。Windows 大小写、verbatim 前缀、junction 与 8.3 名称，macOS 大小写敏感/不敏感卷，Linux bind mount 与 mount namespace 都可能影响“规范项目路径”唯一性，需要平台专项验收。
+- OS 进程快照可能因权限、受保护进程、容器 namespace、PID 复用精度或进程瞬时退出而不完整。快照不可完整核实时必须阻断恢复，但“何时算完整”仍需分平台明确。
+- 新建本机 PTY、ACP 与 daemon 会话的进程身份登记和失败清理路径不同。能否在所有路径上保证 spawn 与登记原子一致、清理可证明完成，仍需实现前设计评审。
+- `is_valid_cli_session_id` 当前规则是否覆盖目标 CLI 版本的全部合法 session ID 尚未核实。扩大格式前必须有版本化契约与负向测试，不能放宽到任意字符串。
+- 真实 CLI 账号、真实仓库和真实安装态历史数据不在本设计验证范围内。合成夹具通过不能替代真实版本和平台可用性验收。
+- 当前尚未完成实现、测试、构建、lint、格式、类型检查或发布。上述待核实项均不能写成已经解决。
