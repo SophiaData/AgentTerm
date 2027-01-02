@@ -1,5 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useRef, useState } from "react";
+import ExternalSessionHistory, {
+  type ExternalSessionHistoryCollection,
+} from "./ExternalSessionHistory";
 import { displayPath } from "./projects/displayPath";
 import { agentBadgeLabel } from "./terminal/types";
 
@@ -183,7 +186,7 @@ function sessionIdentifierText(session: ExternalSession): string {
 }
 
 const BOUNDARY_TEXT =
-  "此面板只读查看本机进程快照与显式命令行会话标识，不会接管、输入、resume、停止或修改外部会话。历史记录不会作为当前存活会话。";
+  "此面板只读查看本机进程快照与 CLI 历史元数据，不会接管、输入、resume、停止或修改外部会话。外部存活与 CLI 历史计数完全独立。";
 
 type Props = {
   onClose: () => void;
@@ -196,51 +199,90 @@ export default function ExternalSessionsDialog({ onClose }: Props) {
   const [snapshot, setSnapshot] = useState<ExternalSessionDiscovery | null>(
     null,
   );
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const requestRef = useRef(0);
+  const [liveLoading, setLiveLoading] = useState(true);
+  const [liveError, setLiveError] = useState(false);
+  const [history, setHistory] =
+    useState<ExternalSessionHistoryCollection | null>(null);
+  const [historyLoading, setHistoryLoading] = useState(true);
+  const [historyError, setHistoryError] = useState(false);
+  const liveRequestRef = useRef(0);
+  const historyRequestRef = useRef(0);
 
-  const load = useCallback(async () => {
-    const request = ++requestRef.current;
-    setLoading(true);
-    setError(null);
+  const loadLive = useCallback(async () => {
+    const request = ++liveRequestRef.current;
+    setLiveLoading(true);
+    setLiveError(false);
     setSnapshot(null);
     try {
       const result = await invoke<ExternalSessionDiscovery>(
         "list_external_sessions",
         {},
       );
-      if (requestRef.current !== request) return;
+      if (liveRequestRef.current !== request) return;
       setSnapshot(result);
-    } catch (caught) {
-      if (requestRef.current !== request) return;
-      setError(String(caught));
+    } catch {
+      if (liveRequestRef.current !== request) return;
+      setLiveError(true);
     } finally {
-      if (requestRef.current === request) setLoading(false);
+      if (liveRequestRef.current === request) setLiveLoading(false);
+    }
+  }, []);
+
+  const loadHistory = useCallback(async () => {
+    const request = ++historyRequestRef.current;
+    setHistoryLoading(true);
+    setHistoryError(false);
+    setHistory(null);
+    try {
+      const result = await invoke<ExternalSessionHistoryCollection>(
+        "list_external_session_history",
+        {},
+      );
+      if (historyRequestRef.current !== request) return;
+      setHistory(result);
+    } catch {
+      if (historyRequestRef.current !== request) return;
+      setHistoryError(true);
+    } finally {
+      if (historyRequestRef.current === request) setHistoryLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    void load();
+    void loadLive();
+    void loadHistory();
     return () => {
-      requestRef.current += 1;
+      liveRequestRef.current += 1;
+      historyRequestRef.current += 1;
     };
-  }, [load]);
+  }, [loadLive, loadHistory]);
+
+  const close = useCallback(() => {
+    liveRequestRef.current += 1;
+    historyRequestRef.current += 1;
+    onClose();
+  }, [onClose]);
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
+      if (event.key === "Escape") close();
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [onClose]);
+  }, [close]);
 
   const excluded = snapshot?.excludedManaged.length ?? 0;
+  const refreshing = liveLoading || historyLoading;
+  const refresh = useCallback(() => {
+    void loadLive();
+    void loadHistory();
+  }, [loadLive, loadHistory]);
+
   return (
     <div
       className="at-approval-backdrop external-sessions-backdrop"
       onMouseDown={(event) => {
-        if (event.target === event.currentTarget) onClose();
+        if (event.target === event.currentTarget) close();
       }}
     >
       <section
@@ -259,17 +301,17 @@ export default function ExternalSessionsDialog({ onClose }: Props) {
             <button
               type="button"
               className="ghost-button"
-              disabled={loading}
-              onClick={() => void load()}
+              disabled={refreshing}
+              onClick={refresh}
             >
-              {loading ? "读取中…" : "刷新"}
+              {refreshing ? "读取中…" : "刷新"}
             </button>
             <button
               type="button"
               className="ghost-button"
               aria-label="关闭外部会话列表"
               autoFocus
-              onClick={onClose}
+              onClick={close}
             >
               关闭
             </button>
@@ -280,113 +322,131 @@ export default function ExternalSessionsDialog({ onClose }: Props) {
           {BOUNDARY_TEXT}
         </p>
 
-        {error ? (
-          <p className="tools-error" role="alert">
-            无法读取外部会话：{error}
-          </p>
-        ) : null}
+        <section
+          className="external-live-section"
+          aria-labelledby="external-live-title"
+        >
+          <div className="external-live-header">
+            <span className="at-kicker">只读进程</span>
+            <h3 id="external-live-title">外部存活</h3>
+          </div>
 
-        {loading ? (
-          <p className="external-sessions-state" role="status">
-            正在只读检查进程快照…
-          </p>
-        ) : null}
+          {liveError ? (
+            <p className="tools-error" role="alert">
+              无法读取外部存活会话，请稍后重试。
+            </p>
+          ) : null}
 
-        {!loading && snapshot ? (
-          <>
-            {!snapshot.available ? (
-              <div className="external-sessions-unavailable" role="alert">
-                <strong>当前无法发现外部会话</strong>
-                <span>{reasonText(snapshot.unavailableReason)}</span>
-              </div>
-            ) : (
-              <>
-                <div className="external-sessions-summary" role="status">
-                  <span>外部存活 {snapshot.sessions.length}</span>
-                  <span>已排除 AgentTerm 受管根 {excluded}</span>
-                  <span>快照时间 {formatTime(snapshot.capturedAtMs)}</span>
+          {liveLoading ? (
+            <p className="external-sessions-state" role="status">
+              正在只读检查进程快照…
+            </p>
+          ) : null}
+
+          {!liveLoading && !liveError && snapshot ? (
+            <>
+              {!snapshot.available ? (
+                <div className="external-sessions-unavailable" role="alert">
+                  <strong>当前无法发现外部会话</strong>
+                  <span>{reasonText(snapshot.unavailableReason)}</span>
                 </div>
+              ) : (
+                <>
+                  <div className="external-sessions-summary" role="status">
+                    <span>外部存活 {snapshot.sessions.length}</span>
+                    <span>已排除 AgentTerm 受管根 {excluded}</span>
+                    <span>快照时间 {formatTime(snapshot.capturedAtMs)}</span>
+                  </div>
 
-                {snapshot.sessions.length ? (
-                  <ul className="external-sessions-list">
-                    {snapshot.sessions.map((session) => (
-                      <li
-                        className="external-session-card"
-                        key={`${session.pid}:${session.startedAtMs ?? "unknown"}:${session.toolId}`}
-                      >
-                        <div className="external-session-heading">
-                          <span
-                            className="session-agent-tag"
-                            data-agent={session.toolId}
-                            title={session.toolId}
-                          >
-                            {agentBadgeLabel(session.toolId)}
-                          </span>
-                          <strong>PID {session.pid}</strong>
-                          <span>{session.executable}</span>
-                          <span className="external-session-source">
-                            {sourceLabel(session.source)}
-                          </span>
-                        </div>
-                        <dl className="external-session-facts">
-                          <div>
-                            <dt>工作目录</dt>
-                            <dd title={session.cwd ?? undefined}>
-                              {cwdText(session)}
-                            </dd>
-                          </div>
-                          <div>
-                            <dt>启动时间</dt>
-                            <dd>{startedText(session)}</dd>
-                          </div>
-                          <div>
-                            <dt>父进程关系</dt>
-                            <dd>{parentText(session)}</dd>
-                          </div>
-                          <div>
-                            <dt>终端窗口 / 会话</dt>
-                            <dd>{terminalText(session)}</dd>
-                          </div>
-                          <div>
-                            <dt>命令行显式会话标识</dt>
-                            <dd>{sessionIdentifierText(session)}</dd>
-                          </div>
-                        </dl>
-                      </li>
-                    ))}
-                  </ul>
-                ) : (
-                  <p className="external-sessions-state">
-                    当前未发现外部存活的 Claude Code / Codex 会话。
-                  </p>
-                )}
-
-                {snapshot.excludedManaged.length ? (
-                  <details className="external-sessions-managed">
-                    <summary>AgentTerm 受管进程根已排除（{excluded}）</summary>
-                    <ul>
-                      {snapshot.excludedManaged.map((item) => (
+                  {snapshot.sessions.length ? (
+                    <ul className="external-sessions-list">
+                      {snapshot.sessions.map((session) => (
                         <li
-                          key={`${item.runtime}:${item.sessionId}:${item.pid}`}
+                          className="external-session-card"
+                          key={`${session.pid}:${session.startedAtMs ?? "unknown"}:${session.toolId}`}
                         >
-                          <span>{runtimeLabel(item.runtime)}</span>
-                          <span>PID {item.pid}</span>
-                          <span>{item.toolId}</span>
-                          <span>
-                            {item.identityVerified
-                              ? "身份已核对"
-                              : "身份未核对"}
-                          </span>
-                          <span>覆盖后代 {item.coveredDescendants}</span>
+                          <div className="external-session-heading">
+                            <span
+                              className="session-agent-tag"
+                              data-agent={session.toolId}
+                              title={session.toolId}
+                            >
+                              {agentBadgeLabel(session.toolId)}
+                            </span>
+                            <strong>PID {session.pid}</strong>
+                            <span>{session.executable}</span>
+                            <span className="external-session-source">
+                              {sourceLabel(session.source)}
+                            </span>
+                          </div>
+                          <dl className="external-session-facts">
+                            <div>
+                              <dt>工作目录</dt>
+                              <dd title={session.cwd ?? undefined}>
+                                {cwdText(session)}
+                              </dd>
+                            </div>
+                            <div>
+                              <dt>启动时间</dt>
+                              <dd>{startedText(session)}</dd>
+                            </div>
+                            <div>
+                              <dt>父进程关系</dt>
+                              <dd>{parentText(session)}</dd>
+                            </div>
+                            <div>
+                              <dt>终端窗口 / 会话</dt>
+                              <dd>{terminalText(session)}</dd>
+                            </div>
+                            <div>
+                              <dt>命令行显式会话标识</dt>
+                              <dd>{sessionIdentifierText(session)}</dd>
+                            </div>
+                          </dl>
                         </li>
                       ))}
                     </ul>
-                  </details>
-                ) : null}
-              </>
-            )}
-          </>
-        ) : null}
+                  ) : (
+                    <p className="external-sessions-state">
+                      当前未发现外部存活的 Claude Code / Codex 会话。
+                    </p>
+                  )}
+
+                  {snapshot.excludedManaged.length ? (
+                    <details className="external-sessions-managed">
+                      <summary>
+                        AgentTerm 受管进程根已排除（{excluded}）
+                      </summary>
+                      <ul>
+                        {snapshot.excludedManaged.map((item) => (
+                          <li
+                            key={`${item.runtime}:${item.sessionId}:${item.pid}`}
+                          >
+                            <span>{runtimeLabel(item.runtime)}</span>
+                            <span>PID {item.pid}</span>
+                            <span>{item.toolId}</span>
+                            <span>
+                              {item.identityVerified
+                                ? "身份已核对"
+                                : "身份未核对"}
+                            </span>
+                            <span>覆盖后代 {item.coveredDescendants}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    </details>
+                  ) : null}
+                </>
+              )}
+            </>
+          ) : null}
+        </section>
+
+        <ExternalSessionHistory
+          collection={history}
+          error={historyError}
+          loading={historyLoading}
+        />
       </section>
     </div>
   );
