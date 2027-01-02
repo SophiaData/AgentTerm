@@ -3,7 +3,7 @@
 - 负责人：高廷凯 / 任务 84 执行代理
 - 分支：`test/task84-resource-baseline-20270101`
 - 基线：`origin/main` `9dd621bdeaac5de64af536423df16567fd109677`（任务 83 / PR #267 合并后）
-- 状态：代码验证完成；本次回填前的精确代码 head `7b0299c8ce75a8818d3b6401a30a34566aa82180` 已依次通过 `Project quality`、仅 Windows 与仅 macOS `Build packages`，[PR #268](https://github.com/SophiaData/AgentTerm/pull/268) 未合并、未发布。最终 PR head 的精确门禁以 PR #268 当前 checks 为准。
+- 状态：实现与校准完成；主功能精确代码 head `7b0299c8ce75a8818d3b6401a30a34566aa82180` 已依次通过 `Project quality`、仅 Windows 与仅 macOS `Build packages`，随后 Windows PTY Job 测试夹具完成无行为变更的稳定化（见“回归与负向自测”）。[PR #268](https://github.com/SophiaData/AgentTerm/pull/268) 未合并、未发布；最终 PR head 的精确门禁以 PR #268 当前 checks 为准。
 - 修改范围：共享资源采样与预算校验脚本、Windows/macOS 安装态资源探针接线、质量门自测、任务 84 交接及对应状态文档。
 - 边界：只使用 GitHub-hosted runner 的隔离安装包、隔离目录、本地回环 fixture 和真实官方 Claude Code CLI；不访问真实账号、生产数据或用户真实项目，不终止任何非本探针进程。
 
@@ -48,6 +48,7 @@ PRD 的“成本可见”和架构“轻量化与资源生命周期”要求两�
 
 - `scripts/resource_baseline.py self-test` 纳入 `Project quality`，覆盖缺根、缺父链、PID/启动身份不一致、子进程早于父进程启动、平台命令输出超限、目录扫描超界、退出残留失败和真实全零/不可读不冒充成功。
 - `src-tauri/src/resource_usage.rs` 新增缺根、异常启动时间和缺样本子进程的 partial/fail-closed 回归。
+- Windows PTY Job 回归夹具的连续失败均在 20 秒内出现 `rootExited=false`，且 staged/正式 PID 文件都不存在，根因是夹具依赖 PowerShell 冷启动链。现改为 wrapper `.cmd` 直接调用当前测试二进制的 `#[ignore]` helper，helper 原子写自身 PID 后休眠；原 Job 归属、root 退出后仍存活和 Job 关闭后死亡的断言及等待阈值均保留，未改生产 Job 逻辑。
 
 ## 采样定义
 
