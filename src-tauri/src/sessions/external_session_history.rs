@@ -76,6 +76,12 @@ struct HistoryLimits {
     max_candidates: usize,
 }
 
+#[derive(Clone, Copy)]
+struct HistoryAccess<'a> {
+    read_dir: &'a dyn Fn(&Path) -> io::Result<fs::ReadDir>,
+    open_read_no_follow: &'a dyn Fn(&Path) -> io::Result<File>,
+}
+
 const DEFAULT_LIMITS: HistoryLimits = HistoryLimits {
     max_depth: MAX_RECURSION_DEPTH,
     max_files: MAX_FILES,
@@ -172,13 +178,32 @@ fn discover_codex_session_history_with_limits(
     registered_project_paths: &[PathBuf],
     limits: HistoryLimits,
 ) -> ExternalSessionHistorySnapshot {
+    let access = history_access();
+    discover_codex_session_history_with_limits_and_access(
+        codex_sessions_dir,
+        registered_project_paths,
+        limits,
+        &access,
+    )
+}
+
+fn discover_codex_session_history_with_limits_and_access(
+    codex_sessions_dir: &Path,
+    registered_project_paths: &[PathBuf],
+    limits: HistoryLimits,
+    access: &HistoryAccess<'_>,
+) -> ExternalSessionHistorySnapshot {
     let result = (|| -> Result<_, ExternalSessionHistoryUnavailableReason> {
         let root = validate_sessions_root(codex_sessions_dir, &limits)?;
         let registered_projects = build_registered_projects(registered_project_paths, &limits)?;
-        let candidates = collect_rollout_candidates(&root, &limits)?;
-        collect_records(&candidates, &registered_projects, &limits)
+        let candidates = collect_rollout_candidates(&root, &limits, access)?;
+        collect_records(&candidates, &registered_projects, &limits, access)
     })();
     finalize_snapshot(result)
+}
+
+fn read_directory(path: &Path) -> io::Result<fs::ReadDir> {
+    fs::read_dir(path)
 }
 
 fn validate_sessions_root(
@@ -250,13 +275,14 @@ fn build_registered_projects(
 fn collect_rollout_candidates(
     root: &Path,
     limits: &HistoryLimits,
+    access: &HistoryAccess<'_>,
 ) -> Result<Vec<PathBuf>, ExternalSessionHistoryUnavailableReason> {
     let mut queue = VecDeque::from([(root.to_path_buf(), 0_usize)]);
     let mut files_seen = 0_usize;
     let mut candidates = Vec::new();
     while let Some((directory, depth)) = queue.pop_front() {
         let is_root = directory == root;
-        let read_dir = fs::read_dir(&directory).map_err(|error| {
+        let read_dir = (access.read_dir)(&directory).map_err(|error| {
             if is_root {
                 map_root_access_error(&error)
             } else {
@@ -310,19 +336,27 @@ fn collect_records(
     candidates: &[PathBuf],
     registered_projects: &BTreeMap<String, String>,
     limits: &HistoryLimits,
-) -> Result<Vec<ExternalSessionHistoryRecord>, ExternalSessionHistoryUnavailableReason> {
+    access: &HistoryAccess<'_>,
+) -> Result<CollectedHistory, ExternalSessionHistoryUnavailableReason> {
     let mut seen_session_ids = BTreeSet::new();
     let mut records = Vec::with_capacity(candidates.len());
+    let mut revision_entries = Vec::with_capacity(candidates.len());
     for candidate in candidates {
-        let first_line = read_first_line_bounded(candidate, limits)?;
+        let first_line = read_first_line_bounded(candidate, limits, access)?;
         let text = std::str::from_utf8(&first_line).map_err(|_| InvalidMetadata)?;
         let (session_id, cwd, started_at_ms) =
             parse_codex_session_meta_first_line(text, limits.max_first_line_bytes)?;
         if !seen_session_ids.insert(session_id.clone()) {
             return Err(Conflict);
         }
-        let resolved = resolve_registered_project(&cwd, registered_projects, limits)?;
-        let Some(canonical_project_path) = resolved else {
+        let (normalized_cwd, recorded_project) =
+            resolve_registered_project(&cwd, registered_projects, limits)?;
+        revision_entries.push(RevisionEntry {
+            session_id: session_id.clone(),
+            normalized_cwd,
+            started_at_ms,
+        });
+        let Some(canonical_project_path) = recorded_project else {
             continue;
         };
         records.push(ExternalSessionHistoryRecord {
@@ -339,14 +373,23 @@ fn collect_records(
             .cmp(&right.canonical_project_path)
             .then_with(|| left.session_id.cmp(&right.session_id))
     });
-    Ok(records)
+    revision_entries.sort_by(|left, right| {
+        left.session_id
+            .cmp(&right.session_id)
+            .then_with(|| left.normalized_cwd.cmp(&right.normalized_cwd))
+            .then_with(|| left.started_at_ms.cmp(&right.started_at_ms))
+    });
+    Ok(CollectedHistory {
+        records,
+        revision_entries,
+    })
 }
 
 fn resolve_registered_project(
     cwd: &str,
     registered_projects: &BTreeMap<String, String>,
     limits: &HistoryLimits,
-) -> Result<Option<String>, ExternalSessionHistoryUnavailableReason> {
+) -> Result<(String, Option<String>), ExternalSessionHistoryUnavailableReason> {
     let path = Path::new(cwd);
     let metadata = fs::symlink_metadata(path).map_err(|_| InvalidMetadata)?;
     if is_symlink_or_reparse(&metadata) {
@@ -362,12 +405,14 @@ fn resolve_registered_project(
     };
     let normalized = normalize_comparable_path(text);
     validate_normalized_project_path(&normalized, limits)?;
-    Ok(registered_projects.get(&normalized).cloned())
+    let recorded = registered_projects.get(&normalized).cloned();
+    Ok((normalized, recorded))
 }
 
 fn read_first_line_bounded(
     path: &Path,
     limits: &HistoryLimits,
+    access: &HistoryAccess<'_>,
 ) -> Result<Vec<u8>, ExternalSessionHistoryUnavailableReason> {
     let before = fs::symlink_metadata(path).map_err(|_| RootUnreadable)?;
     if is_symlink_or_reparse(&before) {
@@ -376,7 +421,8 @@ fn read_first_line_bounded(
     if !before.is_file() {
         return Err(InvalidMetadata);
     }
-    let mut file = open_read_no_follow(path).map_err(|error| classify_open_error(&error))?;
+    let mut file =
+        (access.open_read_no_follow)(path).map_err(|error| classify_open_error(&error))?;
     let after = file.metadata().map_err(|_| RootUnreadable)?;
     if is_symlink_or_reparse(&after) {
         return Err(LinkOrReparse);
@@ -401,6 +447,13 @@ fn read_first_line_bounded(
         line.pop();
     }
     Ok(line)
+}
+
+fn history_access() -> HistoryAccess<'static> {
+    HistoryAccess {
+        read_dir: &read_directory,
+        open_read_no_follow: &open_read_no_follow,
+    }
 }
 
 fn open_read_no_follow(path: &Path) -> io::Result<File> {
@@ -513,14 +566,37 @@ fn is_symlink_or_reparse(metadata: &fs::Metadata) -> bool {
     }
 }
 
+struct CollectedHistory {
+    records: Vec<ExternalSessionHistoryRecord>,
+    revision_entries: Vec<RevisionEntry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RevisionEntry {
+    session_id: String,
+    normalized_cwd: String,
+    started_at_ms: u64,
+}
+
 fn finalize_snapshot(
-    result: Result<Vec<ExternalSessionHistoryRecord>, ExternalSessionHistoryUnavailableReason>,
+    result: Result<CollectedHistory, ExternalSessionHistoryUnavailableReason>,
 ) -> ExternalSessionHistorySnapshot {
-    let (available, unavailable_reason, records) = match result {
-        Ok(records) => (true, None, records),
-        Err(reason) => (false, Some(reason), Vec::new()),
+    let (available, unavailable_reason, records, revision_entries) = match result {
+        Ok(collected) => (
+            true,
+            None,
+            collected.records,
+            collected.revision_entries,
+        ),
+        Err(reason) => (false, Some(reason), Vec::new(), Vec::new()),
     };
-    let revision = revision_for(available, unavailable_reason, &records);
+    let revision = revision_for(
+        available,
+        unavailable_reason,
+        &revision_entries,
+        &records,
+    );
     ExternalSessionHistorySnapshot {
         provider: ExternalSessionHistoryProvider::Codex,
         available,
@@ -538,12 +614,14 @@ struct RevisionMaterial<'a> {
     history_state: ExternalSessionHistoryState,
     available: bool,
     unavailable_reason: Option<ExternalSessionHistoryUnavailableReason>,
+    candidates: &'a [RevisionEntry],
     records: &'a [ExternalSessionHistoryRecord],
 }
 
 fn revision_for(
     available: bool,
     unavailable_reason: Option<ExternalSessionHistoryUnavailableReason>,
+    candidates: &[RevisionEntry],
     records: &[ExternalSessionHistoryRecord],
 ) -> String {
     let material = RevisionMaterial {
@@ -551,10 +629,10 @@ fn revision_for(
         history_state: ExternalSessionHistoryState::HistoricalMetadata,
         available,
         unavailable_reason,
+        candidates,
         records,
     };
-    let bytes = serde_json::to_vec(&material)
-        .expect("session history revision material is plain serializable data");
+    let bytes = serde_json::to_vec(&material).unwrap_or_default();
     format!("{:x}", Sha256::digest(bytes))
 }
 
@@ -803,7 +881,10 @@ mod tests {
 
         let file_root = fixture.path().join("not-a-directory");
         fs::write(&file_root, "plain file").unwrap();
-        assert_unavailable(&discover_codex_session_history(&file_root, &[]), RootInvalid);
+        assert_unavailable(
+            &discover_codex_session_history(&file_root, &[]),
+            RootInvalid,
+        );
 
         let relative = PathBuf::from("relative-sessions");
         assert_unavailable(&discover_codex_session_history(&relative, &[]), RootInvalid);
@@ -906,7 +987,10 @@ mod tests {
             &meta_line(VALID_ID, &project, VALID_TIMESTAMP),
             "BODY_SENTINEL",
         );
-        assert_unavailable(&discover_codex_session_history(&sessions, &[project]), LimitExceeded);
+        assert_unavailable(
+            &discover_codex_session_history(&sessions, &[project]),
+            LimitExceeded,
+        );
 
         let fixture = TempDir::new("file-limit");
         let sessions = fixture.sessions();
@@ -1069,6 +1153,178 @@ mod tests {
         assert!(snapshot.available);
         assert!(snapshot.records.is_empty());
         assert_sha256_hex(&snapshot.revision);
+    }
+
+    #[test]
+    fn revision_tracks_valid_unregistered_candidates_without_exposing_them() {
+        let fixture = TempDir::new("unregistered-revision");
+        let sessions = fixture.sessions();
+        let registered = fixture.project("registered");
+        let hidden_project = fixture.project("hidden");
+        write_rollout(
+            &sessions,
+            "rollout-registered.jsonl",
+            &meta_line(VALID_ID, &registered, VALID_TIMESTAMP),
+            "BODY_SENTINEL",
+        );
+
+        let baseline = discover_codex_session_history(
+            &sessions,
+            std::slice::from_ref(&registered),
+        );
+        assert_eq!(baseline.records.len(), 1);
+        let serialized_baseline = serde_json::to_string(&baseline).unwrap();
+        assert!(!serialized_baseline.contains("hidden"));
+
+        let hidden_id = "codex-hidden";
+        let hidden_timestamp = "2026-11-27T04:00:04.000Z";
+        write_rollout(
+            &sessions,
+            "rollout-hidden-1.jsonl",
+            &meta_line(hidden_id, &hidden_project, hidden_timestamp),
+            "HIDDEN_BODY_SENTINEL",
+        );
+        let with_hidden = discover_codex_session_history(
+            &sessions,
+            std::slice::from_ref(&registered),
+        );
+        assert_eq!(with_hidden.records, baseline.records);
+        let serialized_with_hidden = serde_json::to_string(&with_hidden).unwrap();
+        assert!(!serialized_with_hidden.contains("hidden"));
+        assert!(!serialized_with_hidden.contains("HIDDEN_BODY_SENTINEL"));
+        assert!(!serialized_with_hidden.contains(hidden_id));
+        assert_ne!(with_hidden.revision, baseline.revision);
+        assert_eq!(
+            with_hidden,
+            discover_codex_session_history(
+                &sessions,
+                std::slice::from_ref(&registered),
+            )
+        );
+
+        write_rollout(
+            &sessions,
+            "rollout-hidden-1.jsonl",
+            &meta_line(hidden_id, &hidden_project, hidden_timestamp),
+            "CHANGED_HIDDEN_BODY_SENTINEL",
+        );
+        let same_metadata = discover_codex_session_history(
+            &sessions,
+            std::slice::from_ref(&registered),
+        );
+        assert_eq!(
+            same_metadata.revision,
+            with_hidden.revision,
+            "body-only changes must not change the revision"
+        );
+
+        let changed_timestamp = "2026-11-27T05:00:04.000Z";
+        write_rollout(
+            &sessions,
+            "rollout-hidden-1.jsonl",
+            &meta_line(hidden_id, &hidden_project, changed_timestamp),
+            "CHANGED_HIDDEN_BODY_SENTINEL",
+        );
+        let changed_metadata = discover_codex_session_history(
+            &sessions,
+            std::slice::from_ref(&registered),
+        );
+        assert_ne!(changed_metadata.revision, with_hidden.revision);
+
+        write_rollout(
+            &sessions,
+            "rollout-hidden-1.jsonl",
+            &meta_line("codex-hidden-2", &hidden_project, changed_timestamp),
+            "CHANGED_HIDDEN_BODY_SENTINEL",
+        );
+        let changed_identity = discover_codex_session_history(
+            &sessions,
+            std::slice::from_ref(&registered),
+        );
+        assert_ne!(changed_identity.revision, changed_metadata.revision);
+
+        let hidden_alias = hidden_project.join(".");
+        write_rollout(
+            &sessions,
+            "rollout-hidden-1.jsonl",
+            &meta_line("codex-hidden-2", &hidden_alias, changed_timestamp),
+            "CHANGED_HIDDEN_BODY_SENTINEL",
+        );
+        let same_normalized_cwd = discover_codex_session_history(
+            &sessions,
+            std::slice::from_ref(&registered),
+        );
+        assert_eq!(
+            same_normalized_cwd.revision,
+            changed_identity.revision,
+            "aliases resolving to the same cwd must not change the revision"
+        );
+
+        let second_hidden_project = fixture.project("hidden-2");
+        write_rollout(
+            &sessions,
+            "rollout-hidden-1.jsonl",
+            &meta_line("codex-hidden-2", &second_hidden_project, changed_timestamp),
+            "CHANGED_HIDDEN_BODY_SENTINEL",
+        );
+        let changed_cwd = discover_codex_session_history(
+            &sessions,
+            std::slice::from_ref(&registered),
+        );
+        assert_eq!(changed_cwd.records, baseline.records);
+        assert_ne!(changed_cwd.revision, changed_identity.revision);
+        let serialized_changed_cwd = serde_json::to_string(&changed_cwd).unwrap();
+        assert!(!serialized_changed_cwd.contains("hidden-2"));
+        fs::remove_file(sessions.join("rollout-hidden-1.jsonl")).unwrap();
+        let removed = discover_codex_session_history(
+            &sessions,
+            std::slice::from_ref(&registered),
+        );
+        assert_eq!(removed.records, baseline.records);
+        assert_eq!(removed.revision, baseline.revision);
+    }
+
+    #[test]
+    fn permission_denied_during_discovery_fails_closed_without_partial_records() {
+        let fixture = TempDir::new("permission");
+        let sessions = fixture.sessions();
+        let project = fixture.project("project");
+        write_rollout(
+            &sessions,
+            "rollout-1.jsonl",
+            &meta_line(VALID_ID, &project, VALID_TIMESTAMP),
+            "BODY_SENTINEL",
+        );
+        write_rollout(
+            &sessions,
+            "rollout-2.jsonl",
+            &meta_line(VALID_ID_2, &project, VALID_TIMESTAMP),
+            "BODY_SENTINEL",
+        );
+
+        let denied = |path: &Path| -> io::Result<File> {
+            if path.file_name().and_then(|name| name.to_str()) == Some("rollout-2.jsonl") {
+                Err(io::Error::from(io::ErrorKind::PermissionDenied))
+            } else {
+                open_read_no_follow(path)
+            }
+        };
+        let defaults = history_access();
+        let access = HistoryAccess {
+            read_dir: defaults.read_dir,
+            open_read_no_follow: &denied,
+        };
+        let before = tree_snapshot(fixture.path());
+        let snapshot = discover_codex_session_history_with_limits_and_access(
+            &sessions,
+            std::slice::from_ref(&project),
+            DEFAULT_LIMITS,
+            &access,
+        );
+        let after = tree_snapshot(fixture.path());
+        assert_eq!(before, after);
+        assert_unavailable(&snapshot, RootUnreadable);
+        assert!(snapshot.records.is_empty());
     }
 
     #[cfg(unix)]
