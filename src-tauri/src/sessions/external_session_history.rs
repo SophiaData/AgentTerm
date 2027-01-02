@@ -583,20 +583,10 @@ fn finalize_snapshot(
     result: Result<CollectedHistory, ExternalSessionHistoryUnavailableReason>,
 ) -> ExternalSessionHistorySnapshot {
     let (available, unavailable_reason, records, revision_entries) = match result {
-        Ok(collected) => (
-            true,
-            None,
-            collected.records,
-            collected.revision_entries,
-        ),
+        Ok(collected) => (true, None, collected.records, collected.revision_entries),
         Err(reason) => (false, Some(reason), Vec::new(), Vec::new()),
     };
-    let revision = revision_for(
-        available,
-        unavailable_reason,
-        &revision_entries,
-        &records,
-    );
+    let revision = revision_for(available, unavailable_reason, &revision_entries, &records);
     ExternalSessionHistorySnapshot {
         provider: ExternalSessionHistoryProvider::Codex,
         available,
@@ -632,7 +622,10 @@ fn revision_for(
         candidates,
         records,
     };
-    let bytes = serde_json::to_vec(&material).unwrap_or_default();
+    // Revision material contains only plain serializable values. Never fall back to
+    // hashing empty bytes and returning a plausible revision when serialization fails.
+    let bytes = serde_json::to_vec(&material)
+        .expect("validated history revision material must serialize");
     format!("{:x}", Sha256::digest(bytes))
 }
 
@@ -1168,10 +1161,7 @@ mod tests {
             "BODY_SENTINEL",
         );
 
-        let baseline = discover_codex_session_history(
-            &sessions,
-            std::slice::from_ref(&registered),
-        );
+        let baseline = discover_codex_session_history(&sessions, std::slice::from_ref(&registered));
         assert_eq!(baseline.records.len(), 1);
         let serialized_baseline = serde_json::to_string(&baseline).unwrap();
         assert!(!serialized_baseline.contains("hidden"));
@@ -1184,10 +1174,8 @@ mod tests {
             &meta_line(hidden_id, &hidden_project, hidden_timestamp),
             "HIDDEN_BODY_SENTINEL",
         );
-        let with_hidden = discover_codex_session_history(
-            &sessions,
-            std::slice::from_ref(&registered),
-        );
+        let with_hidden =
+            discover_codex_session_history(&sessions, std::slice::from_ref(&registered));
         assert_eq!(with_hidden.records, baseline.records);
         let serialized_with_hidden = serde_json::to_string(&with_hidden).unwrap();
         assert!(!serialized_with_hidden.contains("hidden"));
@@ -1196,10 +1184,7 @@ mod tests {
         assert_ne!(with_hidden.revision, baseline.revision);
         assert_eq!(
             with_hidden,
-            discover_codex_session_history(
-                &sessions,
-                std::slice::from_ref(&registered),
-            )
+            discover_codex_session_history(&sessions, std::slice::from_ref(&registered),)
         );
 
         write_rollout(
@@ -1208,13 +1193,10 @@ mod tests {
             &meta_line(hidden_id, &hidden_project, hidden_timestamp),
             "CHANGED_HIDDEN_BODY_SENTINEL",
         );
-        let same_metadata = discover_codex_session_history(
-            &sessions,
-            std::slice::from_ref(&registered),
-        );
+        let same_metadata =
+            discover_codex_session_history(&sessions, std::slice::from_ref(&registered));
         assert_eq!(
-            same_metadata.revision,
-            with_hidden.revision,
+            same_metadata.revision, with_hidden.revision,
             "body-only changes must not change the revision"
         );
 
@@ -1225,10 +1207,8 @@ mod tests {
             &meta_line(hidden_id, &hidden_project, changed_timestamp),
             "CHANGED_HIDDEN_BODY_SENTINEL",
         );
-        let changed_metadata = discover_codex_session_history(
-            &sessions,
-            std::slice::from_ref(&registered),
-        );
+        let changed_metadata =
+            discover_codex_session_history(&sessions, std::slice::from_ref(&registered));
         assert_ne!(changed_metadata.revision, with_hidden.revision);
 
         write_rollout(
@@ -1237,10 +1217,8 @@ mod tests {
             &meta_line("codex-hidden-2", &hidden_project, changed_timestamp),
             "CHANGED_HIDDEN_BODY_SENTINEL",
         );
-        let changed_identity = discover_codex_session_history(
-            &sessions,
-            std::slice::from_ref(&registered),
-        );
+        let changed_identity =
+            discover_codex_session_history(&sessions, std::slice::from_ref(&registered));
         assert_ne!(changed_identity.revision, changed_metadata.revision);
 
         let hidden_alias = hidden_project.join(".");
@@ -1250,13 +1228,10 @@ mod tests {
             &meta_line("codex-hidden-2", &hidden_alias, changed_timestamp),
             "CHANGED_HIDDEN_BODY_SENTINEL",
         );
-        let same_normalized_cwd = discover_codex_session_history(
-            &sessions,
-            std::slice::from_ref(&registered),
-        );
+        let same_normalized_cwd =
+            discover_codex_session_history(&sessions, std::slice::from_ref(&registered));
         assert_eq!(
-            same_normalized_cwd.revision,
-            changed_identity.revision,
+            same_normalized_cwd.revision, changed_identity.revision,
             "aliases resolving to the same cwd must not change the revision"
         );
 
@@ -1267,19 +1242,14 @@ mod tests {
             &meta_line("codex-hidden-2", &second_hidden_project, changed_timestamp),
             "CHANGED_HIDDEN_BODY_SENTINEL",
         );
-        let changed_cwd = discover_codex_session_history(
-            &sessions,
-            std::slice::from_ref(&registered),
-        );
+        let changed_cwd =
+            discover_codex_session_history(&sessions, std::slice::from_ref(&registered));
         assert_eq!(changed_cwd.records, baseline.records);
         assert_ne!(changed_cwd.revision, changed_identity.revision);
         let serialized_changed_cwd = serde_json::to_string(&changed_cwd).unwrap();
         assert!(!serialized_changed_cwd.contains("hidden-2"));
         fs::remove_file(sessions.join("rollout-hidden-1.jsonl")).unwrap();
-        let removed = discover_codex_session_history(
-            &sessions,
-            std::slice::from_ref(&registered),
-        );
+        let removed = discover_codex_session_history(&sessions, std::slice::from_ref(&registered));
         assert_eq!(removed.records, baseline.records);
         assert_eq!(removed.revision, baseline.revision);
     }
