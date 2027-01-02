@@ -10,6 +10,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::document_preview::{
     BinaryPreview, binary_preview, extension, is_binary_extension, validate_media,
 };
+use crate::github_issue::github_issue_plan_task_id as github_issue_task_id;
 use crate::journal;
 
 mod diagnostic;
@@ -44,6 +45,7 @@ const MANUAL_END_RECORD_LIMIT: usize = RECORD_LIMIT + 16 * 1024;
 const HISTORY_SCAN_LIMIT: usize = 4096;
 const HISTORY_FILE_PREFIX: &str = "agentterm-task-";
 pub const TEAMBITION_PLAN_TASK_PREFIX: &str = "teambition-plan:";
+pub const GITHUB_ISSUE_PLAN_TASK_PREFIX: &str = "github-issue-plan:";
 
 pub const EVIDENCE_CHECKER_VERSION: &str = "evidence-gate-v1";
 pub const TEAM_EVIDENCE_CHECKER_VERSION: &str = "team-evidence-v1";
@@ -80,7 +82,7 @@ pub struct TaskPlan {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct TaskSourceIdentity {
+pub struct TeambitionSourceIdentity {
     pub board_task_id: String,
     pub source_system: String,
     pub source_organization_id: String,
@@ -89,6 +91,60 @@ pub struct TaskSourceIdentity {
     pub title: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GitHubIssueSource {
+    pub source_system: String,
+    pub host: String,
+    pub repository: String,
+    pub issue_number: u64,
+    pub issue_id: u64,
+    pub node_id: String,
+    pub state: String,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body: Option<String>,
+    pub labels: Vec<String>,
+    pub assignees: Vec<String>,
+    pub html_url: String,
+    pub created_at: String,
+    pub updated_at: String,
+    pub content_sha256: String,
+}
+
+/// Untagged serialization preserves the original Teambition source field order
+/// and bytes exactly. The provider discriminator remains its `sourceSystem`
+/// field, while each variant keeps strict unknown-field rejection.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(untagged)]
+pub enum TaskSourceIdentity {
+    Teambition(TeambitionSourceIdentity),
+    GitHub(GitHubIssueSource),
+}
+
+impl TaskSourceIdentity {
+    pub fn source_system(&self) -> &str {
+        match self {
+            Self::Teambition(source) => &source.source_system,
+            Self::GitHub(source) => &source.source_system,
+        }
+    }
+
+    pub fn title(&self) -> &str {
+        match self {
+            Self::Teambition(source) => &source.title,
+            Self::GitHub(source) => &source.title,
+        }
+    }
+
+    pub fn plan_task_id(&self) -> String {
+        match self {
+            Self::Teambition(source) => teambition_plan_task_id(&source.board_task_id),
+            Self::GitHub(source) => github_issue_plan_task_id(&source.node_id),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -688,7 +744,7 @@ impl DocumentStore {
         validate_plan(&plan)?;
         if let Some(source) = &source {
             validation::validate_source_identity(source)?;
-            if plan.task_id != teambition_plan_task_id(&source.board_task_id) {
+            if plan.task_id != source.plan_task_id() {
                 return Err("来源看板任务与本地任务计划不匹配".into());
             }
         }
@@ -1658,6 +1714,27 @@ pub fn is_teambition_plan_task_id(task_id: &str) -> bool {
                     .bytes()
                     .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
         })
+}
+
+pub fn github_issue_plan_task_id(node_id: &str) -> String {
+    github_issue_task_id(node_id)
+}
+
+pub fn is_github_issue_plan_task_id(task_id: &str) -> bool {
+    task_id
+        .strip_prefix(GITHUB_ISSUE_PLAN_TASK_PREFIX)
+        .is_some_and(valid_source_digest)
+}
+
+pub fn is_sourced_plan_task_id(task_id: &str) -> bool {
+    is_teambition_plan_task_id(task_id) || is_github_issue_plan_task_id(task_id)
+}
+
+fn valid_source_digest(digest: &str) -> bool {
+    digest.len() == 64
+        && digest
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
 fn modified_millis(metadata: &fs::Metadata) -> u64 {
@@ -5278,6 +5355,68 @@ mod tests {
     }
 
     #[test]
+    fn real_teambition_source_fixture_roundtrips_without_reordering_or_hash_change() {
+        let root = std::env::temp_dir().canonicalize().unwrap();
+        let task_id = teambition_plan_task_id("board-task-1");
+        let store = DocumentStore::at(&root, &task_id, 1).unwrap();
+        let plan = TaskPlan {
+            task_id,
+            generation: 1,
+            project_id: root.to_string_lossy().into_owned(),
+            goal: "核对来源任务".into(),
+            owner: "owner".into(),
+            scope: "local only".into(),
+            output_dir: root.to_string_lossy().into_owned(),
+            steps: vec![
+                Step {
+                    id: "worker".into(),
+                    title: "执行".into(),
+                    assignee: "执行者".into(),
+                },
+                Step {
+                    id: "reviewer".into(),
+                    title: "审查".into(),
+                    assignee: "验收者".into(),
+                },
+            ],
+        };
+        let plan_json = serde_json::to_string(&plan).unwrap();
+        // Captured from the persisted Teambition sourced-document path before
+        // the GitHub source variant was introduced. Field order is contractual.
+        let source_json = concat!(
+            r#"{"boardTaskId":"board-task-1","sourceSystem":"teambition","#,
+            r#""sourceOrganizationId":"org1","sourceProjectId":"project1","#,
+            r#""sourceTaskId":"task1","title":"排查昨日订单下降","#,
+            r#""description":"来源原文，仅作为只读资料"}"#
+        );
+        let document_json = format!(
+            r#"{{"revision":1,"plan":{plan_json},"source":{source_json},"events":[],"artifacts":[],"sessionLink":null}}"#
+        );
+        let original_source_hash = hash(source_json.as_bytes());
+        let record_line = format!(
+            "{{\"document\":{document_json},\"sha256\":\"{}\"}}\n",
+            hash(document_json.as_bytes())
+        );
+        let mut bytes = HEADER.as_bytes().to_vec();
+        bytes.extend_from_slice(record_line.as_bytes());
+        fs::File::create(&store.guard).unwrap();
+        fs::write(&store.path, bytes).unwrap();
+
+        let loaded = store.snapshot().unwrap();
+        let source = loaded.source.as_ref().unwrap();
+        let serialized_source = serde_json::to_string(source).unwrap();
+        assert_eq!(serialized_source, source_json);
+        assert_eq!(hash(serialized_source.as_bytes()), original_source_hash);
+        let serialized_document = serde_json::to_string(&loaded).unwrap();
+        assert_eq!(serialized_document, document_json);
+        assert_eq!(
+            hash(serialized_document.as_bytes()),
+            hash(document_json.as_bytes())
+        );
+        assert!(matches!(source, TaskSourceIdentity::Teambition(_)));
+    }
+
+    #[test]
     fn sourced_document_keeps_source_immutable_against_overwrite_and_tampering() {
         let root = std::env::temp_dir().canonicalize().unwrap();
         let board_task_id = format!(
@@ -5311,7 +5450,7 @@ mod tests {
                 },
             ],
         };
-        let source = TaskSourceIdentity {
+        let source = TaskSourceIdentity::Teambition(TeambitionSourceIdentity {
             board_task_id: board_task_id.clone(),
             source_system: "teambition".into(),
             source_organization_id: "org1".into(),
@@ -5319,7 +5458,7 @@ mod tests {
             source_task_id: "task1".into(),
             title: "排查来源任务".into(),
             description: Some("只读来源原文".into()),
-        };
+        });
         let created = store
             .create_with_source(plan.clone(), Some(source.clone()))
             .unwrap();
@@ -5338,7 +5477,9 @@ mod tests {
                 .is_err()
         );
         let mut changed_source = source.clone();
-        changed_source.title = "被替换的标题".into();
+        if let TaskSourceIdentity::Teambition(changed_source) = &mut changed_source {
+            changed_source.title = "被替换的标题".into();
+        }
         assert!(
             store
                 .create_with_source(plan.clone(), Some(changed_source))
@@ -5354,7 +5495,9 @@ mod tests {
 
         let mut tampered = created.clone();
         tampered.revision = 2;
-        tampered.source.as_mut().unwrap().title = "被篡改的标题".into();
+        if let Some(TaskSourceIdentity::Teambition(source)) = tampered.source.as_mut() {
+            source.title = "被篡改的标题".into();
+        }
         let mut file = OpenOptions::new().append(true).open(&store.path).unwrap();
         file.write_all(&encoded_record(&tampered).unwrap()).unwrap();
         assert!(store.snapshot().is_err());

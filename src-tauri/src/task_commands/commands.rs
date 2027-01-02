@@ -1,8 +1,9 @@
 use super::knowledge_candidate::KnowledgeCandidate;
 use super::{
     AuthorizationInput, DataWorkflowPackInput, ExternalOperationContext, ExternalOperationInput,
-    ExternalReceiptInput, ExternalReceiptReconciliationInput, PlanInput, TaskHistoryCursor,
-    TaskHistoryDetailView, TaskHistoryPageView, TaskLedgerState, TaskLedgerView, WorkbenchView,
+    ExternalReceiptInput, ExternalReceiptReconciliationInput, GitHubIssuePreview, PlanInput,
+    TaskHistoryCursor, TaskHistoryDetailView, TaskHistoryPageView, TaskLedgerState,
+    TaskLedgerView, WorkbenchView,
 };
 use crate::data_mcp::{EVIDENCE_PREFIX, QueryEvidence, ReadonlyQueryInput};
 use crate::projects::ProjectStore;
@@ -151,6 +152,32 @@ pub fn reserve_teambition_plan(
         &projects,
         &board_task_id,
         expected_board_revision,
+        expected_ledger_revision,
+        input,
+    )
+}
+
+#[tauri::command(async)]
+pub fn preview_github_issue(
+    state: tauri::State<'_, TaskLedgerState>,
+    reference: String,
+) -> Result<GitHubIssuePreview, String> {
+    state.preview_github_issue(&reference)
+}
+
+#[tauri::command(async)]
+pub fn reserve_github_issue_plan(
+    state: tauri::State<'_, TaskLedgerState>,
+    projects: tauri::State<'_, ProjectStore>,
+    reference: String,
+    expected_content_sha256: String,
+    expected_ledger_revision: u64,
+    input: PlanInput,
+) -> Result<WorkbenchView, String> {
+    state.reserve_github_issue_plan(
+        &projects,
+        &reference,
+        &expected_content_sha256,
         expected_ledger_revision,
         input,
     )

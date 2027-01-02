@@ -1,5 +1,13 @@
 # Testing policy
 
+## 2027-01-02 · GitHub Issue 只读接入与来源绑定（任务 85）
+
+- Rust 进程回归通过同测试二进制 `#[ignore]` helper 作为注入的 `gh`，使用真实无 shell 可执行入口在 Windows/macOS 验证固定 `api --method GET --hostname github.com` 参数、请求仓库大小写规范化后的规范响应、超时、2 MiB stdout 溢出、认证、限流、网络、不存在、畸形响应和 Pull Request 拒绝；helper 对方法、host、URL、路径、额外参数或任意参数偏差立即失败，不依赖用户真实 `gh`，也不使用 `.py` 或 `.cmd` 包装器。
+- Rust 来源与命令回归覆盖：严格引用解析拒绝 URL、query、fragment、userinfo、路径注入、前导零与越界编号；响应从 `repository_url` 解析响应规范大小写，对请求仓库仅做 ASCII 大小写不敏感核对，再核对规范 `url`/`html_url`；标题/正文/标签/人员处理控制字符、隐藏与双向字符、危险链接和明显凭据样式；内容摘要随标题或仓库变化而变化，固定 `host + node_id` 任务 ID 保持不变；旧 Teambition 来源夹具加载后重新序列化字段顺序与字节完全一致、来源哈希不变。
+- Rust 账本回归覆盖预览不写账本或文档、确认前重新 GET 并因摘要变化在进入锁前拒绝、陈旧 revision、同 Issue 已占用、GitHub 来源专用 ID 不得走普通占用或队列、文档落盘失败精确回滚本次未派发占用、回滚失败保留可发现且可取消的占用，以及已有旧文档不会被覆盖或删除。
+- 前端回归覆盖严格 GitHub URL/引用规范化与危险格式拒绝、只读预览不污染普通草稿、来源正文不自动进入目标/范围、字段修改重置显式确认、确认只传 reference、expected digest、expected ledger revision 与 PlanInput、内容变化错误可读、已绑定态阻断重复导入，以及任务卡与历史详情的共享只读来源展示和不自动生成外部链接。
+- 本机按约定仅做源码阅读、编辑与 diff 审阅，未运行测试、构建、lint、格式、类型检查、打包或 `git diff --check`。完整验证只认精确 head 的 GitHub Actions；GitHub Issue 夹具与进程测试不访问真实 GitHub 账号、仓库、凭据或网络。
+
 ## 2027-01-02 · 安装态资源基线与成本可见验收（任务 84，PR #268）
 
 - `scripts/resource_baseline.py` 以有界进程表和隔离目录扫描采样冷启动、空闲与执行阶段的工作台、daemon、Agent 及总计 RSS/累计 CPU、存储峰值/增长和退出残留。缺根、缺 daemon、父链断裂、启动时间倒置、PID/启动身份复用、指标不可读、命令或存储越界、退出残留均失败关闭；空闲未启动 Agent 明确记为 `unavailable/not_started`。

@@ -4,8 +4,9 @@ import {
   planProblem,
   selectedProject,
   type PlanInput,
-  type TeambitionPlanSource,
+  type SourcePlan,
 } from "./workbenchState";
+import { TaskSourceDetails } from "./TaskSourceDetails";
 
 export function PlanForm({
   projects,
@@ -25,7 +26,7 @@ export function PlanForm({
   busy: boolean;
   projectBusy: boolean;
   activeProject?: string;
-  source?: TeambitionPlanSource | null;
+  source?: SourcePlan | null;
   blocker?: string | null;
   draft: PlanInput;
   submitLabel?: string;
@@ -36,10 +37,22 @@ export function PlanForm({
 }) {
   const [problem, setProblem] = useState<string | null>(null);
   const [confirmed, setConfirmed] = useState(false);
+  const lockedProjectId =
+    source?.kind === "teambition" ? source.projectId : undefined;
   const projectId =
-    source?.projectId ?? selectedProject(draft, projects, activeProject);
+    lockedProjectId ?? selectedProject(draft, projects, activeProject);
+  const sourceIdentity = source
+    ? source.kind === "github"
+      ? source.source
+      : source
+    : null;
   const actionLabel =
-    submitLabel ?? (source ? "确认并预留排障计划" : "保存任务计划");
+    submitLabel ??
+    (source
+      ? source.kind === "github"
+        ? "确认并导入排障计划"
+        : "确认并预留排障计划"
+      : "保存任务计划");
   function change(field: keyof PlanInput, value: string) {
     setProblem(null);
     setConfirmed(false);
@@ -117,31 +130,13 @@ export function PlanForm({
               : "写清目标和范围，让计划与交付放在一起。"}
           </p>
         </div>
-        {source ? (
-          <section className="task-section" aria-label="来源任务资料">
-            <div className="board-section-heading">
-              <h4>来源任务资料（只读）</h4>
-              <span>{source.sourceSystem}</span>
-            </div>
-            <dl className="task-facts">
-              <dt>看板任务</dt>
-              <dd className="task-id">{source.boardTaskId}</dd>
-              <dt>来源身份</dt>
-              <dd className="task-id">
-                {`${source.sourceOrganizationId}/${source.sourceProjectId}/${source.sourceTaskId}`}
-              </dd>
-              <dt>原标题</dt>
-              <dd>{source.title}</dd>
-            </dl>
-            {source.description ? (
-              <pre className="board-detail-source">{source.description}</pre>
-            ) : (
-              <p className="tool-detail">来源任务无备注原文。</p>
-            )}
-            <p className="tool-detail">
-              来源资料不会自动作为执行指令、外部授权或写回依据。
-            </p>
-          </section>
+        {sourceIdentity ? (
+          <TaskSourceDetails
+            source={sourceIdentity}
+            heading="来源任务资料（只读）"
+            badge={sourceIdentity.sourceSystem}
+            headingLevel={4}
+          />
         ) : null}
         <div className="project-picker">
           <label>
@@ -150,7 +145,12 @@ export function PlanForm({
               name="project"
               value={projectId}
               onChange={(event) => change("projectId", event.target.value)}
-              disabled={busy || projectBusy || !!activeProject || !!source}
+              disabled={
+                busy ||
+                projectBusy ||
+                !!activeProject ||
+                source?.kind === "teambition"
+              }
               required
             >
               <option value="">
@@ -160,11 +160,11 @@ export function PlanForm({
                 !projects.some((project) => project.id === activeProject) && (
                   <option value={activeProject}>{activeProject}</option>
                 )}
-              {source &&
+              {lockedProjectId &&
                 !projects.some(
-                  (project) => project.id === source.projectId,
+                  (project) => project.id === lockedProjectId,
                 ) && (
-                  <option value={source.projectId}>{source.projectId}</option>
+                  <option value={lockedProjectId}>{lockedProjectId}</option>
                 )}
               {projects.map((project) => (
                 <option value={project.id} key={project.id}>
@@ -176,7 +176,7 @@ export function PlanForm({
           <button
             type="button"
             className="ghost-button"
-            disabled={busy || projectBusy || !!source}
+            disabled={busy || projectBusy || source?.kind === "teambition"}
             onClick={onAddProject}
           >
             {projectBusy ? "正在读取…" : "添加项目"}
@@ -220,7 +220,9 @@ export function PlanForm({
                 disabled={busy}
                 required
               />
-              我已确认负责人、工作范围和已有交付目录，并同意只创建本地预留
+              {source.kind === "github"
+                ? "我已确认负责人、工作范围和已有交付目录，并同意后端重新核对 Issue 摘要后只创建本地预留"
+                : "我已确认负责人、工作范围和已有交付目录，并同意只创建本地预留"}
             </label>
           </div>
         ) : (
@@ -235,7 +237,9 @@ export function PlanForm({
           </small>
         ) : (
           <small id="output-hint">
-            交付目录必须已经存在于来源项目内；工作范围仅填写本次允许处理的边界。
+            {source.kind === "teambition"
+              ? "交付目录必须已经存在于来源项目内；工作范围仅填写本次允许处理的边界。"
+              : "交付目录必须已经存在于所选项目内；工作范围仅填写本次允许处理的边界。"}
           </small>
         )}
         {(blocker || problem) && (

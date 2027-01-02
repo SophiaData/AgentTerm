@@ -9,20 +9,50 @@ export type MainTask = {
   dispatchActive: boolean;
 };
 export type Step = { id: string; title: string; assignee: string };
-export type TaskSourceIdentity = {
+export type TeambitionTaskSource = {
   boardTaskId: string;
-  sourceSystem: string;
+  sourceSystem: "teambition";
   sourceOrganizationId: string;
   sourceProjectId: string;
   sourceTaskId: string;
   title: string;
   description?: string | null;
 };
-export type TeambitionPlanSource = TaskSourceIdentity & {
+export type GitHubIssueSource = {
+  sourceSystem: "github";
+  host: string;
+  repository: string;
+  issueNumber: number;
+  issueId: number;
+  nodeId: string;
+  state: string;
+  title: string;
+  body?: string | null;
+  labels: string[];
+  assignees: string[];
+  htmlUrl: string;
+  createdAt: string;
+  updatedAt: string;
+  contentSha256: string;
+};
+export type TaskSourceIdentity = TeambitionTaskSource | GitHubIssueSource;
+export type TeambitionPlanSource = TeambitionTaskSource & {
+  kind: "teambition";
   projectId: string;
   boardRevision: number;
   ledgerRevision: number;
 };
+export type GitHubIssuePreview = {
+  reference: string;
+  taskId: string;
+  contentSha256: string;
+  source: GitHubIssueSource;
+};
+export type GitHubPlanSource = GitHubIssuePreview & {
+  kind: "github";
+  ledgerRevision: number;
+};
+export type SourcePlan = TeambitionPlanSource | GitHubPlanSource;
 export type Assignment = {
   title: string;
   assignee: string;
@@ -291,6 +321,7 @@ export function emptyPlan(): PlanInput {
 }
 
 export const TEAMBITION_PLAN_TASK_PREFIX = "teambition-plan:";
+export const GITHUB_ISSUE_PLAN_TASK_PREFIX = "github-issue-plan:";
 
 export function parseTeambitionSourceId(value: string | null | undefined): {
   sourceOrganizationId: string;
@@ -316,6 +347,51 @@ export function isTeambitionPlanTaskId(
   taskId: string | null | undefined,
 ): boolean {
   return Boolean(taskId && /^teambition-plan:[0-9a-f]{64}$/.test(taskId));
+}
+
+export function isGitHubIssuePlanTaskId(
+  taskId: string | null | undefined,
+): boolean {
+  return Boolean(taskId && /^github-issue-plan:[0-9a-f]{64}$/.test(taskId));
+}
+
+export function isSourcedPlanTaskId(taskId: string | null | undefined): boolean {
+  return (
+    isTeambitionPlanTaskId(taskId) || isGitHubIssuePlanTaskId(taskId)
+  );
+}
+
+export function isTeambitionSource(
+  source: TaskSourceIdentity | null | undefined,
+): source is TeambitionTaskSource {
+  return source?.sourceSystem === "teambition";
+}
+
+export function isGitHubSource(
+  source: TaskSourceIdentity | null | undefined,
+): source is GitHubIssueSource {
+  return source?.sourceSystem === "github";
+}
+
+/**
+ * Accept either the backend's canonical reference or a plain GitHub Issue
+ * URL. The IPC boundary still receives only owner/repo#number.
+ */
+export function normalizeGitHubIssueReference(value: string): string | null {
+  const trimmed = value.trim();
+  const reference = trimmed.match(
+    /^([A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?)\/([A-Za-z0-9._-]{1,100})#([1-9][0-9]{0,9})$/,
+  );
+  const url = trimmed.match(
+    /^https:\/\/github\.com\/([A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?)\/([A-Za-z0-9._-]{1,100})\/issues\/([1-9][0-9]{0,9})\/?$/,
+  );
+  const match = reference ?? url;
+  if (!match) return null;
+  const repository = match[2];
+  if (repository === "." || repository === "..") return null;
+  const number = Number(match[3]);
+  if (!Number.isSafeInteger(number) || number > 2_147_483_647) return null;
+  return `${match[1]}/${repository}#${number}`;
 }
 
 /** Only auto-select when there is exactly one choice and no prior selection. */
