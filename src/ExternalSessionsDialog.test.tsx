@@ -229,6 +229,7 @@ describe("ExternalSessionsDialog", () => {
 
     preflight.resolve(preflightResult());
     const checkbox = (await screen.findByRole("checkbox")) as HTMLInputElement;
+    await waitFor(() => expect(checkbox.disabled).toBe(false));
     const startButton = screen.getByRole("button", {
       name: "确认并启动受管会话",
     }) as HTMLButtonElement;
@@ -470,7 +471,7 @@ describe("ExternalSessionsDialog", () => {
   it("resets confirmation when the snapshot revision changes after preflight", async () => {
     const initial = historyCollection();
     const changedHistory = deferred<ExternalSessionHistoryCollection>();
-    const changed = deferred<ReturnType<typeof preflightResult>>();
+    const firstPreflight = deferred<ReturnType<typeof preflightResult>>();
     installInvokeRoutes({
       [LIVE_COMMAND]: [
         () => Promise.resolve(liveSnapshot()),
@@ -480,7 +481,7 @@ describe("ExternalSessionsDialog", () => {
         () => Promise.resolve(initial),
         () => changedHistory.promise,
       ],
-      [PREFLIGHT_COMMAND]: [() => changed.promise],
+      [PREFLIGHT_COMMAND]: [() => firstPreflight.promise],
     });
     const start = vi.fn(async () => true);
     render(
@@ -494,6 +495,7 @@ describe("ExternalSessionsDialog", () => {
     fireEvent.click(
       (await screen.findAllByRole("button", { name: "选择此历史" }))[0],
     );
+    firstPreflight.resolve(preflightResult());
     const checkbox = (await screen.findByRole("checkbox")) as HTMLInputElement;
     await waitFor(() => expect(checkbox.disabled).toBe(false));
     fireEvent.click(checkbox);
@@ -507,7 +509,6 @@ describe("ExternalSessionsDialog", () => {
           ],
         }),
       );
-      changed.resolve(preflightResult());
       await Promise.resolve();
     });
     expect(screen.queryByRole("checkbox")).toBeNull();
