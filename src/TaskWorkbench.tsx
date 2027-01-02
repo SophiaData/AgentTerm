@@ -865,9 +865,7 @@ export default function TaskWorkbench({
         setActionError("来源任务已有活动占用，请先取消对应预留后再重新进入。");
         return;
       }
-      if (
-        (view.queue ?? []).some((item) => isSourcedPlanTaskId(item.taskId))
-      ) {
+      if ((view.queue ?? []).some((item) => isSourcedPlanTaskId(item.taskId))) {
         setActionError(
           "已有来源排障任务在排队，请先处理或取消后再进入新的来源计划。",
         );

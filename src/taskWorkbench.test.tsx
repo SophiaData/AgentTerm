@@ -4058,10 +4058,14 @@ describe("task workbench", () => {
 
   it("normalizes only canonical GitHub Issue references from references or exact issue URLs", () => {
     expect(
-      normalizeGitHubIssueReference("https://github.com/octocat/hello-world/issues/42"),
+      normalizeGitHubIssueReference(
+        "https://github.com/octocat/hello-world/issues/42",
+      ),
     ).toBe("octocat/hello-world#42");
     expect(
-      normalizeGitHubIssueReference("https://github.com/octocat/hello-world/issues/42/"),
+      normalizeGitHubIssueReference(
+        "https://github.com/octocat/hello-world/issues/42/",
+      ),
     ).toBe("octocat/hello-world#42");
     expect(normalizeGitHubIssueReference("octocat/hello-world#42")).toBe(
       "octocat/hello-world#42",

@@ -553,16 +553,11 @@ fn normalize_untrusted_text(value: &str, multiline: bool) -> String {
             }
             '\n' if multiline => output.push('\n'),
             '\t' if multiline => output.push('\t'),
-            character
-                if matches!(
-                    character,
-                    '\u{061C}'
-                        | '\u{200B}'..='\u{200F}'
-                        | '\u{202A}'..='\u{202E}'
-                        | '\u{2066}'..='\u{2069}'
-                        | '\u{FEFF}'
-                ) =>
-            {
+            '\u{061C}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2066}'..='\u{2069}'
+            | '\u{FEFF}' => {
                 output.push_str("[隐藏字符]");
             }
             character if character.is_control() => output.push_str("[控制字符]"),
