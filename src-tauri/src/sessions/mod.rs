@@ -2283,6 +2283,52 @@ struct ResumeStartConflictContext<'a> {
     policy: StartReservationPolicy,
 }
 
+fn live_session_blocks_resume(
+    tool_id: &str,
+    live: &[SessionInfo],
+    cli_id: &str,
+    policy: StartReservationPolicy,
+) -> bool {
+    live.iter().any(|session| {
+        if session.tool_id != tool_id {
+            return false;
+        }
+        if session.cli_session_id.as_deref() == Some(cli_id) {
+            return true;
+        }
+        if policy != StartReservationPolicy::VerifiedExternalHistory {
+            return false;
+        }
+        match session.cli_session_id.as_deref() {
+            None => true,
+            Some(id) => !is_valid_cli_session_id(tool_id, id),
+        }
+    })
+}
+
+fn verified_external_history_blocks_resume(
+    records: &[SessionRecord],
+    tool_id: &str,
+    project_path: &str,
+    cli_id: &str,
+) -> bool {
+    records.iter().any(|record| {
+        if record.tool_id != tool_id || record.ended_at_ms.is_some() {
+            return false;
+        }
+        if record.cli_session_id.as_deref() == Some(cli_id) {
+            return true;
+        }
+        if !equivalent_project_path(&record.project_path, project_path) {
+            return false;
+        }
+        match record.cli_session_id.as_deref() {
+            None => true,
+            Some(id) => !is_valid_cli_session_id(tool_id, id),
+        }
+    })
+}
+
 fn check_resume_start_conflicts(
     context: ResumeStartConflictContext<'_>,
     resume_id: Option<&str>,
@@ -2302,22 +2348,13 @@ fn check_resume_start_conflicts(
     if !is_valid_cli_session_id(tool_id, cli_id) {
         return Err("无效的 CLI 会话恢复标识".into());
     }
-    if pending
-        .values()
-        .flatten()
-        .any(|other| other == cli_id)
-        || live.iter().any(|session| {
-            session.tool_id == tool_id && session.cli_session_id.as_deref() == Some(cli_id)
-        })
-    {
+    let pending_conflict = pending.values().flatten().any(|other| other == cli_id);
+    let live_conflict = live_session_blocks_resume(tool_id, live, cli_id, policy);
+    if pending_conflict || live_conflict {
         return Err("此对话仍在运行，请切换至原会话".into());
     }
     if policy == StartReservationPolicy::VerifiedExternalHistory
-        && records.iter().any(|record| {
-            record.tool_id == tool_id
-                && record.cli_session_id.as_deref() == Some(cli_id)
-                && record.ended_at_ms.is_none()
-        })
+        && verified_external_history_blocks_resume(records, tool_id, project_path, cli_id)
     {
         return Err("该对话存在待核实记录，必须在对应历史记录中明确确认接续".into());
     }
@@ -2414,7 +2451,9 @@ where
     ContinueStart: FnOnce() -> Result<Value, String>,
 {
     if request.resume != Some(true)
-        || request.cli_session_id.is_none_or(|session_id| session_id.trim().is_empty())
+        || request
+            .cli_session_id
+            .is_none_or(|session_id| session_id.trim().is_empty())
         || request.recovery_source_id.is_some()
         || request.worktree_id.is_some()
         || request.model_override.is_some()
@@ -2549,7 +2588,9 @@ fn start_session_authorized(
                 session_id,
                 tool_id,
                 &launch_dir.to_string_lossy(),
-                resume.then_some(request.cli_session_id.as_deref()).flatten(),
+                resume
+                    .then_some(request.cli_session_id.as_deref())
+                    .flatten(),
                 request.recovery_source_id.as_deref(),
             )?
         };
@@ -5143,11 +5184,7 @@ mod tests {
             .expect("unfinished AgentTerm history must block");
         assert!(history_error.contains("待核实"), "got: {history_error}");
 
-        manager.record_end(
-            "unfinished-agentterm",
-            Some("exited".into()),
-            None,
-        );
+        manager.record_end("unfinished-agentterm", Some("exited".into()), None);
         let completed = manager
             .reserve_external_verified_start("external-completed", "codex", &project, cli_id)
             .unwrap();
@@ -5176,11 +5213,222 @@ mod tests {
             .lock()
             .unwrap()
             .insert("other-session".into(), Some("different-session".into()));
+        manager
+            .starting
+            .lock()
+            .unwrap()
+            .insert("pending-without-identity".into(), None);
 
         let reservation = manager
             .reserve_external_verified_start("codex-external", "codex", &project, cli_id)
             .unwrap();
         assert_eq!(reservation.recovery_source_id, None);
+    }
+
+    #[test]
+    fn external_verified_reservation_blocks_unidentified_same_project_unfinished_history() {
+        let project = history_project();
+        let cases: [Option<&str>; 2] = [None, Some("bad id")];
+        for (index, cli_session_id) in cases.into_iter().enumerate() {
+            let manager = SessionManager::default();
+            let history_path = history_store(&format!("external-unidentified-history-{index}"));
+            manager.configure_history(history_path).unwrap();
+            manager.record_start(super::SessionRecord {
+                id: "unfinished-without-valid-id".into(),
+                tool_id: "codex".into(),
+                tool_name: "Codex".into(),
+                project_path: project.clone(),
+                cli_session_id: cli_session_id.map(str::to_owned),
+                started_at_ms: 1,
+                ..Default::default()
+            });
+
+            let error = manager
+                .reserve_external_verified_start(
+                    "blocked-unidentified-history",
+                    "codex",
+                    &project,
+                    "exact-session",
+                )
+                .err()
+                .expect("unidentified same-project unfinished history must block");
+            assert!(error.contains("待核实"), "got: {error}");
+        }
+    }
+
+    #[test]
+    fn verified_external_reservation_blocks_live_sessions_without_valid_cli_identity() {
+        let project = history_project();
+        let pending = std::collections::HashMap::new();
+        let cases: [Option<&str>; 2] = [None, Some("bad id")];
+        for cli_session_id in cases {
+            let live = super::SessionInfo {
+                id: "live-without-valid-id".into(),
+                tool_id: "codex".into(),
+                tool_name: "Codex".into(),
+                project_path: project.clone(),
+                title: None,
+                cli_session_id: cli_session_id.map(str::to_owned),
+                schedule_task_available: None,
+                daemon_failure_reason: None,
+                reattached: None,
+                replay_gap: None,
+                reattach_notice: None,
+            };
+            let error = super::check_resume_start_conflicts(
+                super::ResumeStartConflictContext {
+                    pending: &pending,
+                    live: std::slice::from_ref(&live),
+                    records: &[],
+                    tool_id: "codex",
+                    project_path: &project,
+                    policy: super::StartReservationPolicy::VerifiedExternalHistory,
+                },
+                Some("exact-session"),
+                None,
+            )
+            .expect_err("same-provider live session without a valid id must block");
+            assert!(error.contains("仍在运行"), "got: {error}");
+        }
+
+        let different_provider = super::SessionInfo {
+            id: "different-provider-live".into(),
+            tool_id: "claude".into(),
+            tool_name: "Claude Code".into(),
+            project_path: project.clone(),
+            title: None,
+            cli_session_id: None,
+            schedule_task_available: None,
+            daemon_failure_reason: None,
+            reattached: None,
+            replay_gap: None,
+            reattach_notice: None,
+        };
+        assert!(
+            super::check_resume_start_conflicts(
+                super::ResumeStartConflictContext {
+                    pending: &pending,
+                    live: std::slice::from_ref(&different_provider),
+                    records: &[],
+                    tool_id: "codex",
+                    project_path: &project,
+                    policy: super::StartReservationPolicy::VerifiedExternalHistory,
+                },
+                Some("exact-session"),
+                None,
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn verified_external_history_check_keeps_other_provider_and_valid_ids_non_conflicting() {
+        let project = history_project();
+        let pending = std::collections::HashMap::new();
+        let different_provider = super::SessionRecord {
+            id: "claude-unfinished-without-id".into(),
+            tool_id: "claude".into(),
+            tool_name: "Claude Code".into(),
+            project_path: project.clone(),
+            cli_session_id: None,
+            started_at_ms: 1,
+            ..Default::default()
+        };
+        assert!(
+            super::check_resume_start_conflicts(
+                super::ResumeStartConflictContext {
+                    pending: &pending,
+                    live: &[],
+                    records: std::slice::from_ref(&different_provider),
+                    tool_id: "codex",
+                    project_path: &project,
+                    policy: super::StartReservationPolicy::VerifiedExternalHistory,
+                },
+                Some("exact-session"),
+                None,
+            )
+            .is_ok()
+        );
+
+        let different_session = super::SessionRecord {
+            id: "codex-unfinished-other-session".into(),
+            tool_id: "codex".into(),
+            tool_name: "Codex".into(),
+            project_path: project.clone(),
+            cli_session_id: Some("different-session".into()),
+            started_at_ms: 1,
+            ..Default::default()
+        };
+        assert!(
+            super::check_resume_start_conflicts(
+                super::ResumeStartConflictContext {
+                    pending: &pending,
+                    live: &[],
+                    records: std::slice::from_ref(&different_session),
+                    tool_id: "codex",
+                    project_path: &project,
+                    policy: super::StartReservationPolicy::VerifiedExternalHistory,
+                },
+                Some("exact-session"),
+                None,
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn normal_reservation_policy_keeps_original_live_and_history_conflict_rules() {
+        let project = history_project();
+        let pending = std::collections::HashMap::new();
+        let live_without_id = super::SessionInfo {
+            id: "normal-live-without-id".into(),
+            tool_id: "codex".into(),
+            tool_name: "Codex".into(),
+            project_path: project.clone(),
+            title: None,
+            cli_session_id: None,
+            schedule_task_available: None,
+            daemon_failure_reason: None,
+            reattached: None,
+            replay_gap: None,
+            reattach_notice: None,
+        };
+        let unfinished_without_id = super::SessionRecord {
+            id: "normal-unfinished-without-id".into(),
+            tool_id: "codex".into(),
+            tool_name: "Codex".into(),
+            project_path: project.clone(),
+            cli_session_id: None,
+            started_at_ms: 1,
+            ..Default::default()
+        };
+        let completed_matching = super::SessionRecord {
+            id: "normal-completed".into(),
+            tool_id: "codex".into(),
+            tool_name: "Codex".into(),
+            project_path: project.clone(),
+            cli_session_id: Some("exact-session".into()),
+            started_at_ms: 1,
+            ended_at_ms: Some(2),
+            ..Default::default()
+        };
+        let records = [unfinished_without_id, completed_matching];
+
+        assert!(
+            super::check_resume_start_conflicts(
+                super::ResumeStartConflictContext {
+                    pending: &pending,
+                    live: std::slice::from_ref(&live_without_id),
+                    records: &records,
+                    tool_id: "codex",
+                    project_path: &project,
+                    policy: super::StartReservationPolicy::AgentTermHistory,
+                },
+                Some("exact-session"),
+                None,
+            )
+            .is_ok()
+        );
     }
 
     #[test]
