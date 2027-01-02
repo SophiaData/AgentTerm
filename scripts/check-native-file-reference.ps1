@@ -2028,9 +2028,9 @@ function Test-DataWorkbench($window) {
   Wait-WorkbenchTextContaining $window '当前 1/2 占用 · 2 项排队' 30
   Select-ActiveSlot $window $secondTaskId 'Verify second project active task'
   [void] (Wait-Button $window '人工结束并释放任务' 180)
-  Invoke-DataButton $window '人工结束并释放任务'
+  Click-DataButtonOnce $window '人工结束并释放任务'
   [void] (Wait-Button $window '确认人工结束并释放' 20)
-  Invoke-DataButton $window '确认人工结束并释放'
+  Click-DataButtonOnce $window '确认人工结束并释放'
   Wait-TextContaining $window '已人工结束并释放任务；这不代表步骤或任务验收通过' 30
   Wait-WorkbenchTextContaining $window '当前 0/2 占用 · 2 项排队' 30
   Start-Sleep -Milliseconds 1500
