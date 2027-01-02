@@ -415,9 +415,7 @@ fn build_registered_projects(
     Ok(projects)
 }
 
-fn codex_registered_project_map(
-    projects: Vec<RegisteredProject>,
-) -> BTreeMap<String, String> {
+fn codex_registered_project_map(projects: Vec<RegisteredProject>) -> BTreeMap<String, String> {
     projects
         .into_iter()
         .map(|project| {
@@ -478,7 +476,11 @@ fn collect_claude_history(
     for mapping in mappings {
         let project_dir = root.join(&mapping.encoded_project_dir);
         validate_contained_path(root, &project_dir, limits)?;
-        let project_metadata = fs::symlink_metadata(&project_dir).map_err(|_| RootUnreadable)?;
+        let project_metadata = match fs::symlink_metadata(&project_dir) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(_) => return Err(RootUnreadable),
+        };
         if is_symlink_or_reparse(&project_metadata) {
             return Err(LinkOrReparse);
         }
@@ -2135,15 +2137,57 @@ mod tests {
             ExternalSessionHistoryProvider::Claude,
             RootMissing,
         );
+    }
 
-        let fixture = TempDir::new("claude-missing-project-dir");
+    #[test]
+    fn claude_missing_project_directory_is_treated_as_empty_history() {
+        let fixture = TempDir::new("claude-missing-only");
         let root = fixture.claude_projects();
         let project = fixture.project("project");
-        assert_unavailable_for(
-            &discover_claude_session_history(&root, &[project]),
-            ExternalSessionHistoryProvider::Claude,
-            RootUnreadable,
+        let before = tree_snapshot(fixture.path());
+        let snapshot = discover_claude_session_history(&root, &[project]);
+        let after = tree_snapshot(fixture.path());
+        assert_eq!(before, after);
+        assert_eq!(snapshot.provider, ExternalSessionHistoryProvider::Claude);
+        assert_eq!(
+            snapshot.history_state,
+            ExternalSessionHistoryState::HistoricalMetadata
         );
+        assert!(snapshot.available);
+        assert_eq!(snapshot.unavailable_reason, None);
+        assert!(snapshot.records.is_empty());
+        assert_sha256_hex(&snapshot.revision);
+    }
+
+    #[test]
+    fn claude_missing_project_directory_does_not_hide_other_projects() {
+        let fixture = TempDir::new("claude-missing-mixed");
+        let root = fixture.claude_projects();
+        let missing = fixture.project("missing");
+        let present = fixture.project("present");
+        write_claude_entry(
+            &root,
+            &present,
+            &format!("{CLAUDE_ID}.jsonl"),
+            b"PRESENT_SESSION_SENTINEL",
+        );
+        let expected_path =
+            normalize_comparable_path(fs::canonicalize(&present).unwrap().to_str().unwrap());
+        let before = tree_snapshot(fixture.path());
+        let snapshot = discover_claude_session_history(&root, &[missing, present]);
+        let after = tree_snapshot(fixture.path());
+        assert_eq!(before, after);
+        assert!(snapshot.available);
+        assert_eq!(snapshot.unavailable_reason, None);
+        assert_eq!(snapshot.records.len(), 1);
+        let record = &snapshot.records[0];
+        assert_eq!(record.provider, ExternalSessionHistoryProvider::Claude);
+        assert_eq!(record.session_id, CLAUDE_ID);
+        assert_eq!(record.canonical_project_path, expected_path);
+        assert_eq!(record.started_at_ms, None);
+        assert_eq!(record.updated_at_ms, None);
+        let serialized = serde_json::to_string(&snapshot).unwrap();
+        assert!(!serialized.contains("PRESENT_SESSION_SENTINEL"));
     }
 
     #[test]
