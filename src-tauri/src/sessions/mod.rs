@@ -5228,32 +5228,46 @@ mod tests {
     #[test]
     fn external_verified_reservation_blocks_unidentified_same_project_unfinished_history() {
         let project = history_project();
-        let cases: [Option<&str>; 2] = [None, Some("bad id")];
-        for (index, cli_session_id) in cases.into_iter().enumerate() {
-            let manager = SessionManager::default();
-            let history_path = history_store(&format!("external-unidentified-history-{index}"));
-            manager.configure_history(history_path).unwrap();
-            manager.record_start(super::SessionRecord {
-                id: "unfinished-without-valid-id".into(),
-                tool_id: "codex".into(),
-                tool_name: "Codex".into(),
-                project_path: project.clone(),
-                cli_session_id: cli_session_id.map(str::to_owned),
-                started_at_ms: 1,
-                ..Default::default()
-            });
+        let manager = SessionManager::default();
+        manager
+            .configure_history(history_store("external-unidentified-history"))
+            .unwrap();
+        manager.record_start(super::SessionRecord {
+            id: "unfinished-without-valid-id".into(),
+            tool_id: "codex".into(),
+            tool_name: "Codex".into(),
+            project_path: project.clone(),
+            cli_session_id: None,
+            started_at_ms: 1,
+            ..Default::default()
+        });
 
-            let error = manager
-                .reserve_external_verified_start(
-                    "blocked-unidentified-history",
-                    "codex",
-                    &project,
-                    "exact-session",
-                )
-                .err()
-                .expect("unidentified same-project unfinished history must block");
-            assert!(error.contains("待核实"), "got: {error}");
-        }
+        let error = manager
+            .reserve_external_verified_start(
+                "blocked-unidentified-history",
+                "codex",
+                &project,
+                "exact-session",
+            )
+            .err()
+            .expect("unidentified same-project unfinished history must block");
+        assert!(error.contains("待核实"), "got: {error}");
+
+        let invalid_id_records = [super::SessionRecord {
+            id: "unfinished-with-invalid-id".into(),
+            tool_id: "codex".into(),
+            tool_name: "Codex".into(),
+            project_path: project.clone(),
+            cli_session_id: Some("bad id".into()),
+            started_at_ms: 1,
+            ..Default::default()
+        }];
+        assert!(super::verified_external_history_blocks_resume(
+            &invalid_id_records,
+            "codex",
+            &project,
+            "exact-session",
+        ));
     }
 
     #[test]
