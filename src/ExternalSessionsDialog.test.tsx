@@ -9,10 +9,13 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import ExternalSessionsDialog, {
+  EXTERNAL_HISTORY_PREFLIGHT_COMMAND,
   type ExternalSessionDiscovery,
 } from "./ExternalSessionsDialog";
 import type { ExternalSessionHistoryCollection } from "./ExternalSessionHistory";
 import { displayPath } from "./projects/displayPath";
+import type { Project } from "./projects/types";
+import type { ToolStatus } from "./tools/types";
 
 const mocks = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
@@ -35,6 +38,7 @@ function deferred<T>(): Deferred<T> {
 
 const LIVE_COMMAND = "list_external_sessions";
 const HISTORY_COMMAND = "list_external_session_history";
+const PREFLIGHT_COMMAND = EXTERNAL_HISTORY_PREFLIGHT_COMMAND;
 const DISCARDED_LIVE_PID = 8765;
 type HistoryCollection = ExternalSessionHistoryCollection;
 type HistorySnapshot = HistoryCollection["snapshots"][number];
@@ -44,6 +48,32 @@ type HistoryRecordWithSentinels = HistoryRecord & {
   prompt?: string;
   summary?: string;
 };
+
+const registeredProject: Project = {
+  id: "project-1",
+  name: "Codex Project",
+  path: "E:\\work\\codex-project",
+};
+const installedCodex: ToolStatus = {
+  id: "codex",
+  name: "Codex",
+  state: { kind: "installed", path: "codex.exe", version: null },
+};
+
+function preflightResult(
+  record: HistoryRecord = historyCollection().snapshots[0].records[0],
+  revision = historyCollection().snapshots[0].revision,
+  canResume = true,
+) {
+  return {
+    canResume,
+    unavailableReason: canResume ? null : "historyChanged",
+    provider: canResume ? record.provider : null,
+    canonicalProjectPath: canResume ? record.canonicalProjectPath : null,
+    sessionId: canResume ? record.sessionId : null,
+    historyRevision: canResume ? revision : null,
+  };
+}
 
 function liveSnapshot(
   overrides: Partial<ExternalSessionDiscovery> = {},
@@ -155,15 +185,13 @@ function installInvokeRoutes(
 }
 
 function expectReadOnlyActions() {
-  const labels = screen
-    .getAllByRole("button")
-    .map((button) => button.textContent?.trim() ?? "");
-  expect(labels).toHaveLength(2);
-  expect(labels).toContain("刷新");
-  expect(labels).toContain("关闭");
+  expect(screen.getByRole("button", { name: "刷新" })).toBeTruthy();
   expect(
-    labels.some((label) => /接管|输入|resume|停止|继续|恢复/i.test(label)),
-  ).toBe(false);
+    screen.getByRole("button", { name: "关闭外部会话列表" }),
+  ).toBeTruthy();
+  expect(
+    screen.queryByRole("button", { name: /接管|输入|停止/i }),
+  ).toBeNull();
 }
 
 afterEach(cleanup);
@@ -172,6 +200,336 @@ beforeEach(() => {
 });
 
 describe("ExternalSessionsDialog", () => {
+  it("requires confirmation, preflights selection, and starts once with exact payload", async () => {
+    const preflight = deferred<ReturnType<typeof preflightResult>>();
+    const start = deferred<boolean>();
+    const onResumeExternalHistory = vi.fn(() => start.promise);
+    installInvokeRoutes({
+      [LIVE_COMMAND]: [() => Promise.resolve(liveSnapshot())],
+      [HISTORY_COMMAND]: [() => Promise.resolve(historyCollection())],
+      [PREFLIGHT_COMMAND]: [() => preflight.promise],
+    });
+    render(
+      <ExternalSessionsDialog
+        onClose={vi.fn()}
+        projects={[registeredProject]}
+        tools={[installedCodex]}
+        onResumeExternalHistory={onResumeExternalHistory}
+      />,
+    );
+
+    fireEvent.click(
+      (await screen.findAllByRole("button", { name: "选择此历史" }))[0],
+    );
+    await waitFor(() =>
+      expect(mocks.invoke).toHaveBeenCalledWith(PREFLIGHT_COMMAND, {
+        provider: "codex",
+        canonicalProjectPath: "\\\\?\\E:\\work\\codex-project",
+        sessionId: "codex-history-session-1",
+        expectedHistoryRevision: "codex-revision-sentinel-8a71",
+      }),
+    );
+    expect(onResumeExternalHistory).not.toHaveBeenCalled();
+
+    preflight.resolve(preflightResult());
+    const checkbox = (await screen.findByRole("checkbox")) as HTMLInputElement;
+    const startButton = screen.getByRole("button", {
+      name: "确认并启动受管会话",
+    }) as HTMLButtonElement;
+    expect(checkbox.checked).toBe(false);
+    expect(startButton.disabled).toBe(true);
+    fireEvent.click(startButton);
+    expect(onResumeExternalHistory).not.toHaveBeenCalled();
+
+    fireEvent.click(checkbox);
+    expect(startButton.disabled).toBe(false);
+    fireEvent.click(startButton);
+    fireEvent.click(startButton);
+    expect(onResumeExternalHistory).toHaveBeenCalledTimes(1);
+    expect(onResumeExternalHistory).toHaveBeenCalledWith(
+      registeredProject,
+      installedCodex,
+      "codex-history-session-1",
+      "codex-revision-sentinel-8a71",
+    );
+    expect(startButton.disabled).toBe(true);
+
+    await act(async () => {
+      start.resolve(true);
+      await Promise.resolve();
+    });
+  });
+
+  it("keeps confirmation unavailable after preflight rejection", async () => {
+    const record = historyCollection().snapshots[0].records[0];
+    installInvokeRoutes({
+      [LIVE_COMMAND]: [() => Promise.resolve(liveSnapshot())],
+      [HISTORY_COMMAND]: [() => Promise.resolve(historyCollection())],
+      [PREFLIGHT_COMMAND]: [
+        () => Promise.resolve(preflightResult(record, undefined, false)),
+      ],
+    });
+    render(
+      <ExternalSessionsDialog
+        onClose={vi.fn()}
+        projects={[registeredProject]}
+        tools={[installedCodex]}
+      />,
+    );
+    fireEvent.click(
+      (await screen.findAllByRole("button", { name: "选择此历史" }))[0],
+    );
+    expect(await screen.findByText(/预检未通过/)).toBeTruthy();
+    expect(
+      (screen.getByRole("checkbox") as HTMLInputElement).disabled,
+    ).toBe(true);
+    expect(
+      (
+        screen.getByRole("button", {
+          name: "确认并启动受管会话",
+        }) as HTMLButtonElement
+      ).disabled,
+    ).toBe(true);
+  });
+
+  it("shows a fixed Chinese error and keeps the panel open when launch fails", async () => {
+    const onClose = vi.fn();
+    installInvokeRoutes({
+      [LIVE_COMMAND]: [() => Promise.resolve(liveSnapshot())],
+      [HISTORY_COMMAND]: [() => Promise.resolve(historyCollection())],
+      [PREFLIGHT_COMMAND]: [() => Promise.resolve(preflightResult())],
+    });
+    render(
+      <ExternalSessionsDialog
+        onClose={onClose}
+        projects={[registeredProject]}
+        tools={[installedCodex]}
+        onResumeExternalHistory={vi.fn(async () => {
+          throw new Error("RAW_START_BACKEND_SECRET");
+        })}
+      />,
+    );
+    fireEvent.click(
+      (await screen.findAllByRole("button", { name: "选择此历史" }))[0],
+    );
+    const checkbox = (await screen.findByRole("checkbox")) as HTMLInputElement;
+    await waitFor(() => expect(checkbox.disabled).toBe(false));
+    fireEvent.click(checkbox);
+    fireEvent.click(
+      screen.getByRole("button", { name: "确认并启动受管会话" }),
+    );
+    expect(
+      await screen.findByText(
+        "无法启动外部历史恢复会话，请检查当前运行状态后重试。",
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByText(/RAW_START_BACKEND_SECRET/)).toBeNull();
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("fails closed for an unregistered project or missing installed tool", async () => {
+    installInvokeRoutes({
+      [LIVE_COMMAND]: [() => Promise.resolve(liveSnapshot())],
+      [HISTORY_COMMAND]: [() => Promise.resolve(historyCollection())],
+      [PREFLIGHT_COMMAND]: [() => Promise.resolve(preflightResult())],
+    });
+    const view = render(
+      <ExternalSessionsDialog onClose={vi.fn()} projects={[]} tools={[]} />,
+    );
+    fireEvent.click(
+      (await screen.findAllByRole("button", { name: "选择此历史" }))[0],
+    );
+    expect(await screen.findByText(/未找到唯一匹配的已登记项目/)).toBeTruthy();
+    expect(
+      (screen.getByRole("checkbox") as HTMLInputElement).disabled,
+    ).toBe(true);
+    view.unmount();
+
+    mocks.invoke.mockReset();
+    installInvokeRoutes({
+      [LIVE_COMMAND]: [() => Promise.resolve(liveSnapshot())],
+      [HISTORY_COMMAND]: [() => Promise.resolve(historyCollection())],
+      [PREFLIGHT_COMMAND]: [() => Promise.resolve(preflightResult())],
+    });
+    render(
+      <ExternalSessionsDialog
+        onClose={vi.fn()}
+        projects={[registeredProject]}
+        tools={[]}
+      />,
+    );
+    fireEvent.click(
+      (await screen.findAllByRole("button", { name: "选择此历史" }))[0],
+    );
+    expect(await screen.findByText(/未找到匹配的已安装工具/)).toBeTruthy();
+  });
+
+  it("drops stale preflight responses after refresh without starting", async () => {
+    const firstPreflight = deferred<ReturnType<typeof preflightResult>>();
+    installInvokeRoutes({
+      [LIVE_COMMAND]: [
+        () => Promise.resolve(liveSnapshot()),
+        () => Promise.resolve(liveSnapshot()),
+      ],
+      [HISTORY_COMMAND]: [
+        () => Promise.resolve(historyCollection()),
+        () => Promise.resolve(historyCollection()),
+      ],
+      [PREFLIGHT_COMMAND]: [() => firstPreflight.promise],
+    });
+    const start = vi.fn(async () => true);
+    render(
+      <ExternalSessionsDialog
+        onClose={vi.fn()}
+        projects={[registeredProject]}
+        tools={[installedCodex]}
+        onResumeExternalHistory={start}
+      />,
+    );
+    fireEvent.click(
+      (await screen.findAllByRole("button", { name: "选择此历史" }))[0],
+    );
+    fireEvent.click(screen.getByRole("button", { name: "刷新" }));
+    await act(async () => {
+      firstPreflight.resolve(preflightResult());
+      await Promise.resolve();
+    });
+    expect(start).not.toHaveBeenCalled();
+    expect(screen.queryByRole("checkbox")).toBeNull();
+  });
+
+  it("resets confirmation and drops stale preflight after record switch", async () => {
+    const firstPreflight = deferred<ReturnType<typeof preflightResult>>();
+    const secondPreflight = deferred<ReturnType<typeof preflightResult>>();
+    const collection = historyCollection();
+    collection.snapshots[0].records.push({
+      ...collection.snapshots[0].records[0],
+      sessionId: "codex-history-session-2",
+    });
+    installInvokeRoutes({
+      [LIVE_COMMAND]: [() => Promise.resolve(liveSnapshot())],
+      [HISTORY_COMMAND]: [() => Promise.resolve(collection)],
+      [PREFLIGHT_COMMAND]: [
+        () => firstPreflight.promise,
+        () => secondPreflight.promise,
+      ],
+    });
+    const start = vi.fn(async () => true);
+    render(
+      <ExternalSessionsDialog
+        onClose={vi.fn()}
+        projects={[registeredProject]}
+        tools={[installedCodex]}
+        onResumeExternalHistory={start}
+      />,
+    );
+    const buttons = await screen.findAllByRole("button", {
+      name: "选择此历史",
+    });
+    fireEvent.click(buttons[0]);
+    fireEvent.click(buttons[1]);
+    await act(async () => {
+      firstPreflight.resolve(preflightResult());
+      secondPreflight.resolve(
+        preflightResult(collection.snapshots[0].records[1]),
+      );
+      await Promise.resolve();
+    });
+    expect(start).not.toHaveBeenCalled();
+    expect(
+      (screen.getByRole("checkbox") as HTMLInputElement).checked,
+    ).toBe(false);
+  });
+
+  it("resets confirmation when the snapshot revision changes after preflight", async () => {
+    const initial = historyCollection();
+    const changedHistory = deferred<ExternalSessionHistoryCollection>();
+    const changed = deferred<ReturnType<typeof preflightResult>>();
+    installInvokeRoutes({
+      [LIVE_COMMAND]: [
+        () => Promise.resolve(liveSnapshot()),
+        () => Promise.resolve(liveSnapshot()),
+      ],
+      [HISTORY_COMMAND]: [
+        () => Promise.resolve(initial),
+        () => changedHistory.promise,
+      ],
+      [PREFLIGHT_COMMAND]: [() => changed.promise],
+    });
+    const start = vi.fn(async () => true);
+    render(
+      <ExternalSessionsDialog
+        onClose={vi.fn()}
+        projects={[registeredProject]}
+        tools={[installedCodex]}
+        onResumeExternalHistory={start}
+      />,
+    );
+    fireEvent.click(
+      (await screen.findAllByRole("button", { name: "选择此历史" }))[0],
+    );
+    const checkbox = (await screen.findByRole("checkbox")) as HTMLInputElement;
+    await waitFor(() => expect(checkbox.disabled).toBe(false));
+    fireEvent.click(checkbox);
+    expect(checkbox.checked).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "刷新" }));
+    await act(async () => {
+      changedHistory.resolve(
+        historyCollection({
+          snapshots: [
+            {
+              ...initial.snapshots[0],
+              revision: "codex-revision-changed",
+            },
+          ],
+        }),
+      );
+      changed.resolve(preflightResult());
+      await Promise.resolve();
+    });
+    expect(screen.queryByRole("checkbox")).toBeNull();
+    expect(start).not.toHaveBeenCalled();
+  });
+
+  it("resets after a history error and after close", async () => {
+    const firstHistory = deferred<ExternalSessionHistoryCollection>();
+    const errorHistory = deferred<ExternalSessionHistoryCollection>();
+    const onClose = vi.fn();
+    const firstPreflight = deferred<ReturnType<typeof preflightResult>>();
+    installInvokeRoutes({
+      [LIVE_COMMAND]: [() => Promise.resolve(liveSnapshot())],
+      [HISTORY_COMMAND]: [
+        () => firstHistory.promise,
+        () => errorHistory.promise,
+      ],
+      [PREFLIGHT_COMMAND]: [() => firstPreflight.promise],
+    });
+    await act(async () => {
+      firstHistory.resolve(historyCollection());
+      await Promise.resolve();
+    });
+    render(
+      <ExternalSessionsDialog
+        onClose={onClose}
+        projects={[registeredProject]}
+        tools={[installedCodex]}
+      />,
+    );
+    fireEvent.click(
+      (await screen.findAllByRole("button", { name: "选择此历史" }))[0],
+    );
+    fireEvent.click(screen.getByRole("button", { name: "刷新" }));
+    await act(async () => {
+      firstPreflight.resolve(preflightResult());
+      errorHistory.reject(new Error("RAW_HISTORY_ERROR"));
+      await Promise.resolve();
+    });
+    expect(screen.queryByRole("checkbox")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "关闭外部会话列表" }));
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("checkbox")).toBeNull();
+  });
+
   it("calls both read-only commands with empty arguments and renders separate sections", async () => {
     installInvokeRoutes({
       [LIVE_COMMAND]: [() => Promise.resolve(liveSnapshot())],

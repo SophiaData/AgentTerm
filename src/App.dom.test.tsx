@@ -1,6 +1,13 @@
 // @vitest-environment jsdom
 
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
@@ -10,6 +17,7 @@ import * as historyModule from "./terminal/useSessionHistory";
 import * as toolsModule from "./tools/useTools";
 import * as projectsModule from "./projects/useProjects";
 import * as updateRecoveryModule from "./updates/useUpdateRecovery";
+import { EXTERNAL_HISTORY_PREFLIGHT_COMMAND } from "./ExternalSessionsDialog";
 
 const { invoke, listen } = vi.hoisted(() => ({
   invoke: vi.fn(),
@@ -229,6 +237,82 @@ async function openUpdateFromSettings(
 }
 
 describe("App interactions", () => {
+  it("wires external history confirmation through the existing launcher payload", async () => {
+    const { start } = mockLauncher();
+    queueInvokeResponses({
+      list_external_sessions: [
+        {
+          capturedAtMs: 1,
+          platform: "windows",
+          available: true,
+          unavailableReason: null,
+          sessions: [],
+          excludedManaged: [],
+        },
+      ],
+      list_external_session_history: [
+        {
+          snapshots: [
+            {
+              provider: "claude",
+              available: true,
+              unavailableReason: null,
+              revision: "revision-app-1",
+              historyState: "historicalMetadata",
+              records: [
+                {
+                  provider: "claude",
+                  canonicalProjectPath: "E:\\AgentTerm",
+                  sessionId: "11111111-1111-4111-8111-111111111111",
+                  startedAtMs: null,
+                  updatedAtMs: null,
+                  historyState: "historicalMetadata",
+                },
+              ],
+            },
+          ],
+        },
+      ],
+      [EXTERNAL_HISTORY_PREFLIGHT_COMMAND]: [
+        {
+          canResume: true,
+          unavailableReason: null,
+          provider: "claude",
+          canonicalProjectPath: "E:\\AgentTerm",
+          sessionId: "11111111-1111-4111-8111-111111111111",
+          historyRevision: "revision-app-1",
+        },
+      ],
+    });
+    render(<App />);
+    fireEvent.click(screen.getByRole("button", { name: /外部会话/ }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "选择此历史" }),
+    );
+    const checkbox = (await screen.findByRole("checkbox")) as HTMLInputElement;
+    await waitFor(() => expect(checkbox.disabled).toBe(false));
+    fireEvent.click(checkbox);
+    fireEvent.click(
+      screen.getByRole("button", { name: "确认并启动受管会话" }),
+    );
+    await waitFor(() =>
+      expect(start).toHaveBeenCalledWith(
+        expect.objectContaining({ path: "E:\\AgentTerm" }),
+        expect.objectContaining({ id: "claude" }),
+        {
+          resume: true,
+          cliSessionId: "11111111-1111-4111-8111-111111111111",
+          externalHistoryRevision: "revision-app-1",
+        },
+      ),
+    );
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("dialog", { name: /外部 Claude Code/ }),
+      ).toBeNull(),
+    );
+  });
+
   it("marks a missing Tauri bridge without claiming task status succeeded", async () => {
     mockLauncher();
     const user = userEvent.setup();

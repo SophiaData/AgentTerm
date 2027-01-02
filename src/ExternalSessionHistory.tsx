@@ -38,13 +38,28 @@ export type ExternalSessionHistoryCollection = {
   snapshots: ExternalSessionHistorySnapshot[];
 };
 
+export function externalHistoryRecordKey(
+  snapshot: ExternalSessionHistorySnapshot,
+  record: ExternalSessionHistoryRecord,
+): string {
+  return `${snapshot.provider}:${snapshot.revision}:${record.canonicalProjectPath}:${record.sessionId}`;
+}
+
 type Props = {
   collection: ExternalSessionHistoryCollection | null;
   error: boolean;
   loading: boolean;
+  selectedKey: string | null;
+  disabled: boolean;
+  onSelect: (
+    record: ExternalSessionHistoryRecord,
+    snapshot: ExternalSessionHistorySnapshot,
+  ) => void;
 };
 
 const HISTORY_UNRELIABLE_TIME = "不可发现（历史元数据未提供可靠时间）";
+export const EXTERNAL_HISTORY_RESUME_NOTICE =
+  "将新开 AgentTerm 受管 CLI 进程并原生 resume，不是接管、attach 或注入原外部进程。";
 
 export function externalSessionHistoryReasonText(
   reason: ExternalSessionHistoryUnavailableReason | string | null,
@@ -97,8 +112,17 @@ function historyTimeText(value: number | null): string {
 
 function ProviderSnapshot({
   snapshot,
+  selectedKey,
+  disabled,
+  onSelect,
 }: {
   snapshot: ExternalSessionHistorySnapshot;
+  selectedKey: string | null;
+  disabled: boolean;
+  onSelect: (
+    record: ExternalSessionHistoryRecord,
+    snapshot: ExternalSessionHistorySnapshot,
+  ) => void;
 }) {
   const providerTitleId = `external-history-${snapshot.provider}-title`;
   return (
@@ -131,44 +155,62 @@ function ProviderSnapshot({
         </p>
       ) : snapshot.records.length ? (
         <ul className="external-history-list">
-          {snapshot.records.map((record) => (
-            <li
-              className="external-history-record"
-              key={`${record.provider}:${record.canonicalProjectPath}:${record.sessionId}`}
-            >
-              <div className="external-history-record-heading">
-                <span
-                  className="session-agent-tag"
-                  data-agent={record.provider}
-                  title={providerLabel(record.provider)}
-                >
-                  {agentBadgeLabel(record.provider)}
-                </span>
-                <span>会话 ID</span>
-                <strong>{record.sessionId}</strong>
-              </div>
-              <dl className="external-history-facts">
-                <div>
-                  <dt>规范项目路径</dt>
-                  <dd title={displayPath(record.canonicalProjectPath)}>
-                    {displayPath(record.canonicalProjectPath)}
-                  </dd>
+          {snapshot.records.map((record) => {
+            const recordKey = externalHistoryRecordKey(snapshot, record);
+            const selected = selectedKey === recordKey;
+            return (
+              <li
+                className="external-history-record"
+                key={recordKey}
+                data-selected={selected ? "true" : undefined}
+              >
+                <div className="external-history-record-heading">
+                  <span
+                    className="session-agent-tag"
+                    data-agent={record.provider}
+                    title={providerLabel(record.provider)}
+                  >
+                    {agentBadgeLabel(record.provider)}
+                  </span>
+                  <span>会话 ID</span>
+                  <strong>{record.sessionId}</strong>
+                  <button
+                    type="button"
+                    className="ghost-button external-history-select"
+                    aria-pressed={selected}
+                    disabled={disabled || !snapshot.available || selected}
+                    onClick={() => onSelect(record, snapshot)}
+                  >
+                    {selected ? "已选择" : "选择此历史"}
+                  </button>
                 </div>
-                <div>
-                  <dt>历史状态</dt>
-                  <dd>{historyStateText()}</dd>
-                </div>
-                <div>
-                  <dt>开始时间</dt>
-                  <dd>{historyTimeText(record.startedAtMs)}</dd>
-                </div>
-                <div>
-                  <dt>更新时间</dt>
-                  <dd>{historyTimeText(record.updatedAtMs)}</dd>
-                </div>
-              </dl>
-            </li>
-          ))}
+                <dl className="external-history-facts">
+                  <div>
+                    <dt>提供方</dt>
+                    <dd>{providerLabel(record.provider)}</dd>
+                  </div>
+                  <div>
+                    <dt>规范项目路径</dt>
+                    <dd title={displayPath(record.canonicalProjectPath)}>
+                      {displayPath(record.canonicalProjectPath)}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>历史状态</dt>
+                    <dd>{historyStateText()}</dd>
+                  </div>
+                  <div>
+                    <dt>开始时间</dt>
+                    <dd>{historyTimeText(record.startedAtMs)}</dd>
+                  </div>
+                  <div>
+                    <dt>更新时间</dt>
+                    <dd>{historyTimeText(record.updatedAtMs)}</dd>
+                  </div>
+                </dl>
+              </li>
+            );
+          })}
         </ul>
       ) : (
         <p className="external-sessions-state">
@@ -183,6 +225,9 @@ export default function ExternalSessionHistory({
   collection,
   error,
   loading,
+  selectedKey,
+  disabled,
+  onSelect,
 }: Props) {
   return (
     <section
@@ -195,7 +240,7 @@ export default function ExternalSessionHistory({
       </div>
       <p className="external-sessions-note">
         CLI 历史只证明 CLI
-        曾保存记录，不代表当前存活，也不能据此接管外部进程。它与“外部存活”计数完全分离。
+        曾保存记录，不代表当前存活。选择记录只会执行只读预检；只有显式确认后才新开受管会话。
       </p>
 
       {error ? (
@@ -214,7 +259,13 @@ export default function ExternalSessionHistory({
         collection.snapshots.length ? (
           <div className="external-history-providers">
             {collection.snapshots.map((snapshot) => (
-              <ProviderSnapshot key={snapshot.provider} snapshot={snapshot} />
+              <ProviderSnapshot
+                key={snapshot.provider}
+                snapshot={snapshot}
+                selectedKey={selectedKey}
+                disabled={disabled}
+                onSelect={onSelect}
+              />
             ))}
           </div>
         ) : (

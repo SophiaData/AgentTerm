@@ -3,10 +3,10 @@
 - 负责人 高廷凯 / 任务 86 执行代理
 - 分支 `feat/task86-external-session-resume-20270102`
 - 基线 `origin/main` `b9565324edeb0d74ee9b6d7c451d3aef322a1090`（任务 85 / PR #269 合入后）
-- 状态 上一精确绿 head `aa7f0916fefe08079647f22b9c37d9b2f320c752` 的 Project quality run `53280955358` 已通过（macOS 首次 queued 取消后仅重跑同 head macOS job 后全绿）。head `73697bead2420bb5230b36f1256dfca988025815` 的 run `53285347739` 中 macOS job `165017371291` 仅报告 4 处 Rustfmt 差异，Windows 尚未完成；当前已按精确日志修正格式，并将 reservation 二次复查与 preflight 保守规则对齐，待新精确 head CI。`start_session` 外部历史受控恢复入口与 external-verified reservation 的完整参数组合校验、本次只读 preflight、共享预占核心、受管状态重核和原恢复门禁复用均已接入；前端确认与错误重置、真实平台恢复验收、发布仍未完成。README 继续只宣称只读发现、历史与 preflight，不宣称 UI 已可恢复。测试仅在设计/CI 层验证，未运行本地测试、构建、lint、格式、类型检查或 `git diff --check`，未发布。Windows reparse 分支已实现，但当前测试只实际覆盖 Unix symlink；真实 Windows junction/reparse 夹具仍待后续原生验证。
+- 状态 基于 head `35be8916e8ddc7350f6a6dc39867df2d1e58905b` 实现前端外部历史受控确认与正常 `launcher.start` 接线，待新精确 head CI；`start_session` 外部历史受控恢复入口与 external-verified reservation 的完整参数组合校验、本次只读 preflight、共享预占核心、受管状态重核和原恢复门禁复用均已接入；真实平台恢复验收、真实外部 CLI 并发竞态及接管仍未完成，未发布。README 保持既有只读边界说明，不宣称已发布 UI。测试仅在设计/CI 层验证，未运行本地测试、构建、lint、格式、类型检查或 `git diff --check`。Windows reparse 分支已实现，但当前测试只实际覆盖 Unix symlink；真实 Windows junction/reparse 夹具仍待后续原生验证。
 - Claude 只读边界 仅读取受信任根与已登记项目映射目录的直接目录项和 stat 元数据，即只读文件系统元数据；未打开或解析 transcript、sessions-index.json 或 history.jsonl；已登记项目对应的 Claude 映射目录不存在时按该项目无历史跳过并继续其余映射，权限拒绝、其他访问错误、非预期类型或 symlink/reparse 仍使 Claude provider 整体失败关闭；Claude 记录无可靠 `startedAtMs`/`updatedAtMs`；编码项目目录名超过 200 字符固定返回 `projectPathUnsupported`；Claude JSONL 内部格式未来变化仍待真实 Claude Code 2.1.358 验证，当前未宣称真实 CLI 已验证。
 - 前端只读边界 打开与刷新分别无参数调用 `list_external_sessions` 和 `list_external_session_history`；两路 loading、error 与数据独立，任一路失败不清空另一路，固定中文提示不展示原始异常；请求代次忽略关闭、卸载和重读后的迟到响应，任一读取在途时禁用刷新。面板只展示外部存活与 CLI 历史两个区域，历史不进入 externalAlive 计数，且按钮集合仍只有刷新与关闭。
-- 当前实现范围 后端双 provider 只读发现、无参数 Tauri command、独立前端历史只读区、仅只读的 resume preflight 后端 command、`start_session` 外部历史受控恢复入口、external-verified reservation 与隔离测试、本任务交接/状态文档；前端确认与错误重置、真实平台恢复验收和接管仍未实现。
+- 当前实现范围 后端双 provider 只读发现、无参数 Tauri command、独立前端历史只读区、仅只读的 resume preflight 后端 command、`start_session` 外部历史受控恢复入口、external-verified reservation、前端记录选择/只读预检/显式确认/失效重置与正常 `launcher.start` 接线及隔离测试、本任务交接/状态文档；真实平台恢复验收、真实外部 CLI 并发竞态和接管仍未实现。
 - 共享资源 无生产数据、真实 CLI 账号、凭据、外部终端或发布资源占用。未经用户显式确认，不写任何外部状态，不启动恢复进程。
 
 ## 产品目标
@@ -54,7 +54,7 @@
 
 ### 前端入口
 
-- `src/ExternalSessionsDialog.tsx` 已分别无参数读取 `list_external_sessions` 与 `list_external_session_history`，以“外部存活”和“CLI 历史记录”独立区域展示。当前只提供刷新和关闭，不提供 attach、输入、resume 或停止操作；前端确认、preflight 接入与受控恢复仍未实现。
+- `src/ExternalSessionsDialog.tsx` 已分别无参数读取 `list_external_sessions` 与 `list_external_session_history`，以“外部存活”和“CLI 历史记录”独立区域展示。历史记录可人工选择，选择只调用只读 `preflight_external_session_resume`；确认框默认未勾选，只有预检通过且用户显式勾选后，才通过 App 传入的现有项目/工具/`launcher.start` 发起受控恢复。刷新、切换记录、snapshot revision 变化、历史错误、面板关闭及项目/工具匹配变化都会重置选择/确认并使旧预检失效；启动使用同步 ref 防双击/重入，控件在途禁用。仍是发现只读，唯一写入是用户显式确认的独立新建受管会话动作。
 - `src/terminal/useLauncher.ts` 的 `start` 已通过正常 `start_session` 创建 AgentTerm 会话，并支持恢复所需参数。`App.tsx`、`WorkspaceStartView.tsx` 已有显式恢复 AgentTerm 历史的交互与迟到响应保护，可复用其请求时序和导航 epoch 思路。
 - 现有相关测试位于 `src-tauri/src/sessions/external_discovery.rs`、`src/ExternalSessionsDialog.test.tsx`、`src/terminal/useLauncher.test.ts`、`src/App.recovery.test.tsx` 与 `src-tauri/src/sessions/mod.rs`。本阶段未运行这些测试。
 
@@ -119,6 +119,8 @@
 - `externalDiscoveryUnavailable`：OS 进程发现不可用、平台不支持，或受管身份排除不可核实。
 
 已添加同文件隔离测试，覆盖双 provider 成功、错误 revision、provider 不可用、记录不存在或重复、项目未登记或路径变化、受管 live/pending/未结束历史冲突、缺失 CLI session ID 的 live 与同项目未结束历史阻断、可证明不同有效 CLI ID 的 live 不冲突、`None` pending 不猜测、外部精确冲突与可验证的不同 session ID、未知或无效外部身份、异项目未知身份保守拒绝、跨 provider 不冲突、外部发现不可用、失败不回显输入 sentinel，以及 preflight 不修改输入或 `SessionManager` 状态且不创建历史文件。装配边界测试使用局部 `Cell` 闭包断言无效 provider/revision/selection 不调用项目校验、受管读取和外部发现；有效选择时确认项目访问只收到后端记录中的规范路径。测试不使用线程全局注入，不触碰真实 OS 进程或 CLI。
+
+前端回归覆盖默认未勾选、选择只调用 preflight 不调用 start、预检拒绝不可确认、启动载荷携带准确 `externalHistoryRevision` 且不传禁止字段、仅启动一次并在途禁用、未登记项目/未匹配已安装工具 fail-closed、刷新/切换/revision/error/close 重置且旧响应不能触发启动，以及 App 通过现有 launcher 增加新标签的装配路径。测试夹具均为合成路径与合成 revision，不读取本机私有路径、真实 CLI 或凭据。
 
 ## 后端受控恢复执行入口（已实现，待新精确 head CI）
 
@@ -225,4 +227,4 @@
 - 新建本机 PTY、ACP 与 daemon 会话的进程身份登记和失败清理路径不同。能否在所有路径上保证 spawn 与登记原子一致、清理可证明完成，仍需实现前设计评审。
 - `is_valid_cli_session_id` 当前规则是否覆盖目标 CLI 版本的全部合法 session ID 尚未核实。扩大格式前必须有版本化契约与负向测试，不能放宽到任意字符串。
 - 真实 CLI 账号、真实仓库和真实安装态历史数据不在本设计验证范围内。合成夹具通过不能替代真实版本和平台可用性验收。
-- 当前已完成双 provider 只读发现、前端 CLI 历史只读区、只读 resume preflight 后端与 `start_session` 后端受控恢复执行入口。前端确认与错误重置、真实 Windows/macOS 平台恢复验收、真实外部 CLI 并发竞态及接管仍未实现；README 暂不宣称 UI 已完成。本轮未在本地运行测试、构建、lint、格式或类型检查，结果待新精确 head CI 与发布验证；上述待核实项均不能写成已经解决。
+- 当前已完成双 provider 只读发现、前端 CLI 历史只读区、只读 resume preflight 后端、`start_session` 后端受控恢复执行入口与前端显式确认/launcher 装配。真实 Windows/macOS 平台恢复验收、真实外部 CLI 并发竞态及接管仍未实现；README 暂不宣称 UI 已完成发布验收。本轮未在本地运行测试、构建、lint、格式或类型检查，结果待新精确 head CI 与发布验证；上述待核实项均不能写成已经解决。

@@ -6864,10 +6864,37 @@ body,
 }
 
 .external-live-section,
-.external-history-section {
+.external-history-section,
+.external-history-confirm {
   margin-top: 16px;
   padding-top: 16px;
   border-top: 1px solid var(--at-border-subtle);
+}
+
+.external-history-confirm {
+  display: grid;
+  gap: 10px;
+}
+
+.external-history-select {
+  margin-left: auto;
+}
+
+.external-history-record[data-selected="true"] {
+  border-color: var(--at-accent);
+}
+
+.external-history-confirmation {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  color: var(--at-text-secondary);
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.external-history-confirmation input {
+  margin-top: 2px;
 }
 
 .external-live-header,
