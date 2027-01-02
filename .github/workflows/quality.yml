@@ -75,7 +75,7 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Diagnose external session test formatting
-        if: github.event_name == 'push' && github.ref == 'refs/heads/feat/task86-external-session-resume-20270102'
+        if: github.event_name == 'pull_request' && github.head_ref == 'feat/task86-external-session-resume-20270102'
         run: |
           set -euo pipefail
           formatted="$RUNNER_TEMP/ExternalSessionsDialog.test.tsx"
