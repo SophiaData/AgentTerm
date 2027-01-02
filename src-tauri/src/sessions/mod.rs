@@ -27,10 +27,7 @@ mod external_discovery;
 mod external_resume_preflight;
 mod external_session_history;
 pub use external_discovery::ExternalSessionDiscovery;
-pub use external_resume_preflight::{
-    ExternalSessionResumePreflight, ExternalSessionResumeUnavailableReason,
-};
-pub use external_session_history::ExternalSessionHistoryProvider;
+pub use external_resume_preflight::ExternalSessionResumePreflight;
 #[cfg(test)]
 mod native_claude_tests;
 mod pty_process;
