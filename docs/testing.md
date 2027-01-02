@@ -1,5 +1,15 @@
 # Testing policy
 
+## 2027-01-02 · 安装态资源基线与成本可见验收（任务 84，PR #268）
+
+- `scripts/resource_baseline.py` 以有界进程表和隔离目录扫描采样冷启动、空闲与执行阶段的工作台、daemon、Agent 及总计 RSS/累计 CPU、存储峰值/增长和退出残留。缺根、缺 daemon、父链断裂、启动时间倒置、PID/启动身份复用、指标不可读、命令或存储越界、退出残留均失败关闭；空闲未启动 Agent 明确记为 `unavailable/not_started`。
+- `scripts/resource_baseline.py self-test` 纳入 `Project quality`，覆盖缺根、缺父链、身份错配、子早于父启动、命令输出超限、存储越界、退出残留失败、PID 复用及零样本不冒充成功；Rust `resource_usage` 同步补充异常启动时间与缺根/缺子进程回归。
+- 观察样本：Windows `Build packages` run `53214712134`（commit `5c282aed087a10e3cc880e9d3908f9a25d4d32fd`，artifact `agentterm-resource-baseline-windows-latest`）冷启动 733 ms、空闲工作台/daemon RSS 364,728,320 / 15,740,928 B、执行工作台/daemon/Agent/总计 RSS 461,918,208 / 24,961,024 / 210,710,528 / 697,589,760 B，退出残留 0（12 身份，PID 复用 0）。macOS `Build packages` run `53218654816`（commit `7edbb12dfea4bb2c13f3d702fb1b5c5db242b3c3`，artifact `agentterm-resource-baseline-macos-15`）冷启动 1,548 ms、空闲工作台/daemon RSS 79,495,168 / 5,128,192 B、执行工作台/daemon/Agent/总计 RSS 79,446,016 / 5,472,256 / 201,195,520 / 280,985,600 B，真实 PTY 输出 2,797 B、退出码 0、退出残留 0（4 身份，PID 复用 0）。两份 artifact 不含原始输出正文、环境、路径或凭据。
+- `scripts/resource-budgets.json` 已由观察样本冻结为 `calibrated` 上界：冷启动 +1 秒；每项 RSS 取 `max(向上取整 16 MiB, ceil(observed×1.15) 再向上对齐 16 MiB)`，确保至少 15% 余量；存储按小/大 profile 留到 4/32 MiB，日志/transcript 留 2 MiB；空闲 CPU 允许 0.25 CPU-s，执行中各组分别允许 0.5 CPU-s，不把 0 样本当固定上限；退出残留保持 0。计算方式与精确 run/commit 绑定记录在该文件 `derivation`。
+- 观察 run 使用 `observe` 预算，只用于样本校准。预算冻结后，本次回填前的精确代码 head `7b0299c8ce75a8818d3b6401a30a34566aa82180` 已依次通过 `Project quality`、仅 Windows `Build packages` 与仅 macOS `Build packages`；两平台资源 artifact 均评估为 `pass/calibrated`、20 checks/0 failed、退出残留 0，且未命中原始 PTY、环境、路径或凭据。具体 run、artifact 与证据边界见[任务 84 交接](handoffs/task-84.md)；最终 PR head 的精确门禁以 [PR #268 当前 checks](https://github.com/SophiaData/AgentTerm/pull/268/checks) 为准。
+- Windows PTY Job 回归夹具已去掉 PowerShell 冷启动链，改由当前测试二进制的 `#[ignore]` helper 原子写 PID 后休眠；原 Job 归属、root 退出后存活、Job 关闭后死亡断言和 20 秒阈值保持不变，未改生产 Job 逻辑。详见[任务 84 交接](handoffs/task-84.md)。
+- 证据边界：仅覆盖 GitHub-hosted 隔离 runner 上的安装包、隔离目录、本地回环 fixture 与真实官方 Claude Code CLI。真实 Apple Silicon 设备、Windows 真实用户桌面、长时运行、正式签名/公证/升级、真实在线模型账号和生产数据仍需单独验收。
+
 ## 2027-01-01 · macOS arm64 GitHub Actions 产品验收恢复（任务 82，PR #266）
 
 - 质量门修复覆盖 macOS Clippy `needless_return`、Unix 测试临时目录系统别名规范化、Windows `git worktree` 不接受 verbatim 临时路径前缀，以及 `daemon_adapter` 测试夹具使用宿主机平台绝对路径。生产路径不得经过符号链接或 Windows 重解析点的校验和既有负向测试均未放宽。
@@ -51,6 +61,7 @@
 - 精确代码 head `c31c41c689d4f561203546c7ab632c689cf8de7b` 的 [Project quality run `53178657356`](https://github.com/SophiaData/AgentTerm/actions/runs/53178657356) 全绿：`changes`、`frontend`、`rust-windows` 与 `quality (macos-latest)` 全部成功；macOS job 的 `agentterm` lib 为 `640 passed; 0 failed; 8 ignored`，新增启动时间一致性与 macOS 分类/受管排除回归通过，真实 macOS CLI steering/session resume 验收通过。
 - 最终文档验证 head `dad922413fd290e7428268c780b9b57b947b04d7` 的 [Project quality run `53180890089`](https://github.com/SophiaData/AgentTerm/actions/runs/53180890089) 全绿，`quality (macos-latest)` 实际执行通过；该 head 相对精确代码 head 仅增加文档。
 - 同 head 的仅 macOS [Build packages run `53182374068`](https://github.com/SophiaData/AgentTerm/actions/runs/53182374068) 最终全绿（attempt 2）：`desktop (macos-latest)` 与 `tui (macos-latest)` 均成功，Windows、npm 与发布 job 均 skipped。首次 `desktop (macos-latest)` 未分配到 runner、排队 15 分钟后被取消，同 run attempt 2 重跑成功；未修改代码、超时或断言，也未发布。
+- [PR #267](https://github.com/SophiaData/AgentTerm/pull/267) 已合入 `main`（最终 head `f13321b95020f6ec9075f9f58cc2279e30bbebf8`，merge `9dd621bdeaac5de64af536423df16567fd109677`），未发布。
 
 ## 2026-12-31 · daemon 会话定时任务能力（任务 76，待 PR 验证）
 

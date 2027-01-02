@@ -30,7 +30,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        platform: ${{ fromJSON((vars.PAUSE_MACOS_QUALITY == 'true' || inputs.platform == 'windows') && '["windows-latest"]' || inputs.platform == 'macos' && '["macos-latest"]' || '["macos-latest","windows-latest"]') }}
+        platform: ${{ fromJSON((vars.PAUSE_MACOS_QUALITY == 'true' || inputs.platform == 'windows') && '["windows-latest"]' || inputs.platform == 'macos' && '["macos-15"]' || '["macos-15","windows-latest"]') }}
     runs-on: ${{ matrix.platform }}
     timeout-minutes: 45
     steps:
@@ -54,7 +54,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
         with:
           toolchain: 1.90.0
-          targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin' || '' }}
+          targets: ${{ matrix.platform == 'macos-15' && 'aarch64-apple-darwin' || '' }}
 
       # Swatinem/rust-cache v2
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
@@ -222,6 +222,9 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         timeout-minutes: 8
+        env:
+          AGENTTERM_RESOURCE_ARTIFACT: ${{ runner.temp }}/agentterm-resource-windows.json
+          AGENTTERM_RESOURCE_RUNNER: windows-latest
         run: |
           $probe = Join-Path $env:RUNNER_TEMP 'agentterm-native-file-reference'
           New-Item -ItemType Directory -Force -Path $probe | Out-Null
@@ -441,6 +444,15 @@ jobs:
           grep -Fq 'claude: real PTY startup' "$probe/pty-result.log"
           grep -Fq 'codex: real PTY startup' "$probe/pty-result.log"
 
+      - name: Upload packaged resource baseline
+        if: always() && runner.os == 'Windows'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: agentterm-resource-baseline-${{ matrix.platform }}
+          path: ${{ runner.temp }}/agentterm-resource-*.json
+          if-no-files-found: warn
+          retention-days: 14
+
       - name: Package Windows desktop npm artifact
         if: runner.os == 'Windows'
         run: node scripts/package-npm.mjs target/release/agentterm.exe target/release/agenttermd.exe dist-npm
@@ -459,6 +471,70 @@ jobs:
           path: dist-npm/*.tgz
           if-no-files-found: error
           retention-days: 7
+
+  macos-resource-baseline:
+    if: vars.PAUSE_MACOS_QUALITY != 'true' && inputs.platform != 'windows'
+    needs: desktop
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: "22.22.2"
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: darwin-aarch64-dmg
+          path: macos-dmg
+
+      - name: Verify packaged macOS resource baseline and managed CLI loopback
+        timeout-minutes: 12
+        env:
+          AGENTTERM_RESOURCE_ARTIFACT: ${{ runner.temp }}/agentterm-resource-macos.json
+          AGENTTERM_RESOURCE_RUNNER: macos-15
+        run: |
+          set -euo pipefail
+          images=()
+          while IFS= read -r image; do
+            images+=("$image")
+          done < <(find macos-dmg -type f -name '*.dmg' -print)
+          test "${#images[@]}" -eq 1
+          mount_dir=$(mktemp -d "$RUNNER_TEMP/agentterm-resource-dmg.XXXXXX")
+          hdiutil attach -readonly -nobrowse -mountpoint "$mount_dir" "${images[0]}"
+          trap 'hdiutil detach "$mount_dir"' EXIT
+          apps=("$mount_dir"/*.app)
+          test "${#apps[@]}" -eq 1
+          app="${apps[0]}"
+          executable=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")
+          daemon="$app/Contents/MacOS/agenttermd"
+          probe=$(mktemp -d "$RUNNER_TEMP/agentterm-resource.XXXXXX")
+          npm install --prefix "$probe" --no-audit --no-fund --save-exact \
+            @anthropic-ai/claude-code@2.1.358
+          export PATH="$probe/node_modules/.bin:$PATH"
+          claude=$(command -v claude)
+          claude --version | grep -F '2.1.358'
+          swiftc -parse-as-library scripts/macos-resource-host.swift -o "$probe/macos-resource-host"
+          python3 scripts/check-macos-packaged-resources.py \
+            --app-executable "$app/Contents/MacOS/$executable" \
+            --daemon "$daemon" \
+            --host-helper "$probe/macos-resource-host" \
+            --claude "$claude" \
+            --artifact "$AGENTTERM_RESOURCE_ARTIFACT" \
+            --budgets scripts/resource-budgets.json \
+            --commit "$GITHUB_SHA" \
+            --runner-label macos-15
+
+      - name: Upload packaged resource baseline
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: agentterm-resource-baseline-macos-15
+          path: ${{ runner.temp }}/agentterm-resource-*.json
+          if-no-files-found: warn
+          retention-days: 14
 
   windows-codex-reference:
     if: inputs.platform != 'macos'
@@ -609,7 +685,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        platform: ${{ fromJSON((vars.PAUSE_MACOS_QUALITY == 'true' || inputs.platform == 'windows') && '["windows-latest"]' || inputs.platform == 'macos' && '["macos-latest"]' || '["macos-latest","windows-latest"]') }}
+        platform: ${{ fromJSON((vars.PAUSE_MACOS_QUALITY == 'true' || inputs.platform == 'windows') && '["windows-latest"]' || inputs.platform == 'macos' && '["macos-15"]' || '["macos-15","windows-latest"]') }}
     runs-on: ${{ matrix.platform }}
     timeout-minutes: 20
     steps:
@@ -633,13 +709,13 @@ jobs:
         # actions/upload-artifact v4
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: ${{ matrix.platform == 'macos-latest' && 'agentterm-macos-arm64' || 'agentterm-windows-x64' }}
-          path: target/release/${{ matrix.platform == 'macos-latest' && 'agentterm' || 'agentterm.exe' }}
+          name: ${{ matrix.platform == 'macos-15' && 'agentterm-macos-arm64' || 'agentterm-windows-x64' }}
+          path: target/release/${{ matrix.platform == 'macos-15' && 'agentterm' || 'agentterm.exe' }}
           if-no-files-found: error
 
   publish-prerelease:
     if: ${{ inputs.publish_prerelease }}
-    needs: [desktop, windows-codex-reference, windows-data-workbench, tui]
+    needs: [desktop, macos-resource-baseline, windows-codex-reference, windows-data-workbench, tui]
     runs-on: ubuntu-latest
     permissions:
       actions: read
