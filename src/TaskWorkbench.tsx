@@ -114,9 +114,7 @@ export default function TaskWorkbench({
   const [notice, setNotice] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
-  const [sourcePlan, setSourcePlan] = useState<SourcePlan | null>(
-    null,
-  );
+  const [sourcePlan, setSourcePlan] = useState<SourcePlan | null>(null);
   const [sourceDraft, setSourceDraft] = useState<PlanInput | null>(null);
   const [githubReference, setGithubReference] = useState("");
   const [githubPreviewing, setGithubPreviewing] = useState(false);
@@ -798,7 +796,9 @@ export default function TaskWorkbench({
           ? "该 GitHub Issue 已绑定当前活动任务，不能重复导入；请先处理对应预留。"
           : "来源任务已有活动占用；请先取消对应预留，再重新从看板进入。";
     } else if (
-      (view.queue ?? []).some((item) => isSourcedPlanTaskId(item.taskId))
+      (view.queue ?? []).some((item) =>
+        isSourcedPlanTaskId(item.taskId),
+      )
     ) {
       sourcePlanBlocker =
         "已有来源排障任务在排队，请先处理或取消后再进入新的来源计划。";
@@ -865,7 +865,11 @@ export default function TaskWorkbench({
         setActionError("来源任务已有活动占用，请先取消对应预留后再重新进入。");
         return;
       }
-      if ((view.queue ?? []).some((item) => isSourcedPlanTaskId(item.taskId))) {
+      if (
+        (view.queue ?? []).some((item) =>
+          isSourcedPlanTaskId(item.taskId),
+        )
+      ) {
         setActionError(
           "已有来源排障任务在排队，请先处理或取消后再进入新的来源计划。",
         );
@@ -1271,9 +1275,7 @@ export default function TaskWorkbench({
             <span className="section-caption">只读 · 不写回 GitHub</span>
           </div>
           <p className="tool-detail">
-            使用本机既有 GitHub CLI 读取单个
-            Issue。预览不创建任务，只有填写本地计划并显式确认后才会创建预留；不会评论、关闭、改标签或建
-            PR。
+            使用本机既有 GitHub CLI 读取单个 Issue。预览不创建任务，只有填写本地计划并显式确认后才会创建预留；不会评论、关闭、改标签或建 PR。
           </p>
           <form
             className="capacity-form"
@@ -1328,8 +1330,7 @@ export default function TaskWorkbench({
             </p>
           ) : null}
           <p className="tool-detail">
-            Issue
-            标题、正文、标签和链接均是不可信只读来源，不会自动作为执行指令、外部授权或写回依据。
+            Issue 标题、正文、标签和链接均是不可信只读来源，不会自动作为执行指令、外部授权或写回依据。
           </p>
         </section>
       ) : null}

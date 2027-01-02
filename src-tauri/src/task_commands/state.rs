@@ -1313,9 +1313,7 @@ impl TaskLedgerState {
             return Err("受控执行正在运行，不能预留新任务".into());
         }
         let ledger = self.ledger_without_notification()?;
-        let before_claim = ledger
-            .queue_snapshot()
-            .map_err(|error| error.to_string())?;
+        let before_claim = ledger.queue_snapshot().map_err(|error| error.to_string())?;
         if before_claim.revision != expected_ledger_revision {
             return Err(LedgerError::Stale.to_string());
         }
