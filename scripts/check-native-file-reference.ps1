@@ -2718,7 +2718,7 @@ try {
   $coldStartMs = [int64]$launchWatch.ElapsedMilliseconds
   $launcher = if ($CodexOnly -or $CodexApprovalOnly -or $CodexRecoveryOnly -or ($DataOnly -and $CliTool -eq 'codex')) { 'Codex' } else { 'Claude Code' }
   try {
-    [void] (Wait-Button $window $launcher 45 $true)
+    [void] (Wait-Button $window $launcher 90 $true)
   } catch {
     $buttonType = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)
     if ($window.FindAll([System.Windows.Automation.TreeScope]::Descendants, $buttonType).Count -ne 0) { throw }
@@ -2733,7 +2733,7 @@ try {
     $desktop = Start-Process -FilePath $exe -WorkingDirectory (Split-Path $exe) -WindowStyle Normal -PassThru
     $window = Wait-DesktopWindow $desktop
     $coldStartMs = [int64]$launchWatch.ElapsedMilliseconds
-    [void] (Wait-Button $window $launcher 45 $true)
+    [void] (Wait-Button $window $launcher 90 $true)
   }
   if ($script:ResourceArtifact) {
     Invoke-ResourceRecorder @(
@@ -2860,7 +2860,8 @@ try {
     [void] (Wait-SessionTabs $window 1)
     Wait-CodexResumeCommand $desktop $resumeId
     New-Item -ItemType File -Path (Join-Path $data 'recovery-native-resume') | Out-Null
-    Send-CodexReference $desktop $window 'codex-recovery-after' 'recovery-after'
+    Send-CodexReference $desktop $window 'codex-recovery-after' 'recovery-after' -NoCompletionWait
+    Wait-CodexMarker 'recovery-after' 120
     Write-Output 'Windows installed desktop confirmed one explicit Codex recovery after forced termination'
     Close-Desktop $desktop
     return

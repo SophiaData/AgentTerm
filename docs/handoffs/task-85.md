@@ -37,7 +37,7 @@
 - `preview_github_issue` 只读读取并返回派生任务 ID、内容摘要与来源资料，不写账本或文档。`reserve_github_issue_plan` 先重新 GET 并核对 `expectedContentSha256`，再校验计划、进入 `runtime → 账本 → 文档`。文档落盘失败时只按本次新建占用的 task/project/generation/owner/revision 精确回滚，且要求 runtime 不在途、phase 仍为 `Reserved`、正式文档不存在；已有文档、旧任务或其他并发变化不会被删除或覆盖。回滚本身失败时返回固定错误并保留可发现、可取消的占用。普通占用、排队、补计划、晋升与看板交接统一拒绝全部来源专用任务 ID。
 - 前端新增共享只读 `TaskSourceDetails`，任务卡、历史和计划表单统一展示 Teambition/GitHub 来源并明确“只读来源，不作为指令或外部授权”。任务工作台新增 GitHub 引用输入、严格 URL 规范化、只读预览、用户填写本地目标/范围/负责人/交付目录、显式确认、字段修改重置、内容变化错误、账本版本或已绑定态阻断；GitHub 来源草稿保持独立，Issue 正文不会自动进入目标或范围，HTML 地址仅显示文本而不渲染可点击外链。
 - 回归夹具沿用同测试二进制 `#[ignore]` helper：测试经内部注入的 `GitHubIssueRunner` 使用真实无 shell 的可执行入口启动当前测试二进制，fake 只接受固定 GET 参数，方法、host、URL、路径或额外参数立即失败；不依赖真实 `gh`、不使用 `.py` 或用户账号。Rust 覆盖引用/响应/大小写规范化/脱敏/摘要/旧来源字节兼容、锁前重取、精确回滚与回滚失败可取消；前端覆盖 URL 规范化、预览确认、字段修改重置、内容变化、已绑定态、普通草稿隔离和共享只读展示。
-- Windows UIA 人工结束探针时序修复：`scripts/check-native-file-reference.ps1` 对团队任务人工结束的首次与二次确认改用既有 `Click-DataButtonOnce`，仅稳定点击时序，不修改产品逻辑或断言。
+- Windows UIA 人工结束探针时序修复：`scripts/check-native-file-reference.ps1` 对团队任务人工结束的首次与二次确认改用既有 `Click-DataButtonOnce`，仅稳定点击时序，不修改产品逻辑或断言。冷启动与恢复场景对官方 CLI 使用有界等待，发送内容与顺序断言不变，等待耗尽仍失败关闭。
 
 ## 验收
 
