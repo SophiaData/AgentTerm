@@ -1,13 +1,36 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::path::Path;
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::fs::{self, File};
+use std::io::{self, Read};
+use std::path::{Component, Path, PathBuf};
 
-use self::ExternalSessionHistoryUnavailableReason::{InvalidMetadata, LimitExceeded};
-use super::cli_history::parse_rfc3339_ms;
+use self::ExternalSessionHistoryUnavailableReason::{
+    Conflict, InvalidMetadata, LimitExceeded, LinkOrReparse, RootInvalid, RootMissing,
+    RootUnreadable,
+};
+use super::cli_history::{normalize_comparable_path, parse_rfc3339_ms};
 
 const MIN_SESSION_ID_BYTES: usize = 8;
 const MAX_SESSION_ID_BYTES: usize = 128;
-const MAX_PROJECT_PATH_BYTES: usize = 1024;
+const MAX_PATH_BYTES: usize = 1024;
+const MAX_RECURSION_DEPTH: usize = 4;
+const MAX_FILES: usize = 256;
+const MAX_FIRST_LINE_BYTES: usize = 16 * 1024;
+const MAX_CANDIDATES: usize = 128;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum ExternalSessionHistoryProvider {
+    Codex,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum ExternalSessionHistoryState {
+    HistoricalMetadata,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -21,6 +44,45 @@ pub(crate) enum ExternalSessionHistoryUnavailableReason {
     Conflict,
     UnsupportedPlatform,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct ExternalSessionHistoryRecord {
+    pub(crate) provider: ExternalSessionHistoryProvider,
+    pub(crate) canonical_project_path: String,
+    pub(crate) session_id: String,
+    pub(crate) started_at_ms: u64,
+    pub(crate) updated_at_ms: Option<u64>,
+    pub(crate) history_state: ExternalSessionHistoryState,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct ExternalSessionHistorySnapshot {
+    pub(crate) provider: ExternalSessionHistoryProvider,
+    pub(crate) available: bool,
+    pub(crate) unavailable_reason: Option<ExternalSessionHistoryUnavailableReason>,
+    pub(crate) revision: String,
+    pub(crate) history_state: ExternalSessionHistoryState,
+    pub(crate) records: Vec<ExternalSessionHistoryRecord>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct HistoryLimits {
+    max_depth: usize,
+    max_files: usize,
+    max_first_line_bytes: usize,
+    max_path_bytes: usize,
+    max_candidates: usize,
+}
+
+const DEFAULT_LIMITS: HistoryLimits = HistoryLimits {
+    max_depth: MAX_RECURSION_DEPTH,
+    max_files: MAX_FILES,
+    max_first_line_bytes: MAX_FIRST_LINE_BYTES,
+    max_path_bytes: MAX_PATH_BYTES,
+    max_candidates: MAX_CANDIDATES,
+};
 
 /// Parses a Codex `session_meta` first line already read into memory.
 /// `payload.timestamp` must be an RFC3339 string accepted by the existing parser.
@@ -88,51 +150,831 @@ fn validate_project_path(value: &str) -> Result<(), ExternalSessionHistoryUnavai
     if value.is_empty() || value.chars().any(char::is_control) || !Path::new(value).is_absolute() {
         return Err(InvalidMetadata);
     }
-    if value.len() > MAX_PROJECT_PATH_BYTES {
+    if value.len() > MAX_PATH_BYTES {
         return Err(LimitExceeded);
     }
     Ok(())
+}
+
+pub(crate) fn discover_codex_session_history(
+    codex_sessions_dir: &Path,
+    registered_project_paths: &[PathBuf],
+) -> ExternalSessionHistorySnapshot {
+    discover_codex_session_history_with_limits(
+        codex_sessions_dir,
+        registered_project_paths,
+        DEFAULT_LIMITS,
+    )
+}
+
+fn discover_codex_session_history_with_limits(
+    codex_sessions_dir: &Path,
+    registered_project_paths: &[PathBuf],
+    limits: HistoryLimits,
+) -> ExternalSessionHistorySnapshot {
+    let result = (|| -> Result<_, ExternalSessionHistoryUnavailableReason> {
+        let root = validate_sessions_root(codex_sessions_dir, &limits)?;
+        let registered_projects = build_registered_projects(registered_project_paths, &limits)?;
+        let candidates = collect_rollout_candidates(&root, &limits)?;
+        collect_records(&candidates, &registered_projects, &limits)
+    })();
+    finalize_snapshot(result)
+}
+
+fn validate_sessions_root(
+    root: &Path,
+    limits: &HistoryLimits,
+) -> Result<PathBuf, ExternalSessionHistoryUnavailableReason> {
+    validate_path_text(root, limits).map_err(|reason| match reason {
+        LimitExceeded => LimitExceeded,
+        _ => RootInvalid,
+    })?;
+    if !root.is_absolute() || has_relative_components(root) {
+        return Err(RootInvalid);
+    }
+    let metadata = fs::symlink_metadata(root).map_err(|error| map_root_access_error(&error))?;
+    if is_symlink_or_reparse(&metadata) {
+        return Err(LinkOrReparse);
+    }
+    if !metadata.is_dir() {
+        return Err(RootInvalid);
+    }
+    let canonical = fs::canonicalize(root).map_err(|error| map_root_access_error(&error))?;
+    validate_path_text(&canonical, limits).map_err(|reason| match reason {
+        LimitExceeded => LimitExceeded,
+        _ => RootInvalid,
+    })?;
+    let canonical_metadata =
+        fs::symlink_metadata(&canonical).map_err(|error| map_root_access_error(&error))?;
+    if is_symlink_or_reparse(&canonical_metadata) {
+        return Err(LinkOrReparse);
+    }
+    if !canonical_metadata.is_dir() {
+        return Err(RootInvalid);
+    }
+    Ok(canonical)
+}
+
+fn build_registered_projects(
+    registered_project_paths: &[PathBuf],
+    limits: &HistoryLimits,
+) -> Result<BTreeMap<String, String>, ExternalSessionHistoryUnavailableReason> {
+    let mut projects = BTreeMap::new();
+    for path in registered_project_paths {
+        validate_path_text(path, limits)?;
+        if !path.is_absolute() || has_relative_components(path) {
+            return Err(InvalidMetadata);
+        }
+        let metadata = fs::symlink_metadata(path).map_err(|_| InvalidMetadata)?;
+        if is_symlink_or_reparse(&metadata) {
+            return Err(LinkOrReparse);
+        }
+        if !metadata.is_dir() {
+            return Err(InvalidMetadata);
+        }
+        let canonical = fs::canonicalize(path).map_err(|_| InvalidMetadata)?;
+        validate_path_text(&canonical, limits)?;
+        let Some(text) = canonical.to_str() else {
+            return Err(InvalidMetadata);
+        };
+        let normalized = normalize_comparable_path(text);
+        validate_normalized_project_path(&normalized, limits)?;
+        if projects.contains_key(&normalized) {
+            return Err(Conflict);
+        }
+        projects.insert(normalized.clone(), normalized);
+    }
+    Ok(projects)
+}
+
+fn collect_rollout_candidates(
+    root: &Path,
+    limits: &HistoryLimits,
+) -> Result<Vec<PathBuf>, ExternalSessionHistoryUnavailableReason> {
+    let mut queue = VecDeque::from([(root.to_path_buf(), 0_usize)]);
+    let mut files_seen = 0_usize;
+    let mut candidates = Vec::new();
+    while let Some((directory, depth)) = queue.pop_front() {
+        let is_root = directory == root;
+        let read_dir = fs::read_dir(&directory).map_err(|error| {
+            if is_root {
+                map_root_access_error(&error)
+            } else {
+                RootUnreadable
+            }
+        })?;
+        let mut entries = Vec::new();
+        for entry in read_dir {
+            entries.push(entry.map_err(|error| {
+                if is_root {
+                    map_root_access_error(&error)
+                } else {
+                    RootUnreadable
+                }
+            })?);
+        }
+        entries.sort_by(|left, right| left.file_name().cmp(&right.file_name()));
+        for entry in entries {
+            let path = entry.path();
+            validate_contained_path(root, &path, limits)?;
+            let metadata = fs::symlink_metadata(&path).map_err(|_| RootUnreadable)?;
+            if is_symlink_or_reparse(&metadata) {
+                return Err(LinkOrReparse);
+            }
+            if metadata.is_dir() {
+                if depth >= limits.max_depth {
+                    return Err(LimitExceeded);
+                }
+                queue.push_back((path, depth + 1));
+            } else if metadata.is_file() {
+                files_seen = files_seen.saturating_add(1);
+                if files_seen > limits.max_files {
+                    return Err(LimitExceeded);
+                }
+                if is_rollout_file(&path)? {
+                    if candidates.len() >= limits.max_candidates {
+                        return Err(LimitExceeded);
+                    }
+                    candidates.push(path);
+                }
+            } else {
+                return Err(InvalidMetadata);
+            }
+        }
+    }
+    candidates.sort();
+    Ok(candidates)
+}
+
+fn collect_records(
+    candidates: &[PathBuf],
+    registered_projects: &BTreeMap<String, String>,
+    limits: &HistoryLimits,
+) -> Result<Vec<ExternalSessionHistoryRecord>, ExternalSessionHistoryUnavailableReason> {
+    let mut seen_session_ids = BTreeSet::new();
+    let mut records = Vec::with_capacity(candidates.len());
+    for candidate in candidates {
+        let first_line = read_first_line_bounded(candidate, limits)?;
+        let text = std::str::from_utf8(&first_line).map_err(|_| InvalidMetadata)?;
+        let (session_id, cwd, started_at_ms) =
+            parse_codex_session_meta_first_line(text, limits.max_first_line_bytes)?;
+        if !seen_session_ids.insert(session_id.clone()) {
+            return Err(Conflict);
+        }
+        let resolved = resolve_registered_project(&cwd, registered_projects, limits)?;
+        let Some(canonical_project_path) = resolved else {
+            continue;
+        };
+        records.push(ExternalSessionHistoryRecord {
+            provider: ExternalSessionHistoryProvider::Codex,
+            canonical_project_path,
+            session_id,
+            started_at_ms,
+            updated_at_ms: None,
+            history_state: ExternalSessionHistoryState::HistoricalMetadata,
+        });
+    }
+    records.sort_by(|left, right| {
+        left.canonical_project_path
+            .cmp(&right.canonical_project_path)
+            .then_with(|| left.session_id.cmp(&right.session_id))
+    });
+    Ok(records)
+}
+
+fn resolve_registered_project(
+    cwd: &str,
+    registered_projects: &BTreeMap<String, String>,
+    limits: &HistoryLimits,
+) -> Result<Option<String>, ExternalSessionHistoryUnavailableReason> {
+    let path = Path::new(cwd);
+    let metadata = fs::symlink_metadata(path).map_err(|_| InvalidMetadata)?;
+    if is_symlink_or_reparse(&metadata) {
+        return Err(LinkOrReparse);
+    }
+    if !metadata.is_dir() {
+        return Err(InvalidMetadata);
+    }
+    let canonical = fs::canonicalize(path).map_err(|_| InvalidMetadata)?;
+    validate_path_text(&canonical, limits)?;
+    let Some(text) = canonical.to_str() else {
+        return Err(InvalidMetadata);
+    };
+    let normalized = normalize_comparable_path(text);
+    validate_normalized_project_path(&normalized, limits)?;
+    Ok(registered_projects.get(&normalized).cloned())
+}
+
+fn read_first_line_bounded(
+    path: &Path,
+    limits: &HistoryLimits,
+) -> Result<Vec<u8>, ExternalSessionHistoryUnavailableReason> {
+    let before = fs::symlink_metadata(path).map_err(|_| RootUnreadable)?;
+    if is_symlink_or_reparse(&before) {
+        return Err(LinkOrReparse);
+    }
+    if !before.is_file() {
+        return Err(InvalidMetadata);
+    }
+    let mut file = open_read_no_follow(path).map_err(|error| classify_open_error(&error))?;
+    let after = file.metadata().map_err(|_| RootUnreadable)?;
+    if is_symlink_or_reparse(&after) {
+        return Err(LinkOrReparse);
+    }
+    if !after.is_file() {
+        return Err(InvalidMetadata);
+    }
+
+    let mut line = Vec::new();
+    let mut byte = [0_u8; 1];
+    loop {
+        let read = file.read(&mut byte).map_err(|_| RootUnreadable)?;
+        if read == 0 || byte[0] == b'\n' {
+            break;
+        }
+        if line.len() >= limits.max_first_line_bytes {
+            return Err(LimitExceeded);
+        }
+        line.push(byte[0]);
+    }
+    if line.last() == Some(&b'\r') {
+        line.pop();
+    }
+    Ok(line)
+}
+
+fn open_read_no_follow(path: &Path) -> io::Result<File> {
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    options.open(path)
+}
+
+fn classify_open_error(error: &io::Error) -> ExternalSessionHistoryUnavailableReason {
+    #[cfg(unix)]
+    if error.raw_os_error() == Some(libc::ELOOP) {
+        return LinkOrReparse;
+    }
+    #[cfg(not(unix))]
+    let _ = error;
+    RootUnreadable
+}
+
+fn validate_contained_path(
+    root: &Path,
+    path: &Path,
+    limits: &HistoryLimits,
+) -> Result<(), ExternalSessionHistoryUnavailableReason> {
+    validate_path_text(path, limits)?;
+    let Ok(relative) = path.strip_prefix(root) else {
+        return Err(InvalidMetadata);
+    };
+    if relative
+        .components()
+        .any(|component| !matches!(component, Component::Normal(_)))
+    {
+        return Err(InvalidMetadata);
+    }
+    Ok(())
+}
+
+fn validate_path_text(
+    path: &Path,
+    limits: &HistoryLimits,
+) -> Result<(), ExternalSessionHistoryUnavailableReason> {
+    let Some(text) = path.to_str() else {
+        return Err(InvalidMetadata);
+    };
+    if text.is_empty() || text.chars().any(char::is_control) {
+        return Err(InvalidMetadata);
+    }
+    if text.len() > limits.max_path_bytes {
+        return Err(LimitExceeded);
+    }
+    Ok(())
+}
+
+fn validate_normalized_project_path(
+    path: &str,
+    limits: &HistoryLimits,
+) -> Result<(), ExternalSessionHistoryUnavailableReason> {
+    if path.is_empty() || path.chars().any(char::is_control) || !Path::new(path).is_absolute() {
+        return Err(InvalidMetadata);
+    }
+    if path.len() > limits.max_path_bytes {
+        return Err(LimitExceeded);
+    }
+    Ok(())
+}
+
+fn has_relative_components(path: &Path) -> bool {
+    path.components()
+        .any(|component| matches!(component, Component::CurDir | Component::ParentDir))
+}
+
+fn is_rollout_file(path: &Path) -> Result<bool, ExternalSessionHistoryUnavailableReason> {
+    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+        return Err(InvalidMetadata);
+    };
+    Ok(name.starts_with("rollout-") && name.ends_with(".jsonl"))
+}
+
+fn map_root_access_error(error: &io::Error) -> ExternalSessionHistoryUnavailableReason {
+    if error.kind() == io::ErrorKind::NotFound {
+        RootMissing
+    } else {
+        RootUnreadable
+    }
+}
+
+fn is_symlink_or_reparse(metadata: &fs::Metadata) -> bool {
+    if metadata.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+fn finalize_snapshot(
+    result: Result<Vec<ExternalSessionHistoryRecord>, ExternalSessionHistoryUnavailableReason>,
+) -> ExternalSessionHistorySnapshot {
+    let (available, unavailable_reason, records) = match result {
+        Ok(records) => (true, None, records),
+        Err(reason) => (false, Some(reason), Vec::new()),
+    };
+    let revision = revision_for(available, unavailable_reason, &records);
+    ExternalSessionHistorySnapshot {
+        provider: ExternalSessionHistoryProvider::Codex,
+        available,
+        unavailable_reason,
+        revision,
+        history_state: ExternalSessionHistoryState::HistoricalMetadata,
+        records,
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RevisionMaterial<'a> {
+    provider: ExternalSessionHistoryProvider,
+    history_state: ExternalSessionHistoryState,
+    available: bool,
+    unavailable_reason: Option<ExternalSessionHistoryUnavailableReason>,
+    records: &'a [ExternalSessionHistoryRecord],
+}
+
+fn revision_for(
+    available: bool,
+    unavailable_reason: Option<ExternalSessionHistoryUnavailableReason>,
+    records: &[ExternalSessionHistoryRecord],
+) -> String {
+    let material = RevisionMaterial {
+        provider: ExternalSessionHistoryProvider::Codex,
+        history_state: ExternalSessionHistoryState::HistoricalMetadata,
+        available,
+        unavailable_reason,
+        records,
+    };
+    let bytes = serde_json::to_vec(&material)
+        .expect("session history revision material is plain serializable data");
+    format!("{:x}", Sha256::digest(bytes))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::{SystemTime, UNIX_EPOCH};
 
     const VALID_ID: &str = "codex-1234";
+    const VALID_ID_2: &str = "codex-5678";
     const VALID_TIMESTAMP: &str = "2026-11-27T03:00:04.000Z";
     const VALID_MS: u64 = 1795748404000;
-    #[cfg(windows)]
-    const VALID_CWD: &str = r"C:\work\agentterm";
-    #[cfg(not(windows))]
-    const VALID_CWD: &str = "/work/agentterm";
+    static TEST_TEMP_SEQ: AtomicUsize = AtomicUsize::new(0);
 
-    fn meta_line(payload: Value) -> String {
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(label: &str) -> Self {
+            let nonce = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let seq = TEST_TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+            #[cfg(windows)]
+            let temp_dir = std::env::temp_dir();
+            #[cfg(not(windows))]
+            let temp_dir = std::env::temp_dir().canonicalize().unwrap();
+            let path = temp_dir.join(format!(
+                "agentterm-session-history-{label}-{}-{nonce}-{seq}",
+                std::process::id()
+            ));
+            fs::create_dir(&path).unwrap();
+            Self(path)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+
+        fn sessions(&self) -> PathBuf {
+            let path = self.0.join("sessions");
+            fs::create_dir_all(&path).unwrap();
+            path
+        }
+
+        fn project(&self, name: &str) -> PathBuf {
+            let path = self.0.join(name);
+            fs::create_dir_all(&path).unwrap();
+            path
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn meta_line(id: &str, cwd: &Path, timestamp: &str) -> String {
+        json!({
+            "type": "session_meta",
+            "payload": {
+                "id": id,
+                "cwd": cwd.to_string_lossy(),
+                "timestamp": timestamp,
+                "payload_extra": "PAYLOAD_SENTINEL"
+            }
+        })
+        .to_string()
+    }
+
+    fn write_rollout(
+        sessions: &Path,
+        relative: &str,
+        first_line: &str,
+        second_line: &str,
+    ) -> PathBuf {
+        let path = sessions.join(relative);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        let mut content = first_line.as_bytes().to_vec();
+        content.push(b'\n');
+        if !second_line.is_empty() {
+            content.extend_from_slice(second_line.as_bytes());
+            content.push(b'\n');
+        }
+        fs::write(&path, content).unwrap();
+        path
+    }
+
+    fn tree_snapshot(root: &Path) -> Vec<(PathBuf, bool, Vec<u8>, Option<SystemTime>)> {
+        let mut snapshot = Vec::new();
+        let mut stack = vec![root.to_path_buf()];
+        while let Some(directory) = stack.pop() {
+            let mut entries = fs::read_dir(&directory)
+                .unwrap()
+                .map(|entry| entry.unwrap())
+                .collect::<Vec<_>>();
+            entries.sort_by(|left, right| left.path().cmp(&right.path()));
+            for entry in entries {
+                let path = entry.path();
+                let metadata = fs::symlink_metadata(&path).unwrap();
+                let is_dir = metadata.is_dir();
+                let content = if metadata.is_file() {
+                    fs::read(&path).unwrap()
+                } else {
+                    Vec::new()
+                };
+                snapshot.push((path.clone(), is_dir, content, metadata.modified().ok()));
+                if is_dir {
+                    stack.push(path);
+                }
+            }
+        }
+        snapshot.sort_by(|left, right| left.0.cmp(&right.0));
+        snapshot
+    }
+
+    fn assert_sha256_hex(value: &str) {
+        assert_eq!(value.len(), 64);
+        assert!(value.bytes().all(|byte| byte.is_ascii_hexdigit()));
+    }
+
+    fn assert_unavailable(
+        snapshot: &ExternalSessionHistorySnapshot,
+        reason: ExternalSessionHistoryUnavailableReason,
+    ) {
+        assert_eq!(snapshot.provider, ExternalSessionHistoryProvider::Codex);
+        assert_eq!(
+            snapshot.history_state,
+            ExternalSessionHistoryState::HistoricalMetadata
+        );
+        assert!(!snapshot.available);
+        assert_eq!(snapshot.unavailable_reason, Some(reason));
+        assert!(snapshot.records.is_empty());
+        assert_sha256_hex(&snapshot.revision);
+    }
+
+    fn meta_line_from_value(payload: Value) -> String {
         json!({"type": "session_meta", "payload": payload}).to_string()
     }
 
-    fn valid_meta_line() -> String {
-        meta_line(json!({"id": VALID_ID, "cwd": VALID_CWD, "timestamp": VALID_TIMESTAMP}))
+    #[test]
+    fn enumerates_registered_rollout_without_reading_body_or_writing_fixture() {
+        let fixture = TempDir::new("normal");
+        let sessions = fixture.sessions();
+        let alpha = fixture.project("alpha");
+        let zeta = fixture.project("zeta");
+        let unregistered = fixture.project("unregistered");
+        let raw_cwd_alias = zeta.join(".");
+        write_rollout(
+            &sessions,
+            "2026/11/27/rollout-1.jsonl",
+            &meta_line(VALID_ID, &raw_cwd_alias, VALID_TIMESTAMP),
+            "{\"type\":\"message\",\"text\":\"BODY_SENTINEL\"}",
+        );
+        write_rollout(
+            &sessions,
+            "2026/11/27/rollout-2.jsonl",
+            &meta_line(VALID_ID_2, &alpha, VALID_TIMESTAMP),
+            "UNREGISTERED_BODY_SENTINEL",
+        );
+        write_rollout(
+            &sessions,
+            "2026/11/27/rollout-3.jsonl",
+            &meta_line("codex-unregistered", &unregistered, VALID_TIMESTAMP),
+            "UNREGISTERED_BODY_SENTINEL",
+        );
+        fs::write(sessions.join("notes.txt"), "ignored").unwrap();
+
+        let registered = [zeta.clone(), alpha.clone()];
+        let before = tree_snapshot(fixture.path());
+        let snapshot = discover_codex_session_history(&sessions, &registered);
+        let after = tree_snapshot(fixture.path());
+        assert_eq!(before, after);
+        assert_eq!(
+            snapshot,
+            discover_codex_session_history(&sessions, &registered)
+        );
+
+        assert_eq!(snapshot.provider, ExternalSessionHistoryProvider::Codex);
+        assert_eq!(
+            snapshot.history_state,
+            ExternalSessionHistoryState::HistoricalMetadata
+        );
+        assert!(snapshot.available);
+        assert_eq!(snapshot.unavailable_reason, None);
+        assert_eq!(snapshot.records.len(), 2);
+        assert_sha256_hex(&snapshot.revision);
+
+        let expected_alpha = normalize_comparable_path(alpha.to_str().unwrap());
+        let expected_zeta = normalize_comparable_path(zeta.to_str().unwrap());
+        let mut expected_paths = vec![expected_alpha.clone(), expected_zeta.clone()];
+        expected_paths.sort();
+        let actual_paths = snapshot
+            .records
+            .iter()
+            .map(|record| record.canonical_project_path.clone())
+            .collect::<Vec<_>>();
+        assert_eq!(actual_paths, expected_paths);
+        for record in &snapshot.records {
+            assert_eq!(record.provider, ExternalSessionHistoryProvider::Codex);
+            assert_eq!(record.started_at_ms, VALID_MS);
+            assert_eq!(record.updated_at_ms, None);
+            assert_eq!(
+                record.history_state,
+                ExternalSessionHistoryState::HistoricalMetadata
+            );
+            if record.session_id == VALID_ID {
+                assert_eq!(record.canonical_project_path, expected_zeta);
+            } else {
+                assert_eq!(record.session_id, VALID_ID_2);
+                assert_eq!(record.canonical_project_path, expected_alpha);
+            }
+        }
+
+        let serialized = serde_json::to_string(&snapshot).unwrap();
+        let debug = format!("{snapshot:?}");
+        for sentinel in [
+            "BODY_SENTINEL",
+            "UNREGISTERED_BODY_SENTINEL",
+            "PAYLOAD_SENTINEL",
+        ] {
+            assert!(!serialized.contains(sentinel));
+            assert!(!debug.contains(sentinel));
+        }
+        let raw_alias_owned = raw_cwd_alias.to_string_lossy().into_owned();
+        if raw_alias_owned != expected_zeta {
+            let quoted_alias = serde_json::to_string(&raw_alias_owned).unwrap();
+            assert!(!serialized.contains(&quoted_alias));
+        }
+        assert!(serialized.contains("\"provider\":\"codex\""));
+        assert!(serialized.contains("\"historyState\":\"historicalMetadata\""));
+        assert!(serialized.contains("\"updatedAtMs\":null"));
+        assert!(!serialized.contains("codex-unregistered"));
     }
 
     #[test]
-    fn parses_codex_session_meta_with_rfc3339_timestamp() {
-        assert_eq!(parse_rfc3339_ms(VALID_TIMESTAMP), Some(VALID_MS));
+    fn missing_or_invalid_root_fails_closed_with_fixed_reason() {
+        let fixture = TempDir::new("root");
+        let missing = fixture.path().join("missing-sessions");
+        assert_unavailable(&discover_codex_session_history(&missing, &[]), RootMissing);
 
-        let line = valid_meta_line();
-        let (session_id, project_path, started_at_ms) =
-            parse_codex_session_meta_first_line(&line, line.len()).unwrap();
+        let file_root = fixture.path().join("not-a-directory");
+        fs::write(&file_root, "plain file").unwrap();
+        assert_unavailable(&discover_codex_session_history(&file_root, &[]), RootInvalid);
+
+        let relative = PathBuf::from("relative-sessions");
+        assert_unavailable(&discover_codex_session_history(&relative, &[]), RootInvalid);
+
         assert_eq!(
-            (session_id.as_str(), project_path.as_str(), started_at_ms),
-            (VALID_ID, VALID_CWD, VALID_MS)
+            map_root_access_error(&io::Error::from(io::ErrorKind::PermissionDenied)),
+            RootUnreadable
+        );
+        assert_eq!(
+            map_root_access_error(&io::Error::from(io::ErrorKind::NotFound)),
+            RootMissing
         );
     }
 
     #[test]
-    fn rejects_second_message_line_without_leaking_body_sentinel() {
+    fn invalid_rollout_metadata_fails_the_whole_provider() {
+        let fixture = TempDir::new("invalid-meta");
+        let sessions = fixture.sessions();
+        let project = fixture.project("project");
+        let project_text = || project.to_string_lossy().into_owned();
+        let control_cwd = format!("{}\0", project.to_string_lossy());
+        let invalid_lines = [
+            "{".to_string(),
+            json!({"type": "event_msg", "payload": {}}).to_string(),
+            json!({"type": "session_meta"}).to_string(),
+            json!({"type": "session_meta", "payload": []}).to_string(),
+            meta_line_from_value(json!({
+                "id": 42,
+                "cwd": project_text(),
+                "timestamp": VALID_TIMESTAMP
+            })),
+            meta_line_from_value(json!({
+                "id": VALID_ID,
+                "cwd": "relative/path",
+                "timestamp": VALID_TIMESTAMP
+            })),
+            meta_line_from_value(json!({
+                "id": VALID_ID,
+                "cwd": control_cwd.to_string(),
+                "timestamp": VALID_TIMESTAMP
+            })),
+            meta_line_from_value(json!({
+                "id": VALID_ID,
+                "cwd": project_text(),
+                "timestamp": VALID_MS
+            })),
+            meta_line_from_value(json!({
+                "id": VALID_ID,
+                "cwd": project_text(),
+                "timestamp": "bad-time"
+            })),
+        ];
+        for line in invalid_lines {
+            write_rollout(&sessions, "rollout-invalid.jsonl", &line, "BODY_SENTINEL");
+            assert_unavailable(
+                &discover_codex_session_history(&sessions, &[project.clone()]),
+                InvalidMetadata,
+            );
+        }
+
+        let fixture = TempDir::new("no-partial");
+        let sessions = fixture.sessions();
+        let project = fixture.project("project");
+        write_rollout(
+            &sessions,
+            "rollout-valid.jsonl",
+            &meta_line(VALID_ID, &project, VALID_TIMESTAMP),
+            "BODY_SENTINEL",
+        );
+        write_rollout(&sessions, "rollout-invalid.jsonl", "{", "BODY_SENTINEL");
+        let before = tree_snapshot(fixture.path());
+        let snapshot = discover_codex_session_history(&sessions, &[project]);
+        let after = tree_snapshot(fixture.path());
+        assert_eq!(before, after);
+        assert_unavailable(&snapshot, InvalidMetadata);
+    }
+
+    #[test]
+    fn fixed_limits_fail_closed_without_truncating_results() {
+        let fixture = TempDir::new("line-limit");
+        let sessions = fixture.sessions();
+        let project = fixture.project("project");
+        write_rollout(
+            &sessions,
+            "rollout-too-long.jsonl",
+            &"x".repeat(MAX_FIRST_LINE_BYTES + 1),
+            "",
+        );
+        assert_unavailable(
+            &discover_codex_session_history(&sessions, &[project.clone()]),
+            LimitExceeded,
+        );
+
+        let fixture = TempDir::new("depth-limit");
+        let sessions = fixture.sessions();
+        let project = fixture.project("project");
+        write_rollout(
+            &sessions,
+            "1/2/3/4/5/rollout.jsonl",
+            &meta_line(VALID_ID, &project, VALID_TIMESTAMP),
+            "BODY_SENTINEL",
+        );
+        assert_unavailable(&discover_codex_session_history(&sessions, &[project]), LimitExceeded);
+
+        let fixture = TempDir::new("file-limit");
+        let sessions = fixture.sessions();
+        let project = fixture.project("project");
+        write_rollout(
+            &sessions,
+            "rollout-1.jsonl",
+            &meta_line(VALID_ID, &project, VALID_TIMESTAMP),
+            "",
+        );
+        fs::write(sessions.join("extra.txt"), "extra").unwrap();
+        let snapshot = discover_codex_session_history_with_limits(
+            &sessions,
+            std::slice::from_ref(&project),
+            HistoryLimits {
+                max_files: 1,
+                ..DEFAULT_LIMITS
+            },
+        );
+        assert_unavailable(&snapshot, LimitExceeded);
+
+        let fixture = TempDir::new("candidate-limit");
+        let sessions = fixture.sessions();
+        let project = fixture.project("project");
+        write_rollout(
+            &sessions,
+            "rollout-1.jsonl",
+            &meta_line(VALID_ID, &project, VALID_TIMESTAMP),
+            "",
+        );
+        write_rollout(
+            &sessions,
+            "rollout-2.jsonl",
+            &meta_line(VALID_ID_2, &project, VALID_TIMESTAMP),
+            "",
+        );
+        let snapshot = discover_codex_session_history_with_limits(
+            &sessions,
+            &[project.clone()],
+            HistoryLimits {
+                max_candidates: 1,
+                ..DEFAULT_LIMITS
+            },
+        );
+        assert_unavailable(&snapshot, LimitExceeded);
+
+        let fixture = TempDir::new("path-limit");
+        let project = fixture.project("project");
+        let mut long_cwd = project.to_string_lossy().into_owned();
+        long_cwd.push_str(&"a".repeat(MAX_PATH_BYTES + 1 - long_cwd.len()));
+        let line = meta_line_from_value(json!({
+            "id": VALID_ID,
+            "cwd": long_cwd,
+            "timestamp": VALID_TIMESTAMP
+        }));
+        assert_eq!(
+            parse_codex_session_meta_first_line(&line, MAX_FIRST_LINE_BYTES),
+            Err(LimitExceeded)
+        );
+    }
+
+    #[test]
+    fn parser_rejects_malformed_second_line_numeric_timestamp_and_control_chars() {
+        let fixture = TempDir::new("parser");
+        let project = fixture.project("project");
         let line = format!(
             "{}\n{{\"type\":\"message\",\"text\":\"BODY_SENTINEL\"}}",
-            valid_meta_line()
+            meta_line(VALID_ID, &project, VALID_TIMESTAMP)
         );
         let error = parse_codex_session_meta_first_line(&line, 4096).unwrap_err();
         assert_eq!(error, InvalidMetadata);
@@ -140,55 +982,132 @@ mod tests {
         let serialized = serde_json::to_string(&error).unwrap();
         assert!(!debug.contains("BODY_SENTINEL"));
         assert!(!serialized.contains("BODY_SENTINEL"));
-    }
 
-    #[test]
-    fn rejects_invalid_inputs_with_fixed_reasons() {
-        let control_cwd = format!("{VALID_CWD}\0");
-        let invalid_lines = [
-            "".to_string(),
-            "{".to_string(),
-            "[1, 2, 3]".to_string(),
-            json!({"type": "session_meta"}).to_string(),
-            json!({"payload": {}}).to_string(),
-            json!({"type": "event_msg", "payload": {}}).to_string(),
-            json!({"type": "session_meta", "payload": []}).to_string(),
-        ]
-        .into_iter()
-        .chain(
-            [
-                json!({"id": VALID_ID, "cwd": VALID_CWD}),
-                json!({"id": VALID_ID, "timestamp": VALID_TIMESTAMP}),
-                json!({"id": 42, "cwd": VALID_CWD, "timestamp": VALID_TIMESTAMP}),
-                json!({"id": VALID_ID, "cwd": "relative/project", "timestamp": VALID_TIMESTAMP}),
-                json!({"id": VALID_ID, "cwd": control_cwd, "timestamp": VALID_TIMESTAMP}),
-                json!({"id": "short", "cwd": VALID_CWD, "timestamp": VALID_TIMESTAMP}),
-                json!({"id": "codex-id!", "cwd": VALID_CWD, "timestamp": VALID_TIMESTAMP}),
-                json!({"id": VALID_ID, "cwd": VALID_CWD, "timestamp": VALID_MS}),
-                json!({"id": VALID_ID, "cwd": VALID_CWD, "timestamp": "not-a-time"}),
-            ]
-            .into_iter()
-            .map(meta_line),
-        );
-        for line in invalid_lines {
+        let control_cwd = format!("{}\0", project.to_string_lossy());
+        for payload in [
+            json!({"id": VALID_ID, "cwd": project.to_string_lossy(), "timestamp": VALID_MS}),
+            json!({"id": VALID_ID, "cwd": control_cwd, "timestamp": VALID_TIMESTAMP}),
+            json!({"id": VALID_ID, "cwd": project.to_string_lossy(), "timestamp": "bad-time"}),
+        ] {
+            let line = meta_line_from_value(payload);
             assert_eq!(
                 parse_codex_session_meta_first_line(&line, 4096),
                 Err(InvalidMetadata)
             );
         }
 
-        let mut long_cwd = VALID_CWD.to_string();
-        long_cwd.push_str(&"a".repeat(MAX_PROJECT_PATH_BYTES + 1 - long_cwd.len()));
-        let long_line =
-            meta_line(json!({"id": VALID_ID, "cwd": long_cwd, "timestamp": VALID_TIMESTAMP}));
-        assert_eq!(
-            parse_codex_session_meta_first_line(&long_line, 4096),
-            Err(LimitExceeded)
+        let parsed = parse_codex_session_meta_first_line(
+            &meta_line(VALID_ID, &project, VALID_TIMESTAMP),
+            MAX_FIRST_LINE_BYTES,
+        )
+        .unwrap();
+        assert_eq!(parsed.0, VALID_ID);
+        assert_eq!(parsed.2, VALID_MS);
+    }
+
+    #[test]
+    fn duplicate_identities_and_ambiguous_registered_mapping_fail_closed() {
+        for different_project in [false, true] {
+            let fixture = TempDir::new("duplicate");
+            let sessions = fixture.sessions();
+            let first = fixture.project("first");
+            let second = if different_project {
+                fixture.project("second")
+            } else {
+                first.clone()
+            };
+            write_rollout(
+                &sessions,
+                "rollout-1.jsonl",
+                &meta_line(VALID_ID, &first, VALID_TIMESTAMP),
+                "BODY_SENTINEL",
+            );
+            write_rollout(
+                &sessions,
+                "rollout-2.jsonl",
+                &meta_line(VALID_ID, &second, VALID_TIMESTAMP),
+                "BODY_SENTINEL",
+            );
+            let registered = if different_project {
+                vec![first, second]
+            } else {
+                vec![first]
+            };
+            assert_unavailable(
+                &discover_codex_session_history(&sessions, &registered),
+                Conflict,
+            );
+        }
+
+        let fixture = TempDir::new("ambiguous-map");
+        let sessions = fixture.sessions();
+        let project = fixture.project("project");
+        write_rollout(
+            &sessions,
+            "rollout-1.jsonl",
+            &meta_line(VALID_ID, &project, VALID_TIMESTAMP),
+            "BODY_SENTINEL",
         );
-        let valid_line = valid_meta_line();
-        assert_eq!(
-            parse_codex_session_meta_first_line(&valid_line, valid_line.len() - 1),
-            Err(LimitExceeded)
+        assert_unavailable(
+            &discover_codex_session_history(&sessions, &[project.clone(), project]),
+            Conflict,
+        );
+    }
+
+    #[test]
+    fn unregistered_projects_are_skipped_only_after_valid_metadata() {
+        let fixture = TempDir::new("unregistered");
+        let sessions = fixture.sessions();
+        let project = fixture.project("project");
+        write_rollout(
+            &sessions,
+            "rollout-1.jsonl",
+            &meta_line(VALID_ID, &project, VALID_TIMESTAMP),
+            "BODY_SENTINEL",
+        );
+        let snapshot = discover_codex_session_history(&sessions, &[]);
+        assert!(snapshot.available);
+        assert!(snapshot.records.is_empty());
+        assert_sha256_hex(&snapshot.revision);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_root_child_and_file_links() {
+        use std::os::unix::fs::symlink;
+
+        let fixture = TempDir::new("links");
+        let sessions = fixture.sessions();
+        let project = fixture.project("project");
+        write_rollout(
+            &sessions,
+            "rollout-1.jsonl",
+            &meta_line(VALID_ID, &project, VALID_TIMESTAMP),
+            "BODY_SENTINEL",
+        );
+
+        let root_link = fixture.path().join("sessions-link");
+        symlink(&sessions, &root_link).unwrap();
+        assert_unavailable(
+            &discover_codex_session_history(&root_link, &[project.clone()]),
+            LinkOrReparse,
+        );
+
+        let child_link = sessions.join("linked");
+        symlink(fixture.path(), &child_link).unwrap();
+        assert_unavailable(
+            &discover_codex_session_history(&sessions, &[project.clone()]),
+            LinkOrReparse,
+        );
+        fs::remove_file(&child_link).unwrap();
+
+        let file_link = sessions.join("rollout-link.jsonl");
+        let target = fixture.path().join("outside.jsonl");
+        fs::write(&target, "outside").unwrap();
+        symlink(&target, &file_link).unwrap();
+        assert_unavailable(
+            &discover_codex_session_history(&sessions, &[project]),
+            LinkOrReparse,
         );
     }
 }
