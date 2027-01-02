@@ -819,8 +819,12 @@ mod tests {
         assert_eq!(snapshot.records.len(), 2);
         assert_sha256_hex(&snapshot.revision);
 
-        let expected_alpha = normalize_comparable_path(alpha.to_str().unwrap());
-        let expected_zeta = normalize_comparable_path(zeta.to_str().unwrap());
+        let expected_alpha = normalize_comparable_path(
+            fs::canonicalize(&alpha).unwrap().to_str().unwrap(),
+        );
+        let expected_zeta = normalize_comparable_path(
+            fs::canonicalize(&zeta).unwrap().to_str().unwrap(),
+        );
         let mut expected_paths = vec![expected_alpha.clone(), expected_zeta.clone()];
         expected_paths.sort();
         let actual_paths = snapshot

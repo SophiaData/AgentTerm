@@ -3,7 +3,7 @@
 - 负责人 高廷凯 / 任务 86 执行代理
 - 分支 `feat/task86-external-session-resume-20270102`
 - 基线 `origin/main` `b9565324edeb0d74ee9b6d7c451d3aef322a1090`（任务 85 / PR #269 合入后）
-- 状态 Codex 历史 rollout 只读枚举已实现，待精确 head CI；Tauri/Claude/UI/恢复未实现。测试仅在设计/CI 层验证，未运行本地测试、构建、lint、格式、类型检查或 `git diff --check`，未发布。Windows reparse 分支已实现，但当前测试只实际覆盖 Unix symlink；真实 Windows junction/reparse 夹具仍待后续原生验证。
+- 状态 Codex 历史 rollout 只读枚举已实现，精确 head CI 中；Windows 发现 1 个夹具短路径真值失败并修正，macOS 曾通过；Tauri/Claude/UI/恢复未实现。测试仅在设计/CI 层验证，未运行本地测试、构建、lint、格式、类型检查或 `git diff --check`，未发布。Windows reparse 分支已实现，但当前测试只实际覆盖 Unix symlink；真实 Windows junction/reparse 夹具仍待后续原生验证。
 - 本阶段修改范围 仅新增本文件并更新 `docs/tasks.md` 中任务 85 状态与任务 86 登记。产品代码、测试和 README/PRD 不在本阶段修改。
 - 共享资源 无生产数据、真实 CLI 账号、凭据、外部终端或发布资源占用。未经用户显式确认，不写任何外部状态，不启动恢复进程。
 
