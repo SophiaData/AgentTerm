@@ -138,6 +138,7 @@ pub fn run() {
             sessions::start_session,
             sessions::list_sessions,
             sessions::list_external_sessions,
+            sessions::list_external_session_history,
             sessions::session_snapshot,
             sessions::write_session_input,
             sessions::block_session_input,

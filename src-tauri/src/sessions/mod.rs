@@ -24,7 +24,6 @@ mod cli_history;
 mod daemon_adapter;
 mod daemon_checkpoint;
 mod external_discovery;
-#[allow(dead_code)] // Wired into the Tauri command in the next backend slice.
 mod external_session_history;
 pub use external_discovery::ExternalSessionDiscovery;
 #[cfg(test)]
@@ -2421,6 +2420,13 @@ pub fn list_sessions(state: tauri::State<'_, SessionManager>) -> Result<Vec<Sess
 #[tauri::command(async)]
 pub fn list_external_sessions(state: tauri::State<'_, SessionManager>) -> ExternalSessionDiscovery {
     external_discovery::list_external_sessions(state)
+}
+
+#[tauri::command(async)]
+pub fn list_external_session_history(
+    projects: tauri::State<'_, ProjectStore>,
+) -> external_session_history::ExternalSessionHistoryCollection {
+    external_session_history::list_external_session_history(projects.inner())
 }
 
 #[tauri::command]

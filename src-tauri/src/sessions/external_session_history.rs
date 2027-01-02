@@ -7,10 +7,11 @@ use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
 
 use self::ExternalSessionHistoryUnavailableReason::{
-    Conflict, InvalidMetadata, LimitExceeded, LinkOrReparse, RootInvalid, RootMissing,
-    RootUnreadable,
+    Conflict, InvalidMetadata, LimitExceeded, LinkOrReparse, ProjectRegistryUnavailable,
+    RootInvalid, RootMissing, RootUnreadable,
 };
-use super::cli_history::{normalize_comparable_path, parse_rfc3339_ms};
+use super::cli_history::{CliSessionStores, normalize_comparable_path, parse_rfc3339_ms};
+use crate::projects::ProjectStore;
 
 const MIN_SESSION_ID_BYTES: usize = 8;
 const MAX_SESSION_ID_BYTES: usize = 128;
@@ -22,49 +23,55 @@ const MAX_CANDIDATES: usize = 128;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) enum ExternalSessionHistoryProvider {
+pub enum ExternalSessionHistoryProvider {
     Codex,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) enum ExternalSessionHistoryState {
+pub enum ExternalSessionHistoryState {
     HistoricalMetadata,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) enum ExternalSessionHistoryUnavailableReason {
+pub enum ExternalSessionHistoryUnavailableReason {
     RootMissing,
     RootUnreadable,
     RootInvalid,
+    ProjectRegistryUnavailable,
     InvalidMetadata,
     LimitExceeded,
     LinkOrReparse,
     Conflict,
-    UnsupportedPlatform,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct ExternalSessionHistoryRecord {
-    pub(crate) provider: ExternalSessionHistoryProvider,
-    pub(crate) canonical_project_path: String,
-    pub(crate) session_id: String,
-    pub(crate) started_at_ms: u64,
-    pub(crate) updated_at_ms: Option<u64>,
-    pub(crate) history_state: ExternalSessionHistoryState,
+pub struct ExternalSessionHistoryRecord {
+    pub provider: ExternalSessionHistoryProvider,
+    pub canonical_project_path: String,
+    pub session_id: String,
+    pub started_at_ms: u64,
+    pub updated_at_ms: Option<u64>,
+    pub history_state: ExternalSessionHistoryState,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct ExternalSessionHistorySnapshot {
-    pub(crate) provider: ExternalSessionHistoryProvider,
-    pub(crate) available: bool,
-    pub(crate) unavailable_reason: Option<ExternalSessionHistoryUnavailableReason>,
-    pub(crate) revision: String,
-    pub(crate) history_state: ExternalSessionHistoryState,
-    pub(crate) records: Vec<ExternalSessionHistoryRecord>,
+pub struct ExternalSessionHistorySnapshot {
+    pub provider: ExternalSessionHistoryProvider,
+    pub available: bool,
+    pub unavailable_reason: Option<ExternalSessionHistoryUnavailableReason>,
+    pub revision: String,
+    pub history_state: ExternalSessionHistoryState,
+    pub records: Vec<ExternalSessionHistoryRecord>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ExternalSessionHistoryCollection {
+    pub snapshots: Vec<ExternalSessionHistorySnapshot>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -171,6 +178,51 @@ pub(crate) fn discover_codex_session_history(
         registered_project_paths,
         DEFAULT_LIMITS,
     )
+}
+
+pub(crate) fn list_external_session_history(
+    projects: &ProjectStore,
+) -> ExternalSessionHistoryCollection {
+    let stores = CliSessionStores::from_env();
+    build_external_session_history(projects, &stores, ProjectStore::list)
+}
+
+fn build_external_session_history(
+    project_store: &ProjectStore,
+    stores: &CliSessionStores,
+    list_projects: impl FnOnce(&ProjectStore) -> Result<Vec<crate::projects::Project>, String>,
+) -> ExternalSessionHistoryCollection {
+    let Some(root) = stores.codex_sessions_dir.as_deref() else {
+        return ExternalSessionHistoryCollection {
+            snapshots: vec![unavailable_codex_snapshot(RootMissing)],
+        };
+    };
+    let registered = list_projects(project_store);
+    let snapshots = match registered {
+        Ok(projects) => {
+            let paths = projects
+                .into_iter()
+                .map(|project| PathBuf::from(project.path))
+                .collect::<Vec<_>>();
+            vec![discover_codex_session_history(root, &paths)]
+        }
+        Err(_) => vec![unavailable_codex_snapshot(ProjectRegistryUnavailable)],
+    };
+    ExternalSessionHistoryCollection { snapshots }
+}
+
+fn unavailable_codex_snapshot(
+    reason: ExternalSessionHistoryUnavailableReason,
+) -> ExternalSessionHistorySnapshot {
+    let revision = revision_for(false, Some(reason), &[], &[]);
+    ExternalSessionHistorySnapshot {
+        provider: ExternalSessionHistoryProvider::Codex,
+        available: false,
+        unavailable_reason: Some(reason),
+        revision,
+        history_state: ExternalSessionHistoryState::HistoricalMetadata,
+        records: Vec::new(),
+    }
 }
 
 fn discover_codex_session_history_with_limits(
@@ -1148,6 +1200,89 @@ mod tests {
         assert!(snapshot.available);
         assert!(snapshot.records.is_empty());
         assert_sha256_hex(&snapshot.revision);
+    }
+
+    #[test]
+    fn backend_binding_uses_only_trusted_root_and_registered_projects() {
+        let fixture = TempDir::new("binding");
+        let sessions = fixture.sessions();
+        let registered = fixture.project("registered");
+        let unregistered = fixture.project("unregistered");
+        write_rollout(
+            &sessions,
+            "rollout-registered.jsonl",
+            &meta_line(VALID_ID, &registered, VALID_TIMESTAMP),
+            "BODY_SENTINEL",
+        );
+        write_rollout(
+            &sessions,
+            "rollout-unregistered.jsonl",
+            &meta_line(VALID_ID_2, &unregistered, VALID_TIMESTAMP),
+            "UNREGISTERED_BODY_SENTINEL",
+        );
+        let stores = CliSessionStores {
+            codex_sessions_dir: Some(sessions.clone()),
+            ..Default::default()
+        };
+        let expected_path =
+            normalize_comparable_path(fs::canonicalize(&registered).unwrap().to_str().unwrap());
+        let project_store = ProjectStore::default();
+        project_store.add(registered.to_str().unwrap()).unwrap();
+        let before = tree_snapshot(fixture.path());
+        let collection =
+            build_external_session_history(&project_store, &stores, ProjectStore::list);
+        let after = tree_snapshot(fixture.path());
+        assert_eq!(before, after);
+        assert_eq!(collection.snapshots.len(), 1);
+        let snapshot = &collection.snapshots[0];
+        assert!(snapshot.available);
+        assert_eq!(snapshot.unavailable_reason, None);
+        assert_eq!(snapshot.records.len(), 1);
+        assert_eq!(snapshot.records[0].session_id, VALID_ID);
+        assert_eq!(snapshot.records[0].canonical_project_path, expected_path);
+        let serialized = serde_json::to_string(&collection).unwrap();
+        assert!(!serialized.contains("unregistered"));
+        assert!(!serialized.contains("UNREGISTERED_BODY_SENTINEL"));
+        assert!(!serialized.contains("BODY_SENTINEL"));
+    }
+
+    #[test]
+    fn backend_binding_converts_missing_root_and_registry_error_to_fixed_unavailable() {
+        let project_store = ProjectStore::default();
+        let fixture = TempDir::new("binding-missing-root");
+        let missing_stores = CliSessionStores {
+            codex_sessions_dir: None,
+            ..Default::default()
+        };
+        let missing = build_external_session_history(
+            &project_store,
+            &missing_stores,
+            |_| -> Result<Vec<crate::projects::Project>, String> {
+                panic!("registry must not be read when the trusted root is absent")
+            },
+        );
+        assert_eq!(missing.snapshots.len(), 1);
+        let missing_snapshot = &missing.snapshots[0];
+        assert_unavailable(missing_snapshot, RootMissing);
+
+        let stores = CliSessionStores {
+            codex_sessions_dir: Some(fixture.sessions()),
+            ..Default::default()
+        };
+        let before = tree_snapshot(fixture.path());
+        let registry_error = build_external_session_history(
+            &project_store,
+            &stores,
+            |_| Err("internal registry path must not leak".to_string()),
+        );
+        let after = tree_snapshot(fixture.path());
+        assert_eq!(before, after);
+        assert_eq!(registry_error.snapshots.len(), 1);
+        let snapshot = &registry_error.snapshots[0];
+        assert_unavailable(snapshot, ProjectRegistryUnavailable);
+        let serialized = serde_json::to_string(&registry_error).unwrap();
+        assert!(!serialized.contains("internal registry path"));
+        assert!(!serialized.contains("registry-error"));
     }
 
     #[test]
