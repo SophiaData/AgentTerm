@@ -1481,8 +1481,7 @@ mod tests {
             "{\"type\":\"message\",\"text\":\"BODY_SENTINEL\"}",
         );
 
-        let collection = discover_codex_session_history(&sessions, std::slice::from_ref(&project));
-        let snapshot = snapshot_for_provider(&collection, ExternalSessionHistoryProvider::Codex);
+        let snapshot = discover_codex_session_history(&sessions, std::slice::from_ref(&project));
         assert!(snapshot.available);
         assert_eq!(snapshot.records.len(), 1);
         assert_eq!(snapshot.records[0].session_id, VALID_ID);
