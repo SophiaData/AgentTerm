@@ -189,9 +189,7 @@ describe("ExternalSessionsDialog", () => {
     expect(mocks.invoke).toHaveBeenCalledWith(HISTORY_COMMAND, {});
 
     expect(screen.getByRole("heading", { name: "外部存活" })).toBeTruthy();
-    expect(
-      screen.getByRole("heading", { name: "CLI 历史记录" }),
-    ).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "CLI 历史记录" })).toBeTruthy();
     expect(screen.getByText("外部存活 1")).toBeTruthy();
     expect(screen.getAllByText("历史记录 1")).toHaveLength(2);
     expect(
@@ -331,17 +329,15 @@ describe("ExternalSessionsDialog", () => {
       ["futureUnknownReason", "原因未确认"],
     ] as const;
     const collection = historyCollection();
-    collection.snapshots = reasons.map(
-      ([reason], index): HistorySnapshot => ({
-        provider: index % 2 === 0 ? "codex" : "claude",
-        available: false,
-        unavailableReason:
-          reason as unknown as HistorySnapshot["unavailableReason"],
-        revision: `reason-${index}`,
-        historyState: "historicalMetadata",
-        records: [],
-      }),
-    );
+    collection.snapshots = reasons.map(([reason], index): HistorySnapshot => ({
+      provider: index % 2 === 0 ? "codex" : "claude",
+      available: false,
+      unavailableReason:
+        reason as unknown as HistorySnapshot["unavailableReason"],
+      revision: `reason-${index}`,
+      historyState: "historicalMetadata",
+      records: [],
+    }));
     installInvokeRoutes({
       [LIVE_COMMAND]: [() => Promise.resolve(liveSnapshot())],
       [HISTORY_COMMAND]: [() => Promise.resolve(collection)],
@@ -357,8 +353,7 @@ describe("ExternalSessionsDialog", () => {
 
   it("does not render body, prompt or summary sentinels", async () => {
     const collection = historyCollection();
-    collection.snapshots[0].records[0].sessionId =
-      "visible-history-session-id";
+    collection.snapshots[0].records[0].sessionId = "visible-history-session-id";
     const record =
       collection.snapshots[0].records[0] as HistoryRecordWithSentinels;
     record.body = "transcript-body-sentinel";
@@ -368,9 +363,7 @@ describe("ExternalSessionsDialog", () => {
       [LIVE_COMMAND]: [() => Promise.resolve(liveSnapshot())],
       [HISTORY_COMMAND]: [() => Promise.resolve(collection)],
     });
-    const { container } = render(
-      <ExternalSessionsDialog onClose={vi.fn()} />,
-    );
+    const { container } = render(<ExternalSessionsDialog onClose={vi.fn()} />);
     expect(await screen.findByText("visible-history-session-id")).toBeTruthy();
 
     const text = container.textContent ?? "";
@@ -531,14 +524,10 @@ describe("ExternalSessionsDialog", () => {
     });
     render(<ExternalSessionsDialog onClose={vi.fn()} />);
     expect(await screen.findByText("PID 4312")).toBeTruthy();
-    expect(
-      screen.getByText("AgentTerm 受管进程根已排除（1）"),
-    ).toBeTruthy();
+    expect(screen.getByText("AgentTerm 受管进程根已排除（1）")).toBeTruthy();
     expect(screen.getByText("daemon")).toBeTruthy();
     expect(screen.getByText("覆盖后代 1")).toBeTruthy();
-    expect(
-      screen.getByText("会话 ID external-alive-session-1"),
-    ).toBeTruthy();
+    expect(screen.getByText("会话 ID external-alive-session-1")).toBeTruthy();
     expectReadOnlyActions();
   });
 });

@@ -194,7 +194,8 @@ export default function ExternalSessionHistory({
         <h3 id="external-history-title">CLI 历史记录</h3>
       </div>
       <p className="external-sessions-note">
-        CLI 历史只证明 CLI 曾保存记录，不代表当前存活，也不能据此接管外部进程。它与“外部存活”计数完全分离。
+        CLI 历史只证明 CLI
+        曾保存记录，不代表当前存活，也不能据此接管外部进程。它与“外部存活”计数完全分离。
       </p>
 
       {error ? (
