@@ -299,7 +299,7 @@ fn collect_rollout_candidates(
                 }
             })?);
         }
-        entries.sort_by(|left, right| left.file_name().cmp(&right.file_name()));
+        entries.sort_by_key(|left| left.file_name());
         for entry in entries {
             let path = entry.path();
             validate_contained_path(root, &path, limits)?;
@@ -727,7 +727,7 @@ mod tests {
                 .unwrap()
                 .map(|entry| entry.unwrap())
                 .collect::<Vec<_>>();
-            entries.sort_by(|left, right| left.path().cmp(&right.path()));
+            entries.sort_by_key(|left| left.path());
             for entry in entries {
                 let path = entry.path();
                 let metadata = fs::symlink_metadata(&path).unwrap();
@@ -933,7 +933,7 @@ mod tests {
         for line in invalid_lines {
             write_rollout(&sessions, "rollout-invalid.jsonl", &line, "BODY_SENTINEL");
             assert_unavailable(
-                &discover_codex_session_history(&sessions, &[project.clone()]),
+                &discover_codex_session_history(&sessions, std::slice::from_ref(&project)),
                 InvalidMetadata,
             );
         }
@@ -967,7 +967,7 @@ mod tests {
             "",
         );
         assert_unavailable(
-            &discover_codex_session_history(&sessions, &[project.clone()]),
+            &discover_codex_session_history(&sessions, std::slice::from_ref(&project)),
             LimitExceeded,
         );
 
@@ -1022,7 +1022,7 @@ mod tests {
         );
         let snapshot = discover_codex_session_history_with_limits(
             &sessions,
-            &[project.clone()],
+            std::slice::from_ref(&project),
             HistoryLimits {
                 max_candidates: 1,
                 ..DEFAULT_LIMITS
@@ -1315,14 +1315,14 @@ mod tests {
         let root_link = fixture.path().join("sessions-link");
         symlink(&sessions, &root_link).unwrap();
         assert_unavailable(
-            &discover_codex_session_history(&root_link, &[project.clone()]),
+            &discover_codex_session_history(&root_link, std::slice::from_ref(&project)),
             LinkOrReparse,
         );
 
         let child_link = sessions.join("linked");
         symlink(fixture.path(), &child_link).unwrap();
         assert_unavailable(
-            &discover_codex_session_history(&sessions, &[project.clone()]),
+            &discover_codex_session_history(&sessions, std::slice::from_ref(&project)),
             LinkOrReparse,
         );
         fs::remove_file(&child_link).unwrap();
