@@ -4,6 +4,7 @@ param(
   [switch] $CodexOnly,
   [switch] $CodexApprovalOnly,
   [switch] $CodexRecoveryOnly,
+  [switch] $ExternalHistoryOnly,
   [ValidateSet('claude', 'codex')]
   [string] $CliTool = 'claude',
   [string] $ResourceScriptDirectory = $PSScriptRoot
@@ -2545,6 +2546,238 @@ function Wait-CodexResumeCommand($desktop, [string] $resumeId) {
   throw 'Codex did not start with resume <explicit session id>'
 }
 
+function Open-ExternalHistoryDialog($desktop, $window) {
+  $button = Wait-Button $window '外部会话' 30 $true
+  Invoke-Button $button
+  Wait-Text $window '外部 Claude Code / Codex 会话' 15
+}
+
+function Find-ExternalHistoryCheckbox($window) {
+  $notice = '将新开 AgentTerm 受管 CLI 进程并原生 resume，不是接管、attach 或注入原外部进程。'
+  $type = New-Object System.Windows.Automation.PropertyCondition(
+    [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+    [System.Windows.Automation.ControlType]::CheckBox
+  )
+  $boxes = @($window.FindAll(
+    [System.Windows.Automation.TreeScope]::Descendants,
+    $type
+  ))
+  foreach ($box in $boxes) {
+    if ([string]$box.Current.Name -and $box.Current.Name.Contains($notice)) {
+      return $box
+    }
+  }
+  $condition = New-Object System.Windows.Automation.PropertyCondition(
+    [System.Windows.Automation.AutomationElement]::NameProperty,
+    $notice
+  )
+  $labels = @($window.FindAll(
+    [System.Windows.Automation.TreeScope]::Descendants,
+    $condition
+  ))
+  $walker = [System.Windows.Automation.TreeWalker]::RawViewWalker
+  foreach ($label in $labels) {
+    $current = $label
+    while ($null -ne $current) {
+      try {
+        $candidate = $current.FindFirst(
+          [System.Windows.Automation.TreeScope]::Descendants,
+          $type
+        )
+        if ($null -ne $candidate) { return $candidate }
+      } catch [System.Windows.Automation.ElementNotAvailableException] {
+      }
+      try {
+        $current = $walker.GetParent($current)
+      } catch [System.Windows.Automation.ElementNotAvailableException] {
+        $current = $null
+      }
+    }
+  }
+  return $null
+}
+
+function Wait-ExternalHistoryCheckbox($window, [int] $seconds = 45) {
+  $deadline = (Get-Date).AddSeconds($seconds)
+  do {
+    $box = Find-ExternalHistoryCheckbox $window
+    if ($null -ne $box) {
+      $toggle = $null
+      if (-not $box.TryGetCurrentPattern(
+          [System.Windows.Automation.TogglePattern]::Pattern,
+          [ref]$toggle
+        )) {
+        throw 'External history confirmation checkbox state was unavailable'
+      }
+      if ($box.Current.IsEnabled) { return $box }
+    }
+    Start-Sleep -Milliseconds 200
+  } while ((Get-Date) -lt $deadline)
+  throw 'External history confirmation checkbox did not become enabled'
+}
+
+function Confirm-ExternalHistoryCheckbox($desktop, $window, $checkbox) {
+  $toggle = $null
+  if (-not $checkbox.TryGetCurrentPattern(
+      [System.Windows.Automation.TogglePattern]::Pattern,
+      [ref]$toggle
+    )) {
+    throw 'External history confirmation checkbox state was unavailable'
+  }
+  if ($toggle.Current.ToggleState -ne [System.Windows.Automation.ToggleState]::Off) {
+    throw 'External history confirmation checkbox was not initially unchecked'
+  }
+  $scrollItem = $null
+  if ($checkbox.TryGetCurrentPattern(
+      [System.Windows.Automation.ScrollItemPattern]::Pattern,
+      [ref]$scrollItem
+    )) {
+    $scrollItem.ScrollIntoView()
+    Start-Sleep -Milliseconds 150
+  }
+  if (-not (Test-ElementVisibleInWindow $window $checkbox)) {
+    [void] (Scroll-ControlIntoViewByBounds $window $checkbox)
+    Start-Sleep -Milliseconds 150
+  }
+  if ([ProbeWindow]::GetForegroundWindow() -ne $desktop.MainWindowHandle) {
+    [void] [ProbeWindow]::SetForegroundWindow($desktop.MainWindowHandle)
+    Start-Sleep -Milliseconds 200
+  }
+  $deadline = (Get-Date).AddSeconds(15)
+  do {
+    $current = Find-ExternalHistoryCheckbox $window
+    if ($null -eq $current) {
+      Start-Sleep -Milliseconds 100
+      continue
+    }
+    $currentToggle = $null
+    if (-not $current.TryGetCurrentPattern(
+        [System.Windows.Automation.TogglePattern]::Pattern,
+        [ref]$currentToggle
+      )) {
+      Start-Sleep -Milliseconds 100
+      continue
+    }
+    if ($currentToggle.Current.ToggleState -eq [System.Windows.Automation.ToggleState]::On) {
+      return
+    }
+    if ($currentToggle.Current.ToggleState -ne [System.Windows.Automation.ToggleState]::Off) {
+      throw 'External history confirmation checkbox entered an unexpected state'
+    }
+    $point = New-Object System.Windows.Point
+    if ($current.TryGetClickablePoint([ref]$point) -and
+        [ProbeWindow]::ClickWithinWindow(
+          $desktop.MainWindowHandle,
+          [int]$point.X,
+          [int]$point.Y
+        )) {
+      Start-Sleep -Milliseconds 200
+    } else {
+      Start-Sleep -Milliseconds 100
+    }
+  } while ((Get-Date) -lt $deadline)
+  throw 'External history confirmation checkbox did not become checked'
+}
+
+function Wait-ExternalHistoryCounts(
+  $window,
+  [int] $expectedLive,
+  $expectedManaged = $null,
+  [int] $seconds = 45
+) {
+  $deadline = (Get-Date).AddSeconds($seconds)
+  do {
+    $liveCounts = @()
+    $managedCounts = @()
+    $elements = $window.FindAll(
+      [System.Windows.Automation.TreeScope]::Descendants,
+      [System.Windows.Automation.Condition]::TrueCondition
+    )
+    foreach ($element in $elements) {
+      $name = [string]$element.Current.Name
+      if (-not $name) { continue }
+      if ($name -match '外部存活\s+(\d+)') {
+        $liveCounts += [int]$Matches[1]
+      }
+      if ($name -match '已排除 AgentTerm 受管根\s+(\d+)') {
+        $managedCounts += [int]$Matches[1]
+      }
+    }
+    $liveReady = $liveCounts.Count -gt 0 -and
+      @($liveCounts | Where-Object { $_ -ne $expectedLive }).Count -eq 0
+    $managedReady = $true
+    if ($null -ne $expectedManaged) {
+      $managedReady = $managedCounts.Count -gt 0 -and
+        @($managedCounts | Where-Object { $_ -ne $expectedManaged }).Count -eq 0
+    }
+    if ($liveReady -and $managedReady) { return }
+    Start-Sleep -Milliseconds 250
+  } while ((Get-Date) -lt $deadline)
+  throw 'External history counts did not match the expected managed external state'
+}
+
+function Wait-ExternalHistorySessionText(
+  $window,
+  [string] $sessionId,
+  [int] $seconds = 45
+) {
+  $deadline = (Get-Date).AddSeconds($seconds)
+  do {
+    $elements = $window.FindAll(
+      [System.Windows.Automation.TreeScope]::Descendants,
+      [System.Windows.Automation.Condition]::TrueCondition
+    )
+    foreach ($element in $elements) {
+      $name = [string]$element.Current.Name
+      if ($name -and $name.Contains($sessionId)) { return }
+    }
+    Start-Sleep -Milliseconds 250
+  } while ((Get-Date) -lt $deadline)
+  throw 'External history dialog did not show the fixture session ID'
+}
+
+function Wait-ExternalHistoryResumePid(
+  $desktop,
+  [string] $resumeId,
+  [int] $externalPid
+) {
+  $deadline = (Get-Date).AddSeconds(45)
+  $resumePattern = '(?i)(?:^|\s)resume\s+' + [regex]::Escape($resumeId) + '(?=\s|$)'
+  do {
+    $rows = @(Get-CimInstance Win32_Process -Property ProcessId, ParentProcessId, Name, CommandLine)
+    $owned = [System.Collections.Generic.HashSet[int]]::new()
+    [void] $owned.Add($desktop.Id)
+    do {
+      $changed = $false
+      foreach ($row in $rows) {
+        if ($owned.Contains([int]$row.ParentProcessId) -and
+            $owned.Add([int]$row.ProcessId)) {
+          $changed = $true
+        }
+      }
+    } while ($changed)
+    foreach ($row in $rows) {
+      if (-not $owned.Contains([int]$row.ProcessId) -or
+          $row.Name -ine 'codex.exe') {
+        continue
+      }
+      $commandLine = [string]$row.CommandLine
+      if ($commandLine -match '(?i)(?:^|\s)--last(?:\s|$)') {
+        throw 'External history resumed with --last instead of the explicit session ID'
+      }
+      if ($commandLine -match $resumePattern) {
+        $resumedPid = [int]$row.ProcessId
+        if ($resumedPid -eq $externalPid) {
+          throw 'External history reused the already exited external process ID'
+        }
+        return $resumedPid
+      }
+    }
+    Start-Sleep -Milliseconds 250
+  } while ((Get-Date) -lt $deadline)
+  throw 'External history did not start a new managed Codex process with resume <session ID>'
+}
+
 function Invoke-CodexApprovalFlow($desktop, $window) {
   $project = Join-Path $data 'project'
   $approvedOutput = Join-Path $project 'codex-approved.txt'
@@ -2716,7 +2949,7 @@ $desktop = Start-Process -FilePath $exe -WorkingDirectory (Split-Path $exe) -Win
 try {
   $window = Wait-DesktopWindow $desktop
   $coldStartMs = [int64]$launchWatch.ElapsedMilliseconds
-  $launcher = if ($CodexOnly -or $CodexApprovalOnly -or $CodexRecoveryOnly -or ($DataOnly -and $CliTool -eq 'codex')) { 'Codex' } else { 'Claude Code' }
+  $launcher = if ($CodexOnly -or $CodexApprovalOnly -or $CodexRecoveryOnly -or $ExternalHistoryOnly -or ($DataOnly -and $CliTool -eq 'codex')) { 'Codex' } else { 'Claude Code' }
   try {
     [void] (Wait-Button $window $launcher 90 $true)
   } catch {
@@ -2758,7 +2991,7 @@ try {
     Close-Desktop $desktop
     return
   }
-  if (-not ($CodexOnly -or $CodexApprovalOnly -or $CodexRecoveryOnly)) {
+  if (-not ($CodexOnly -or $CodexApprovalOnly -or $CodexRecoveryOnly -or $ExternalHistoryOnly)) {
     Test-MinimumWindow $desktop
   }
   if ($MinWindowOnly) {
@@ -2865,6 +3098,77 @@ try {
     Write-Output 'Windows installed desktop confirmed one explicit Codex recovery after forced termination'
     Close-Desktop $desktop
     return
+  }
+  if ($ExternalHistoryOnly) {
+    $fixturePath = Join-Path $data 'agentterm-external-history-fixture.json'
+    if (-not (Test-Path -LiteralPath $fixturePath -PathType Leaf)) {
+      throw 'External history fixture metadata was missing'
+    }
+    try {
+      $fixture = Get-Content -LiteralPath $fixturePath -Raw |
+        ConvertFrom-Json -ErrorAction Stop
+    } catch {
+      throw 'External history fixture metadata was not readable'
+    }
+    $externalPid = 0
+    if (-not [int]::TryParse([string]$fixture.externalPid, [ref]$externalPid) -or
+        $externalPid -le 0) {
+      throw 'External history fixture process metadata was invalid'
+    }
+    $sessionId = [string]$fixture.sessionId
+    if (-not $sessionId) {
+      throw 'External history fixture session metadata was missing'
+    }
+    if (Get-Process -Id $externalPid -ErrorAction SilentlyContinue) {
+      throw 'External Codex process was still alive before desktop recovery'
+    }
+    try {
+      Open-ExternalHistoryDialog $desktop $window
+      New-Item -ItemType File -Path (
+        Join-Path $data 'external-history-dialog-ready'
+      ) | Out-Null
+      Wait-ExternalHistoryCounts $window 0 0 45
+      Wait-ExternalHistorySessionText $window $sessionId 45
+
+      Invoke-Button (Wait-Button $window '选择此历史' 30)
+      Wait-Text $window '只读预检已通过，仍需用户显式确认。' 45
+      $checkbox = Wait-ExternalHistoryCheckbox $window 45
+      New-Item -ItemType File -Path (
+        Join-Path $data 'external-history-preflight-ready'
+      ) | Out-Null
+      Confirm-ExternalHistoryCheckbox $desktop $window $checkbox
+      Invoke-Button (Wait-Button $window '确认并启动受管会话' 30)
+      [void] (Wait-SessionTabs $window 1)
+      [void] (Wait-ExternalHistoryResumePid $desktop $sessionId $externalPid)
+      New-Item -ItemType File -Path (
+        Join-Path $data 'external-history-native-resume'
+      ) | Out-Null
+
+      Open-ExternalHistoryDialog $desktop $window
+      Invoke-Button (Wait-Button $window '刷新' 30)
+      Start-Sleep -Milliseconds 500
+      [void] (Wait-Button $window '刷新' 30)
+      Wait-ExternalHistoryCounts $window 0 1 45
+      Wait-ExternalHistorySessionText $window $sessionId 45
+      New-Item -ItemType File -Path (
+        Join-Path $data 'external-history-managed-read'
+      ) | Out-Null
+      Write-Output 'Windows installed desktop resumed real external Codex history as a managed session and excluded it from external live discovery'
+      Invoke-Button (Wait-Button $window '关闭外部会话列表' 30)
+      Close-Desktop $desktop
+      return
+    } catch {
+      $diagnostics = @(
+        "codexProcesses=$(Get-CodexChildCount $desktop)",
+        "externalExited=$(-not [bool](Get-Process -Id $externalPid -ErrorAction SilentlyContinue))",
+        "dialogReady=$([bool](Test-Path -LiteralPath (Join-Path $data 'external-history-dialog-ready')))",
+        "preflightReady=$([bool](Test-Path -LiteralPath (Join-Path $data 'external-history-preflight-ready')))",
+        "nativeResume=$([bool](Test-Path -LiteralPath (Join-Path $data 'external-history-native-resume')))",
+        "managedRead=$([bool](Test-Path -LiteralPath (Join-Path $data 'external-history-managed-read')))"
+      ) -join ', '
+      Write-Output ("External history desktop phase=failed, {0}" -f $diagnostics)
+      throw 'External history desktop phase failed'
+    }
   }
   if ($CodexOnly) {
     Invoke-Button (Wait-Button $window 'Codex' 30 $true)

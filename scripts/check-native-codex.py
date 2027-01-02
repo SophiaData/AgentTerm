@@ -3587,6 +3587,201 @@ def check_desktop_codex_approval():
                 model_thread.join()
 
 
+def external_codex_history_session_id(codex_home, project):
+    sessions = codex_home / "sessions"
+    if not sessions.is_dir():
+        raise RuntimeError("Real Codex CLI did not create a rollout directory")
+    expected_project = os.path.normcase(os.path.realpath(project))
+    session_ids = []
+    for rollout in sorted(sessions.rglob("*.jsonl")):
+        try:
+            with rollout.open(encoding="utf-8") as stream:
+                first_line = stream.readline()
+            record = json.loads(first_line)
+        except (OSError, ValueError):
+            raise RuntimeError("Real Codex CLI wrote unreadable rollout metadata") from None
+        if not isinstance(record, dict) or record.get("type") != "session_meta":
+            raise RuntimeError("Real Codex CLI rollout did not begin with session_meta")
+        payload = record.get("payload")
+        if not isinstance(payload, dict):
+            raise RuntimeError("Real Codex CLI rollout metadata was incomplete")
+        session_id = payload.get("id")
+        cwd = payload.get("cwd")
+        timestamp = payload.get("timestamp")
+        if not all(isinstance(value, str) and value for value in (session_id, cwd, timestamp)):
+            raise RuntimeError("Real Codex CLI rollout metadata was incomplete")
+        if cwd.startswith("\\\\?\\"):
+            cwd = cwd[4:]
+        if os.path.normcase(os.path.realpath(cwd)) != expected_project:
+            raise RuntimeError(
+                "Real Codex CLI rollout did not map to the isolated fixture project"
+            )
+        session_ids.append(session_id)
+    if len(session_ids) != 1:
+        raise RuntimeError("Expected exactly one real Codex rollout for external history")
+    return session_ids[0]
+
+
+def check_desktop_external_history():
+    if os.name != "nt" or os.getenv("RUNNER_ENVIRONMENT") != "github-hosted":
+        raise RuntimeError(
+            "External Codex history desktop probe requires an isolated GitHub-hosted Windows runner"
+        )
+    codex = shutil.which("codex")
+    if not codex:
+        raise RuntimeError("Real Codex CLI is not available on PATH")
+    with desktop_codex_temp_directory() as root:
+        home, codex_home, project = (
+            root / name for name in ("home", "codex", "project")
+        )
+        for path in (home, codex_home, project):
+            path.mkdir()
+        (home / "AppData" / "Local" / "Temp").mkdir(parents=True, exist_ok=True)
+        with ThreadingHTTPServer(("127.0.0.1", 0), ResponsesFixture) as model:
+            write_desktop_codex_config(codex_home, project, model.server_port)
+            model_thread = Thread(target=model.serve_forever)
+            model_thread.start()
+            try:
+                base_env = {
+                    key: value
+                    for key, value in os.environ.items()
+                    if not key.startswith(
+                        ("ANTHROPIC_", "CLAUDE_CODE_", "OPENAI_", "CODEX_")
+                    )
+                    and key
+                    not in (
+                        "CLAUDECODE",
+                        "CI",
+                        "WEBVIEW2_USER_DATA_FOLDER",
+                        "AGENTTERM_DAEMON_DATA_DIR",
+                        "AGENTTERM_NATIVE_ACCEPTANCE_EXIT",
+                        "AGENTTERM_DESKTOP_DAEMON_PTY",
+                    )
+                }
+                external_env = dict(
+                    base_env,
+                    HOME=str(home),
+                    USERPROFILE=str(home),
+                    CODEX_HOME=str(codex_home),
+                    NO_PROXY="127.0.0.1,localhost",
+                    no_proxy="127.0.0.1,localhost",
+                )
+                try:
+                    external = subprocess.Popen(
+                        [
+                            codex,
+                            "-a",
+                            "never",
+                            "exec",
+                            "--skip-git-repo-check",
+                            "agentterm-test-first",
+                        ],
+                        cwd=project,
+                        env=external_env,
+                        stdin=subprocess.DEVNULL,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                    )
+                except OSError:
+                    raise RuntimeError(
+                        "Real Codex CLI could not start for external history"
+                    ) from None
+                external_pid = external.pid
+                try:
+                    returncode = external.wait(timeout=120)
+                except subprocess.TimeoutExpired:
+                    external.kill()
+                    try:
+                        external.wait(timeout=10)
+                    except subprocess.TimeoutExpired:
+                        pass
+                    raise RuntimeError(
+                        "Real Codex CLI did not exit after creating external history"
+                    ) from None
+                if returncode != 0 or external.poll() is None:
+                    raise RuntimeError(
+                        "Real Codex CLI did not create external history and exit normally"
+                    )
+                # Persist the original PID only after AgentTerm's desktop has not
+                # yet been started and the independent CLI has already exited.
+                (root / "external-history-external-exited").touch()
+                session_id = external_codex_history_session_id(codex_home, project)
+                register_desktop_fixture_project(root, project)
+                (root / "agentterm-external-history-fixture.json").write_text(
+                    json.dumps({
+                        "externalPid": external_pid,
+                        "sessionId": session_id,
+                    }),
+                    encoding="utf-8",
+                )
+                (root / "external-history-fixture-prepared").touch()
+                desktop_env = dict(base_env)
+                desktop_env.update(
+                    HOME=str(home),
+                    USERPROFILE=str(home),
+                    CODEX_HOME=str(codex_home),
+                    NO_PROXY="127.0.0.1,localhost",
+                    no_proxy="127.0.0.1,localhost",
+                    AGENTTERM_DAEMON_DATA_DIR=str(root),
+                    AGENTTERM_NATIVE_ACCEPTANCE_EXIT="1",
+                    AGENTTERM_DESKTOP_DAEMON_PTY="0",
+                    WEBVIEW2_USER_DATA_FOLDER=str(root / "webview"),
+                )
+                try:
+                    subprocess.run(
+                        [*desktop_probe_script(root), "-ExternalHistoryOnly"],
+                        env=desktop_env,
+                        check=True,
+                        timeout=360,
+                    )
+                except subprocess.CalledProcessError as error:
+                    diagnostics = [
+                        marker
+                        for marker in (
+                            "external-history-external-exited",
+                            "external-history-fixture-prepared",
+                            "external-history-dialog-ready",
+                            "external-history-preflight-ready",
+                            "external-history-native-resume",
+                            "external-history-managed-read",
+                        )
+                        if (root / marker).exists()
+                    ]
+                    raise RuntimeError(
+                        "Windows external Codex history probe failed with exit code "
+                        f"{error.returncode}; safe markers: "
+                        f"{', '.join(diagnostics) or 'none'}"
+                    ) from None
+                except subprocess.TimeoutExpired:
+                    raise RuntimeError(
+                        "Windows external Codex history probe timed out"
+                    ) from None
+                except OSError:
+                    raise RuntimeError(
+                        "Windows external Codex history probe could not start"
+                    ) from None
+                required = (
+                    "external-history-external-exited",
+                    "external-history-fixture-prepared",
+                    "external-history-dialog-ready",
+                    "external-history-preflight-ready",
+                    "external-history-native-resume",
+                    "external-history-managed-read",
+                )
+                if not all((root / marker).is_file() for marker in required):
+                    raise RuntimeError(
+                        "Windows external Codex history probe did not complete every required step"
+                    )
+                print(
+                    "Windows installed desktop resumed real external Codex history "
+                    "as a new managed session and excluded it from external live discovery",
+                    flush=True,
+                )
+            finally:
+                model.shutdown()
+                model_thread.join()
+
+
 def main():
     sys.stdout.reconfigure(encoding="utf-8")
     if sys.argv[1:] == ["--desktop-data"]:
@@ -3606,6 +3801,9 @@ def main():
         return
     if sys.argv[1:] == ["--desktop-codex-approval"]:
         check_desktop_codex_approval()
+        return
+    if sys.argv[1:] == ["--desktop-external-history"]:
+        check_desktop_external_history()
         return
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("codex", type=Path)
