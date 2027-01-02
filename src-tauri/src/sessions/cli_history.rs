@@ -85,7 +85,7 @@ pub(super) fn normalize_comparable_path(path: &str) -> String {
     text
 }
 
-fn encode_claude_project_dir(project_path: &str) -> String {
+pub(super) fn encode_claude_project_dir(project_path: &str) -> String {
     let clean = strip_windows_verbatim(std::path::Path::new(project_path));
     clean
         .to_string_lossy()

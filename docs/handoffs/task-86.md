@@ -3,8 +3,9 @@
 - 负责人 高廷凯 / 任务 86 执行代理
 - 分支 `feat/task86-external-session-resume-20270102`
 - 基线 `origin/main` `b9565324edeb0d74ee9b6d7c451d3aef322a1090`（任务 85 / PR #269 合入后）
-- 状态 上一纯枚举切片 head `a41aaba3b450c6d1252fc4f923a78c80976d469c` 的精确 Project quality run `53267319115` 已通过；当前 Tauri 只读接线已实现，待新精确 head CI；Claude/前端/preflight/恢复仍未实现。测试仅在设计/CI 层验证，未运行本地测试、构建、lint、格式、类型检查或 `git diff --check`，未发布。Windows reparse 分支已实现，但当前测试只实际覆盖 Unix symlink；真实 Windows junction/reparse 夹具仍待后续原生验证。
-- 本阶段修改范围 仅新增本文件并更新 `docs/tasks.md` 中任务 85 状态与任务 86 登记。产品代码、测试和 README/PRD 不在本阶段修改。
+- 状态 上一后端只读接线 head `6d6a7e038fdf1e9037163fd3dc1b32fec7c9bce5` 的精确 Project quality run `53269287555` 已通过；当前 Claude Code 路径项元数据只读发现与双 provider collection 已实现，待新精确 head CI；前端/preflight/恢复仍未实现。测试仅在设计/CI 层验证，未运行本地测试、构建、lint、格式、类型检查或 `git diff --check`，未发布。Windows reparse 分支已实现，但当前测试只实际覆盖 Unix symlink；真实 Windows junction/reparse 夹具仍待后续原生验证。
+- Claude 只读边界 仅读取受信任根与已登记项目映射目录的直接目录项和 stat 元数据，即只读文件系统元数据；未打开或解析 transcript、sessions-index.json 或 history.jsonl；Claude 记录无可靠 `startedAtMs`/`updatedAtMs`；编码项目目录名超过 200 字符固定返回 `projectPathUnsupported`；Claude JSONL 内部格式未来变化仍待真实 Claude Code 2.1.358 验证。
+- 当前实现范围 仅后端只读历史发现、无参数 Tauri command、对应测试与本任务交接/状态文档；前端、preflight、恢复与 README 未修改。
 - 共享资源 无生产数据、真实 CLI 账号、凭据、外部终端或发布资源占用。未经用户显式确认，不写任何外部状态，不启动恢复进程。
 
 ## 产品目标

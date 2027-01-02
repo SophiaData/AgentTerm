@@ -7,11 +7,14 @@ use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
 
 use self::ExternalSessionHistoryUnavailableReason::{
-    Conflict, InvalidMetadata, LimitExceeded, LinkOrReparse, ProjectRegistryUnavailable,
-    RootInvalid, RootMissing, RootUnreadable,
+    Conflict, InvalidMetadata, LimitExceeded, LinkOrReparse, ProjectPathUnsupported,
+    ProjectRegistryUnavailable, RootInvalid, RootMissing, RootUnreadable,
 };
-use super::cli_history::{CliSessionStores, normalize_comparable_path, parse_rfc3339_ms};
+use super::cli_history::{
+    CliSessionStores, encode_claude_project_dir, normalize_comparable_path, parse_rfc3339_ms,
+};
 use crate::projects::ProjectStore;
+use crate::session_history::is_valid_uuid;
 
 const MIN_SESSION_ID_BYTES: usize = 8;
 const MAX_SESSION_ID_BYTES: usize = 128;
@@ -20,11 +23,13 @@ const MAX_RECURSION_DEPTH: usize = 4;
 const MAX_FILES: usize = 256;
 const MAX_FIRST_LINE_BYTES: usize = 16 * 1024;
 const MAX_CANDIDATES: usize = 128;
+const MAX_CLAUDE_PROJECT_DIR_BYTES: usize = 200;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ExternalSessionHistoryProvider {
     Codex,
+    Claude,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -40,6 +45,7 @@ pub enum ExternalSessionHistoryUnavailableReason {
     RootUnreadable,
     RootInvalid,
     ProjectRegistryUnavailable,
+    ProjectPathUnsupported,
     InvalidMetadata,
     LimitExceeded,
     LinkOrReparse,
@@ -52,7 +58,7 @@ pub struct ExternalSessionHistoryRecord {
     pub provider: ExternalSessionHistoryProvider,
     pub canonical_project_path: String,
     pub session_id: String,
-    pub started_at_ms: u64,
+    pub started_at_ms: Option<u64>,
     pub updated_at_ms: Option<u64>,
     pub history_state: ExternalSessionHistoryState,
 }
@@ -87,6 +93,11 @@ struct HistoryLimits {
 struct HistoryAccess<'a> {
     read_dir: &'a dyn Fn(&Path) -> io::Result<fs::ReadDir>,
     open_read_no_follow: &'a dyn Fn(&Path) -> io::Result<File>,
+}
+
+#[derive(Clone, Copy)]
+struct ClaudeHistoryAccess<'a> {
+    read_dir: &'a dyn Fn(&Path) -> io::Result<fs::ReadDir>,
 }
 
 const DEFAULT_LIMITS: HistoryLimits = HistoryLimits {
@@ -192,37 +203,100 @@ fn build_external_session_history(
     stores: &CliSessionStores,
     list_projects: impl FnOnce(&ProjectStore) -> Result<Vec<crate::projects::Project>, String>,
 ) -> ExternalSessionHistoryCollection {
-    let Some(root) = stores.codex_sessions_dir.as_deref() else {
-        return ExternalSessionHistoryCollection {
-            snapshots: vec![unavailable_codex_snapshot(RootMissing)],
-        };
-    };
-    let registered = list_projects(project_store);
-    let snapshots = match registered {
-        Ok(projects) => {
-            let paths = projects
+    let needs_registry =
+        stores.codex_sessions_dir.is_some() || stores.claude_projects_dir.is_some();
+    let registry_paths: Option<Result<Vec<PathBuf>, String>> = if needs_registry {
+        let registered = list_projects(project_store);
+        Some(registered.map(|projects| {
+            projects
                 .into_iter()
                 .map(|project| PathBuf::from(project.path))
-                .collect::<Vec<_>>();
-            vec![discover_codex_session_history(root, &paths)]
-        }
-        Err(_) => vec![unavailable_codex_snapshot(ProjectRegistryUnavailable)],
+                .collect()
+        }))
+    } else {
+        None
     };
-    ExternalSessionHistoryCollection { snapshots }
+    let codex_snapshot = match stores.codex_sessions_dir.as_deref() {
+        None => unavailable_snapshot(ExternalSessionHistoryProvider::Codex, RootMissing),
+        Some(root) => match registry_paths.as_ref() {
+            Some(Ok(paths)) => discover_codex_session_history(root, paths),
+            Some(Err(_)) => unavailable_snapshot(
+                ExternalSessionHistoryProvider::Codex,
+                ProjectRegistryUnavailable,
+            ),
+            None => unreachable!("a present Codex root always requests registered projects"),
+        },
+    };
+    let claude_snapshot = match stores.claude_projects_dir.as_deref() {
+        None => unavailable_snapshot(ExternalSessionHistoryProvider::Claude, RootMissing),
+        Some(root) => match registry_paths.as_ref() {
+            Some(Ok(paths)) => discover_claude_session_history(root, paths),
+            Some(Err(_)) => unavailable_snapshot(
+                ExternalSessionHistoryProvider::Claude,
+                ProjectRegistryUnavailable,
+            ),
+            None => unreachable!("a present Claude root always requests registered projects"),
+        },
+    };
+    ExternalSessionHistoryCollection {
+        snapshots: vec![codex_snapshot, claude_snapshot],
+    }
 }
 
-fn unavailable_codex_snapshot(
+fn unavailable_snapshot(
+    provider: ExternalSessionHistoryProvider,
     reason: ExternalSessionHistoryUnavailableReason,
 ) -> ExternalSessionHistorySnapshot {
-    let revision = revision_for(false, Some(reason), &[], &[]);
+    let revision = revision_for(provider, false, Some(reason), None, &[], &[]);
     ExternalSessionHistorySnapshot {
-        provider: ExternalSessionHistoryProvider::Codex,
+        provider,
         available: false,
         unavailable_reason: Some(reason),
         revision,
         history_state: ExternalSessionHistoryState::HistoricalMetadata,
         records: Vec::new(),
     }
+}
+
+pub(crate) fn discover_claude_session_history(
+    claude_projects_dir: &Path,
+    registered_project_paths: &[PathBuf],
+) -> ExternalSessionHistorySnapshot {
+    discover_claude_session_history_with_limits(
+        claude_projects_dir,
+        registered_project_paths,
+        DEFAULT_LIMITS,
+    )
+}
+
+fn discover_claude_session_history_with_limits(
+    claude_projects_dir: &Path,
+    registered_project_paths: &[PathBuf],
+    limits: HistoryLimits,
+) -> ExternalSessionHistorySnapshot {
+    let access = claude_history_access();
+    discover_claude_session_history_with_limits_and_access(
+        claude_projects_dir,
+        registered_project_paths,
+        limits,
+        &access,
+    )
+}
+
+fn discover_claude_session_history_with_limits_and_access(
+    claude_projects_dir: &Path,
+    registered_project_paths: &[PathBuf],
+    limits: HistoryLimits,
+    access: &ClaudeHistoryAccess<'_>,
+) -> ExternalSessionHistorySnapshot {
+    let result = (|| -> Result<_, ExternalSessionHistoryUnavailableReason> {
+        let root = validate_sessions_root(claude_projects_dir, &limits)?;
+        let projects = build_registered_projects(registered_project_paths, &limits)?;
+        let mappings = build_claude_project_mappings(projects)?;
+        let collected = collect_claude_history(&root, &mappings, &limits, access)?;
+        Ok((collected, mappings))
+    })();
+    finalize_claude_snapshot(result)
 }
 
 fn discover_codex_session_history_with_limits(
@@ -248,6 +322,7 @@ fn discover_codex_session_history_with_limits_and_access(
     let result = (|| -> Result<_, ExternalSessionHistoryUnavailableReason> {
         let root = validate_sessions_root(codex_sessions_dir, &limits)?;
         let registered_projects = build_registered_projects(registered_project_paths, &limits)?;
+        let registered_projects = codex_registered_project_map(registered_projects);
         let candidates = collect_rollout_candidates(&root, &limits, access)?;
         collect_records(&candidates, &registered_projects, &limits, access)
     })();
@@ -292,11 +367,24 @@ fn validate_sessions_root(
     Ok(canonical)
 }
 
+struct RegisteredProject {
+    canonical_path: String,
+    normalized_path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ClaudeProjectMapping {
+    encoded_project_dir: String,
+    canonical_project_path: String,
+}
+
 fn build_registered_projects(
     registered_project_paths: &[PathBuf],
     limits: &HistoryLimits,
-) -> Result<BTreeMap<String, String>, ExternalSessionHistoryUnavailableReason> {
-    let mut projects = BTreeMap::new();
+) -> Result<Vec<RegisteredProject>, ExternalSessionHistoryUnavailableReason> {
+    let mut projects = Vec::with_capacity(registered_project_paths.len());
+    let mut seen = BTreeSet::new();
     for path in registered_project_paths {
         validate_path_text(path, limits)?;
         if !path.is_absolute() || has_relative_components(path) {
@@ -316,12 +404,177 @@ fn build_registered_projects(
         };
         let normalized = normalize_comparable_path(text);
         validate_normalized_project_path(&normalized, limits)?;
-        if projects.contains_key(&normalized) {
+        if !seen.insert(normalized.clone()) {
             return Err(Conflict);
         }
-        projects.insert(normalized.clone(), normalized);
+        projects.push(RegisteredProject {
+            canonical_path: text.to_string(),
+            normalized_path: normalized,
+        });
     }
     Ok(projects)
+}
+
+fn codex_registered_project_map(
+    projects: Vec<RegisteredProject>,
+) -> BTreeMap<String, String> {
+    projects
+        .into_iter()
+        .map(|project| {
+            let normalized = project.normalized_path;
+            (normalized.clone(), normalized)
+        })
+        .collect()
+}
+
+fn build_claude_project_mappings(
+    mut projects: Vec<RegisteredProject>,
+) -> Result<Vec<ClaudeProjectMapping>, ExternalSessionHistoryUnavailableReason> {
+    projects.sort_by(|left, right| {
+        left.normalized_path
+            .cmp(&right.normalized_path)
+            .then_with(|| left.canonical_path.cmp(&right.canonical_path))
+    });
+    let mut mappings = BTreeMap::new();
+    for project in projects {
+        let encoded_project_dir = encode_claude_project_dir(&project.canonical_path);
+        if encoded_project_dir.is_empty()
+            || encoded_project_dir.len() > MAX_CLAUDE_PROJECT_DIR_BYTES
+        {
+            return Err(ProjectPathUnsupported);
+        }
+        let collision_key = if cfg!(windows) {
+            encoded_project_dir.to_ascii_lowercase()
+        } else {
+            encoded_project_dir.clone()
+        };
+        let mapping = ClaudeProjectMapping {
+            encoded_project_dir,
+            canonical_project_path: project.normalized_path,
+        };
+        if mappings.insert(collision_key, mapping).is_some() {
+            return Err(Conflict);
+        }
+    }
+    let mut mappings = mappings.into_values().collect::<Vec<_>>();
+    mappings.sort_by(|left, right| {
+        left.canonical_project_path
+            .cmp(&right.canonical_project_path)
+            .then_with(|| left.encoded_project_dir.cmp(&right.encoded_project_dir))
+    });
+    Ok(mappings)
+}
+
+fn collect_claude_history(
+    root: &Path,
+    mappings: &[ClaudeProjectMapping],
+    limits: &HistoryLimits,
+    access: &ClaudeHistoryAccess<'_>,
+) -> Result<CollectedClaudeHistory, ExternalSessionHistoryUnavailableReason> {
+    let mut files_seen = 0_usize;
+    let mut seen_session_ids = BTreeSet::new();
+    let mut records = Vec::new();
+    let mut revision_entries = Vec::new();
+    for mapping in mappings {
+        let project_dir = root.join(&mapping.encoded_project_dir);
+        validate_contained_path(root, &project_dir, limits)?;
+        let project_metadata = fs::symlink_metadata(&project_dir).map_err(|_| RootUnreadable)?;
+        if is_symlink_or_reparse(&project_metadata) {
+            return Err(LinkOrReparse);
+        }
+        if !project_metadata.is_dir() {
+            return Err(RootInvalid);
+        }
+        let read_dir = (access.read_dir)(&project_dir).map_err(|_| RootUnreadable)?;
+        let mut entries = Vec::new();
+        for entry in read_dir {
+            entries.push(entry.map_err(|_| RootUnreadable)?);
+        }
+        entries.sort_by_key(|entry| entry.file_name());
+        for entry in entries {
+            let path = entry.path();
+            validate_contained_path(root, &path, limits)?;
+            let metadata = fs::symlink_metadata(&path).map_err(|_| RootUnreadable)?;
+            if is_symlink_or_reparse(&metadata) {
+                return Err(LinkOrReparse);
+            }
+            let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+                return Err(InvalidMetadata);
+            };
+            if metadata.is_dir() {
+                if !is_valid_uuid(name) {
+                    return Err(InvalidMetadata);
+                }
+                continue;
+            }
+            if !metadata.is_file() {
+                return Err(InvalidMetadata);
+            }
+            files_seen = files_seen.saturating_add(1);
+            if files_seen > limits.max_files {
+                return Err(LimitExceeded);
+            }
+            let Some(session_id) = claude_jsonl_session_id(name)? else {
+                continue;
+            };
+            if metadata.len() == 0 {
+                continue;
+            }
+            if revision_entries.len() >= limits.max_candidates {
+                return Err(LimitExceeded);
+            }
+            if !seen_session_ids.insert(session_id.to_ascii_lowercase()) {
+                return Err(Conflict);
+            }
+            let canonical_project_path = mapping.canonical_project_path.clone();
+            revision_entries.push(RevisionEntry {
+                session_id: session_id.to_string(),
+                normalized_cwd: canonical_project_path.clone(),
+                started_at_ms: None,
+            });
+            records.push(ExternalSessionHistoryRecord {
+                provider: ExternalSessionHistoryProvider::Claude,
+                canonical_project_path,
+                session_id: session_id.to_string(),
+                started_at_ms: None,
+                updated_at_ms: None,
+                history_state: ExternalSessionHistoryState::HistoricalMetadata,
+            });
+        }
+    }
+    records.sort_by(|left, right| {
+        left.canonical_project_path
+            .cmp(&right.canonical_project_path)
+            .then_with(|| left.session_id.cmp(&right.session_id))
+    });
+    revision_entries.sort_by(|left, right| {
+        left.session_id
+            .cmp(&right.session_id)
+            .then_with(|| left.normalized_cwd.cmp(&right.normalized_cwd))
+            .then_with(|| left.started_at_ms.cmp(&right.started_at_ms))
+    });
+    Ok(CollectedClaudeHistory {
+        records,
+        revision_entries,
+    })
+}
+
+fn claude_jsonl_session_id(
+    name: &str,
+) -> Result<Option<&str>, ExternalSessionHistoryUnavailableReason> {
+    let Some(suffix) = name.get(name.len().saturating_sub(6)..) else {
+        return Ok(None);
+    };
+    if !suffix.eq_ignore_ascii_case(".jsonl") {
+        return Ok(None);
+    }
+    let Some(session_id) = name.strip_suffix(".jsonl") else {
+        return Err(InvalidMetadata);
+    };
+    if !is_valid_uuid(session_id) {
+        return Err(InvalidMetadata);
+    }
+    Ok(Some(session_id))
 }
 
 fn collect_rollout_candidates(
@@ -406,7 +659,7 @@ fn collect_records(
         revision_entries.push(RevisionEntry {
             session_id: session_id.clone(),
             normalized_cwd,
-            started_at_ms,
+            started_at_ms: Some(started_at_ms),
         });
         let Some(canonical_project_path) = recorded_project else {
             continue;
@@ -415,7 +668,7 @@ fn collect_records(
             provider: ExternalSessionHistoryProvider::Codex,
             canonical_project_path,
             session_id,
-            started_at_ms,
+            started_at_ms: Some(started_at_ms),
             updated_at_ms: None,
             history_state: ExternalSessionHistoryState::HistoricalMetadata,
         });
@@ -505,6 +758,12 @@ fn history_access() -> HistoryAccess<'static> {
     HistoryAccess {
         read_dir: &read_directory,
         open_read_no_follow: &open_read_no_follow,
+    }
+}
+
+fn claude_history_access() -> ClaudeHistoryAccess<'static> {
+    ClaudeHistoryAccess {
+        read_dir: &read_directory,
     }
 }
 
@@ -623,12 +882,17 @@ struct CollectedHistory {
     revision_entries: Vec<RevisionEntry>,
 }
 
+struct CollectedClaudeHistory {
+    records: Vec<ExternalSessionHistoryRecord>,
+    revision_entries: Vec<RevisionEntry>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct RevisionEntry {
     session_id: String,
     normalized_cwd: String,
-    started_at_ms: u64,
+    started_at_ms: Option<u64>,
 }
 
 fn finalize_snapshot(
@@ -638,7 +902,14 @@ fn finalize_snapshot(
         Ok(collected) => (true, None, collected.records, collected.revision_entries),
         Err(reason) => (false, Some(reason), Vec::new(), Vec::new()),
     };
-    let revision = revision_for(available, unavailable_reason, &revision_entries, &records);
+    let revision = revision_for(
+        ExternalSessionHistoryProvider::Codex,
+        available,
+        unavailable_reason,
+        None,
+        &revision_entries,
+        &records,
+    );
     ExternalSessionHistorySnapshot {
         provider: ExternalSessionHistoryProvider::Codex,
         available,
@@ -649,6 +920,35 @@ fn finalize_snapshot(
     }
 }
 
+fn finalize_claude_snapshot(
+    result: Result<
+        (CollectedClaudeHistory, Vec<ClaudeProjectMapping>),
+        ExternalSessionHistoryUnavailableReason,
+    >,
+) -> ExternalSessionHistorySnapshot {
+    match result {
+        Ok((collected, project_mappings)) => {
+            let revision = revision_for(
+                ExternalSessionHistoryProvider::Claude,
+                true,
+                None,
+                Some(&project_mappings),
+                &collected.revision_entries,
+                &collected.records,
+            );
+            ExternalSessionHistorySnapshot {
+                provider: ExternalSessionHistoryProvider::Claude,
+                available: true,
+                unavailable_reason: None,
+                revision,
+                history_state: ExternalSessionHistoryState::HistoricalMetadata,
+                records: collected.records,
+            }
+        }
+        Err(reason) => unavailable_snapshot(ExternalSessionHistoryProvider::Claude, reason),
+    }
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct RevisionMaterial<'a> {
@@ -656,21 +956,26 @@ struct RevisionMaterial<'a> {
     history_state: ExternalSessionHistoryState,
     available: bool,
     unavailable_reason: Option<ExternalSessionHistoryUnavailableReason>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    projects: Option<&'a [ClaudeProjectMapping]>,
     candidates: &'a [RevisionEntry],
     records: &'a [ExternalSessionHistoryRecord],
 }
 
 fn revision_for(
+    provider: ExternalSessionHistoryProvider,
     available: bool,
     unavailable_reason: Option<ExternalSessionHistoryUnavailableReason>,
+    projects: Option<&[ClaudeProjectMapping]>,
     candidates: &[RevisionEntry],
     records: &[ExternalSessionHistoryRecord],
 ) -> String {
     let material = RevisionMaterial {
-        provider: ExternalSessionHistoryProvider::Codex,
+        provider,
         history_state: ExternalSessionHistoryState::HistoricalMetadata,
         available,
         unavailable_reason,
+        projects,
         candidates,
         records,
     };
@@ -690,6 +995,9 @@ mod tests {
 
     const VALID_ID: &str = "codex-1234";
     const VALID_ID_2: &str = "codex-5678";
+    const CLAUDE_ID: &str = "11111111-1111-4111-8111-111111111111";
+    const CLAUDE_ID_2: &str = "22222222-2222-4222-8222-222222222222";
+    const CLAUDE_ID_3: &str = "33333333-3333-4333-8333-333333333333";
     const VALID_TIMESTAMP: &str = "2026-11-27T03:00:04.000Z";
     const VALID_MS: u64 = 1795748404000;
     static TEST_TEMP_SEQ: AtomicUsize = AtomicUsize::new(0);
@@ -721,6 +1029,12 @@ mod tests {
 
         fn sessions(&self) -> PathBuf {
             let path = self.0.join("sessions");
+            fs::create_dir_all(&path).unwrap();
+            path
+        }
+
+        fn claude_projects(&self) -> PathBuf {
+            let path = self.0.join("claude-projects");
             fs::create_dir_all(&path).unwrap();
             path
         }
@@ -771,6 +1085,23 @@ mod tests {
         path
     }
 
+    fn encoded_claude_project_dir(project: &Path) -> String {
+        let canonical = fs::canonicalize(project).unwrap();
+        encode_claude_project_dir(canonical.to_str().unwrap())
+    }
+
+    fn claude_project_dir(root: &Path, project: &Path) -> PathBuf {
+        root.join(encoded_claude_project_dir(project))
+    }
+
+    fn write_claude_entry(root: &Path, project: &Path, name: &str, content: &[u8]) -> PathBuf {
+        let directory = claude_project_dir(root, project);
+        fs::create_dir_all(&directory).unwrap();
+        let path = directory.join(name);
+        fs::write(&path, content).unwrap();
+        path
+    }
+
     fn tree_snapshot(root: &Path) -> Vec<(PathBuf, bool, Vec<u8>, Option<SystemTime>)> {
         let mut snapshot = Vec::new();
         let mut stack = vec![root.to_path_buf()];
@@ -808,7 +1139,15 @@ mod tests {
         snapshot: &ExternalSessionHistorySnapshot,
         reason: ExternalSessionHistoryUnavailableReason,
     ) {
-        assert_eq!(snapshot.provider, ExternalSessionHistoryProvider::Codex);
+        assert_unavailable_for(snapshot, ExternalSessionHistoryProvider::Codex, reason);
+    }
+
+    fn assert_unavailable_for(
+        snapshot: &ExternalSessionHistorySnapshot,
+        provider: ExternalSessionHistoryProvider,
+        reason: ExternalSessionHistoryUnavailableReason,
+    ) {
+        assert_eq!(snapshot.provider, provider);
         assert_eq!(
             snapshot.history_state,
             ExternalSessionHistoryState::HistoricalMetadata
@@ -817,6 +1156,17 @@ mod tests {
         assert_eq!(snapshot.unavailable_reason, Some(reason));
         assert!(snapshot.records.is_empty());
         assert_sha256_hex(&snapshot.revision);
+    }
+
+    fn snapshot_for_provider(
+        collection: &ExternalSessionHistoryCollection,
+        provider: ExternalSessionHistoryProvider,
+    ) -> &ExternalSessionHistorySnapshot {
+        collection
+            .snapshots
+            .iter()
+            .find(|snapshot| snapshot.provider == provider)
+            .unwrap()
     }
 
     fn meta_line_from_value(payload: Value) -> String {
@@ -885,7 +1235,7 @@ mod tests {
         assert_eq!(actual_paths, expected_paths);
         for record in &snapshot.records {
             assert_eq!(record.provider, ExternalSessionHistoryProvider::Codex);
-            assert_eq!(record.started_at_ms, VALID_MS);
+            assert_eq!(record.started_at_ms, Some(VALID_MS));
             assert_eq!(record.updated_at_ms, None);
             assert_eq!(
                 record.history_state,
@@ -1233,13 +1583,15 @@ mod tests {
             build_external_session_history(&project_store, &stores, ProjectStore::list);
         let after = tree_snapshot(fixture.path());
         assert_eq!(before, after);
-        assert_eq!(collection.snapshots.len(), 1);
-        let snapshot = &collection.snapshots[0];
+        assert_eq!(collection.snapshots.len(), 2);
+        let snapshot = snapshot_for_provider(&collection, ExternalSessionHistoryProvider::Codex);
         assert!(snapshot.available);
         assert_eq!(snapshot.unavailable_reason, None);
         assert_eq!(snapshot.records.len(), 1);
         assert_eq!(snapshot.records[0].session_id, VALID_ID);
         assert_eq!(snapshot.records[0].canonical_project_path, expected_path);
+        let claude = snapshot_for_provider(&collection, ExternalSessionHistoryProvider::Claude);
+        assert_unavailable_for(claude, ExternalSessionHistoryProvider::Claude, RootMissing);
         let serialized = serde_json::to_string(&collection).unwrap();
         assert!(!serialized.contains("unregistered"));
         assert!(!serialized.contains("UNREGISTERED_BODY_SENTINEL"));
@@ -1261,12 +1613,21 @@ mod tests {
                 panic!("registry must not be read when the trusted root is absent")
             },
         );
-        assert_eq!(missing.snapshots.len(), 1);
-        let missing_snapshot = &missing.snapshots[0];
-        assert_unavailable(missing_snapshot, RootMissing);
+        assert_eq!(missing.snapshots.len(), 2);
+        assert_unavailable_for(
+            snapshot_for_provider(&missing, ExternalSessionHistoryProvider::Codex),
+            ExternalSessionHistoryProvider::Codex,
+            RootMissing,
+        );
+        assert_unavailable_for(
+            snapshot_for_provider(&missing, ExternalSessionHistoryProvider::Claude),
+            ExternalSessionHistoryProvider::Claude,
+            RootMissing,
+        );
 
         let stores = CliSessionStores {
             codex_sessions_dir: Some(fixture.sessions()),
+            claude_projects_dir: Some(fixture.claude_projects()),
             ..Default::default()
         };
         let before = tree_snapshot(fixture.path());
@@ -1275,9 +1636,17 @@ mod tests {
         });
         let after = tree_snapshot(fixture.path());
         assert_eq!(before, after);
-        assert_eq!(registry_error.snapshots.len(), 1);
-        let snapshot = &registry_error.snapshots[0];
-        assert_unavailable(snapshot, ProjectRegistryUnavailable);
+        assert_eq!(registry_error.snapshots.len(), 2);
+        assert_unavailable_for(
+            snapshot_for_provider(&registry_error, ExternalSessionHistoryProvider::Codex),
+            ExternalSessionHistoryProvider::Codex,
+            ProjectRegistryUnavailable,
+        );
+        assert_unavailable_for(
+            snapshot_for_provider(&registry_error, ExternalSessionHistoryProvider::Claude),
+            ExternalSessionHistoryProvider::Claude,
+            ProjectRegistryUnavailable,
+        );
         let serialized = serde_json::to_string(&registry_error).unwrap();
         assert!(!serialized.contains("internal registry path"));
         assert!(!serialized.contains("registry-error"));
@@ -1470,5 +1839,519 @@ mod tests {
             &discover_codex_session_history(&sessions, &[project]),
             LinkOrReparse,
         );
+    }
+
+    #[test]
+    fn claude_enumerates_only_registered_direct_metadata_without_reading_content() {
+        let fixture = TempDir::new("claude-normal");
+        let root = fixture.claude_projects();
+        let alpha = fixture.project("alpha");
+        let zeta = fixture.project("zeta");
+        let unregistered = fixture.project("unregistered");
+        let alpha_dir = claude_project_dir(&root, &alpha);
+
+        write_claude_entry(
+            &root,
+            &alpha,
+            &format!("{CLAUDE_ID}.jsonl"),
+            b"not-json\nBODY_SENTINEL\nSECOND_LINE_SENTINEL",
+        );
+        write_claude_entry(&root, &alpha, &format!("{CLAUDE_ID_2}.jsonl"), b"");
+        write_claude_entry(
+            &root,
+            &alpha,
+            &format!("{CLAUDE_ID_3}.jsonl"),
+            &[0xff, 0x00, b'X'],
+        );
+        fs::write(
+            alpha_dir.join("sessions-index.json"),
+            "SESSIONS_INDEX_SENTINEL",
+        )
+        .unwrap();
+        let nested_session_dir = alpha_dir.join("44444444-4444-4444-8444-444444444444");
+        fs::create_dir_all(&nested_session_dir).unwrap();
+        fs::write(
+            nested_session_dir.join("nested.jsonl"),
+            "NESTED_SESSION_SENTINEL",
+        )
+        .unwrap();
+
+        let zeta_id = "55555555-5555-4555-8555-555555555555";
+        write_claude_entry(
+            &root,
+            &zeta,
+            &format!("{zeta_id}.jsonl"),
+            b"ZETA_BODY_SENTINEL",
+        );
+        let hidden_id = "66666666-6666-4666-8666-666666666666";
+        write_claude_entry(
+            &root,
+            &unregistered,
+            &format!("{hidden_id}.jsonl"),
+            b"UNREGISTERED_CLAUDE_SENTINEL",
+        );
+
+        let registered = [zeta.clone(), alpha.clone()];
+        let before = tree_snapshot(fixture.path());
+        let snapshot = discover_claude_session_history(&root, &registered);
+        let after = tree_snapshot(fixture.path());
+        assert_eq!(before, after);
+        assert_eq!(
+            snapshot,
+            discover_claude_session_history(&root, &registered)
+        );
+        assert_eq!(snapshot.provider, ExternalSessionHistoryProvider::Claude);
+        assert_eq!(
+            snapshot.history_state,
+            ExternalSessionHistoryState::HistoricalMetadata
+        );
+        assert!(snapshot.available);
+        assert_eq!(snapshot.unavailable_reason, None);
+        assert_eq!(snapshot.records.len(), 3);
+        assert_sha256_hex(&snapshot.revision);
+
+        let expected_alpha =
+            normalize_comparable_path(fs::canonicalize(&alpha).unwrap().to_str().unwrap());
+        let expected_zeta =
+            normalize_comparable_path(fs::canonicalize(&zeta).unwrap().to_str().unwrap());
+        let mut expected_paths = vec![
+            expected_alpha.clone(),
+            expected_alpha.clone(),
+            expected_zeta.clone(),
+        ];
+        expected_paths.sort();
+        let actual_paths = snapshot
+            .records
+            .iter()
+            .map(|record| record.canonical_project_path.clone())
+            .collect::<Vec<_>>();
+        assert_eq!(actual_paths, expected_paths);
+        let session_ids = snapshot
+            .records
+            .iter()
+            .map(|record| record.session_id.as_str())
+            .collect::<BTreeSet<_>>();
+        assert_eq!(
+            session_ids,
+            BTreeSet::from([CLAUDE_ID, CLAUDE_ID_3, zeta_id])
+        );
+        for record in &snapshot.records {
+            assert_eq!(record.provider, ExternalSessionHistoryProvider::Claude);
+            assert_eq!(record.started_at_ms, None);
+            assert_eq!(record.updated_at_ms, None);
+            assert_eq!(
+                record.history_state,
+                ExternalSessionHistoryState::HistoricalMetadata
+            );
+        }
+
+        let serialized = serde_json::to_string(&snapshot).unwrap();
+        let debug = format!("{snapshot:?}");
+        for sentinel in [
+            "BODY_SENTINEL",
+            "SECOND_LINE_SENTINEL",
+            "SESSIONS_INDEX_SENTINEL",
+            "NESTED_SESSION_SENTINEL",
+            "ZETA_BODY_SENTINEL",
+            "UNREGISTERED_CLAUDE_SENTINEL",
+        ] {
+            assert!(!serialized.contains(sentinel));
+            assert!(!debug.contains(sentinel));
+        }
+        assert!(serialized.contains("\"provider\":\"claude\""));
+        assert!(serialized.contains("\"historyState\":\"historicalMetadata\""));
+        assert!(serialized.contains("\"startedAtMs\":null"));
+        assert!(serialized.contains("\"updatedAtMs\":null"));
+        assert!(!serialized.contains(hidden_id));
+        assert!(!serialized.contains(CLAUDE_ID_2));
+    }
+
+    #[test]
+    fn claude_rejects_invalid_jsonl_names_but_ignores_empty_and_normal_files() {
+        let fixture = TempDir::new("claude-names");
+        let root = fixture.claude_projects();
+        let project = fixture.project("project");
+        let project_dir = claude_project_dir(&root, &project);
+        fs::create_dir_all(&project_dir).unwrap();
+
+        for invalid_name in [
+            "not-a-uuid.jsonl",
+            "AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA.JSONL",
+            "history.jsonl",
+            ".jsonl",
+        ] {
+            let path = project_dir.join(invalid_name);
+            fs::write(&path, b"INVALID_CLAUDE_SENTINEL").unwrap();
+            assert_unavailable_for(
+                &discover_claude_session_history(&root, std::slice::from_ref(&project)),
+                ExternalSessionHistoryProvider::Claude,
+                InvalidMetadata,
+            );
+            fs::remove_file(path).unwrap();
+        }
+
+        write_claude_entry(&root, &project, &format!("{CLAUDE_ID}.jsonl"), b"");
+        let empty = discover_claude_session_history(&root, std::slice::from_ref(&project));
+        assert!(empty.available);
+        assert!(empty.records.is_empty());
+
+        fs::write(project_dir.join("sessions-index.json"), "INDEX_SENTINEL").unwrap();
+        let with_index = discover_claude_session_history(&root, std::slice::from_ref(&project));
+        assert!(with_index.available);
+        assert!(with_index.records.is_empty());
+
+        let unexpected_dir = project_dir.join("notes");
+        fs::create_dir(&unexpected_dir).unwrap();
+        assert_unavailable_for(
+            &discover_claude_session_history(&root, &[project]),
+            ExternalSessionHistoryProvider::Claude,
+            InvalidMetadata,
+        );
+    }
+
+    #[test]
+    fn claude_conflicts_on_encoded_directory_collision_and_duplicate_uuid() {
+        let fixture = TempDir::new("claude-collision");
+        let root = fixture.claude_projects();
+        let underscore = fixture.project("foo_bar");
+        let hyphen = fixture.project("foo-bar");
+        let first_encoded = encoded_claude_project_dir(&underscore);
+        let second_encoded = encoded_claude_project_dir(&hyphen);
+        assert_eq!(first_encoded, second_encoded);
+        assert_unavailable_for(
+            &discover_claude_session_history(&root, &[underscore, hyphen]),
+            ExternalSessionHistoryProvider::Claude,
+            Conflict,
+        );
+
+        let fixture = TempDir::new("claude-duplicate");
+        let root = fixture.claude_projects();
+        let first = fixture.project("first");
+        let second = fixture.project("second");
+        write_claude_entry(
+            &root,
+            &first,
+            &format!("{CLAUDE_ID}.jsonl"),
+            b"FIRST_DUPLICATE_SENTINEL",
+        );
+        write_claude_entry(
+            &root,
+            &second,
+            &format!("{}.jsonl", CLAUDE_ID.to_ascii_uppercase()),
+            b"SECOND_DUPLICATE_SENTINEL",
+        );
+        assert_unavailable_for(
+            &discover_claude_session_history(&root, &[first, second]),
+            ExternalSessionHistoryProvider::Claude,
+            Conflict,
+        );
+    }
+
+    #[test]
+    fn claude_encoded_project_path_over_200_chars_is_unsupported() {
+        let fixture = TempDir::new("claude-long-path");
+        let root = fixture.claude_projects();
+        let mut project = fixture.project("long");
+        while encoded_claude_project_dir(&project).len() <= MAX_CLAUDE_PROJECT_DIR_BYTES {
+            project = project.join("a".repeat(64));
+            fs::create_dir(&project).unwrap();
+        }
+        assert!(encoded_claude_project_dir(&project).len() > MAX_CLAUDE_PROJECT_DIR_BYTES);
+        let snapshot = discover_claude_session_history(&root, &[project]);
+        assert_unavailable_for(
+            &snapshot,
+            ExternalSessionHistoryProvider::Claude,
+            ProjectPathUnsupported,
+        );
+        assert_eq!(
+            serde_json::to_string(&ProjectPathUnsupported).unwrap(),
+            "\"projectPathUnsupported\""
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn claude_rejects_root_project_and_candidate_links_and_type_errors() {
+        use std::os::unix::fs::symlink;
+
+        let fixture = TempDir::new("claude-links");
+        let root = fixture.claude_projects();
+        let project = fixture.project("project");
+        let root_link = fixture.path().join("claude-root-link");
+        symlink(&root, &root_link).unwrap();
+        assert_unavailable_for(
+            &discover_claude_session_history(&root_link, std::slice::from_ref(&project)),
+            ExternalSessionHistoryProvider::Claude,
+            LinkOrReparse,
+        );
+
+        let fixture = TempDir::new("claude-project-link");
+        let root = fixture.claude_projects();
+        let project = fixture.project("project");
+        let target = fixture.path().join("target");
+        fs::create_dir(&target).unwrap();
+        let project_dir = claude_project_dir(&root, &project);
+        symlink(&target, &project_dir).unwrap();
+        assert_unavailable_for(
+            &discover_claude_session_history(&root, &[project]),
+            ExternalSessionHistoryProvider::Claude,
+            LinkOrReparse,
+        );
+
+        let fixture = TempDir::new("claude-candidate-link");
+        let root = fixture.claude_projects();
+        let project = fixture.project("project");
+        let project_dir = claude_project_dir(&root, &project);
+        fs::create_dir_all(&project_dir).unwrap();
+        let target = fixture.path().join("outside.jsonl");
+        fs::write(&target, "OUTSIDE_SENTINEL").unwrap();
+        let candidate_link = project_dir.join(format!("{CLAUDE_ID}.jsonl"));
+        symlink(&target, &candidate_link).unwrap();
+        assert_unavailable_for(
+            &discover_claude_session_history(&root, &[project]),
+            ExternalSessionHistoryProvider::Claude,
+            LinkOrReparse,
+        );
+
+        let fixture = TempDir::new("claude-types");
+        let root = fixture.claude_projects();
+        let project = fixture.project("project");
+        let project_dir = claude_project_dir(&root, &project);
+        fs::write(&project_dir, b"not a directory").unwrap();
+        assert_unavailable_for(
+            &discover_claude_session_history(&root, &[project]),
+            ExternalSessionHistoryProvider::Claude,
+            RootInvalid,
+        );
+        let file_root = fixture.path().join("file-root");
+        fs::write(&file_root, b"not a directory").unwrap();
+        assert_unavailable_for(
+            &discover_claude_session_history(&file_root, &[]),
+            ExternalSessionHistoryProvider::Claude,
+            RootInvalid,
+        );
+        assert_unavailable_for(
+            &discover_claude_session_history(&fixture.path().join("missing"), &[]),
+            ExternalSessionHistoryProvider::Claude,
+            RootMissing,
+        );
+
+        let fixture = TempDir::new("claude-missing-project-dir");
+        let root = fixture.claude_projects();
+        let project = fixture.project("project");
+        assert_unavailable_for(
+            &discover_claude_session_history(&root, &[project]),
+            ExternalSessionHistoryProvider::Claude,
+            RootUnreadable,
+        );
+    }
+
+    #[test]
+    fn claude_read_failure_fails_closed_without_partial_records() {
+        let fixture = TempDir::new("claude-read-error");
+        let root = fixture.claude_projects();
+        let first = fixture.project("first");
+        let second = fixture.project("second");
+        write_claude_entry(
+            &root,
+            &first,
+            &format!("{CLAUDE_ID}.jsonl"),
+            b"FIRST_READ_ERROR_SENTINEL",
+        );
+        let denied_dir = claude_project_dir(&root, &second);
+        fs::create_dir_all(&denied_dir).unwrap();
+        let denied_name = denied_dir.file_name().unwrap().to_os_string();
+        let denied = |path: &Path| -> io::Result<fs::ReadDir> {
+            if path.file_name() == Some(denied_name.as_os_str()) {
+                Err(io::Error::from(io::ErrorKind::PermissionDenied))
+            } else {
+                read_directory(path)
+            }
+        };
+        let access = ClaudeHistoryAccess { read_dir: &denied };
+        let before = tree_snapshot(fixture.path());
+        let snapshot = discover_claude_session_history_with_limits_and_access(
+            &root,
+            &[first, second],
+            DEFAULT_LIMITS,
+            &access,
+        );
+        let after = tree_snapshot(fixture.path());
+        assert_eq!(before, after);
+        assert_unavailable_for(
+            &snapshot,
+            ExternalSessionHistoryProvider::Claude,
+            RootUnreadable,
+        );
+    }
+
+    #[test]
+    fn claude_total_file_and_candidate_limits_fail_closed() {
+        let fixture = TempDir::new("claude-file-limit");
+        let root = fixture.claude_projects();
+        let first = fixture.project("first");
+        let second = fixture.project("second");
+        write_claude_entry(
+            &root,
+            &first,
+            &format!("{CLAUDE_ID}.jsonl"),
+            b"LIMIT_SENTINEL",
+        );
+        let second_dir = claude_project_dir(&root, &second);
+        fs::create_dir_all(&second_dir).unwrap();
+        fs::write(
+            second_dir.join("sessions-index.json"),
+            "INDEX_LIMIT_SENTINEL",
+        )
+        .unwrap();
+        let snapshot = discover_claude_session_history_with_limits(
+            &root,
+            &[first, second],
+            HistoryLimits {
+                max_files: 1,
+                ..DEFAULT_LIMITS
+            },
+        );
+        assert_unavailable_for(
+            &snapshot,
+            ExternalSessionHistoryProvider::Claude,
+            LimitExceeded,
+        );
+
+        let fixture = TempDir::new("claude-candidate-limit");
+        let root = fixture.claude_projects();
+        let first = fixture.project("first");
+        let second = fixture.project("second");
+        write_claude_entry(
+            &root,
+            &first,
+            &format!("{CLAUDE_ID}.jsonl"),
+            b"CANDIDATE_ONE_SENTINEL",
+        );
+        write_claude_entry(
+            &root,
+            &second,
+            &format!("{CLAUDE_ID_2}.jsonl"),
+            b"CANDIDATE_TWO_SENTINEL",
+        );
+        let snapshot = discover_claude_session_history_with_limits(
+            &root,
+            &[first, second],
+            HistoryLimits {
+                max_candidates: 1,
+                ..DEFAULT_LIMITS
+            },
+        );
+        assert_unavailable_for(
+            &snapshot,
+            ExternalSessionHistoryProvider::Claude,
+            LimitExceeded,
+        );
+    }
+
+    #[test]
+    fn claude_revision_binds_project_mapping_and_candidates_not_content() {
+        let fixture = TempDir::new("claude-revision");
+        let root = fixture.claude_projects();
+        let alpha = fixture.project("alpha");
+        let beta = fixture.project("beta");
+        fs::create_dir_all(claude_project_dir(&root, &beta)).unwrap();
+        let first = write_claude_entry(
+            &root,
+            &alpha,
+            &format!("{CLAUDE_ID}.jsonl"),
+            b"FIRST_REVISION_SENTINEL",
+        );
+        let baseline = discover_claude_session_history(&root, std::slice::from_ref(&alpha));
+        assert!(baseline.available);
+        assert_eq!(baseline.records.len(), 1);
+        assert_eq!(baseline.records[0].started_at_ms, None);
+        assert_eq!(
+            baseline,
+            discover_claude_session_history(&root, std::slice::from_ref(&alpha))
+        );
+
+        fs::write(&first, b"CHANGED_REVISION_CONTENT_SENTINEL").unwrap();
+        let content_changed = discover_claude_session_history(&root, std::slice::from_ref(&alpha));
+        assert_eq!(content_changed.revision, baseline.revision);
+
+        write_claude_entry(&root, &alpha, &format!("{CLAUDE_ID_2}.jsonl"), b"");
+        let with_empty = discover_claude_session_history(&root, std::slice::from_ref(&alpha));
+        assert_eq!(with_empty.revision, baseline.revision);
+        fs::write(
+            claude_project_dir(&root, &alpha).join("sessions-index.json"),
+            "NORMAL_FILE_REVISION_SENTINEL",
+        )
+        .unwrap();
+        let with_index = discover_claude_session_history(&root, std::slice::from_ref(&alpha));
+        assert_eq!(with_index.revision, baseline.revision);
+
+        write_claude_entry(
+            &root,
+            &alpha,
+            &format!("{CLAUDE_ID_3}.jsonl"),
+            b"SECOND_CANDIDATE_SENTINEL",
+        );
+        let with_second = discover_claude_session_history(&root, std::slice::from_ref(&alpha));
+        assert_ne!(with_second.revision, baseline.revision);
+
+        let reverse = discover_claude_session_history(&root, &[beta.clone(), alpha.clone()]);
+        let forward = discover_claude_session_history(&root, &[alpha.clone(), beta.clone()]);
+        assert_eq!(reverse, forward);
+        assert_eq!(reverse.records, with_second.records);
+        assert_ne!(reverse.revision, with_second.revision);
+    }
+
+    #[test]
+    fn backend_binding_returns_claude_and_codex_snapshots() {
+        let fixture = TempDir::new("binding-both");
+        let sessions = fixture.sessions();
+        let claude_root = fixture.claude_projects();
+        let project = fixture.project("project");
+        write_rollout(
+            &sessions,
+            "rollout-registered.jsonl",
+            &meta_line(VALID_ID, &project, VALID_TIMESTAMP),
+            "CODEX_BODY_SENTINEL",
+        );
+        write_claude_entry(
+            &claude_root,
+            &project,
+            &format!("{CLAUDE_ID}.jsonl"),
+            b"CLAUDE_BODY_SENTINEL",
+        );
+        let stores = CliSessionStores {
+            claude_projects_dir: Some(claude_root.clone()),
+            codex_sessions_dir: Some(sessions.clone()),
+            ..Default::default()
+        };
+        let project_store = ProjectStore::default();
+        project_store.add(project.to_str().unwrap()).unwrap();
+        let before = tree_snapshot(fixture.path());
+        let collection =
+            build_external_session_history(&project_store, &stores, ProjectStore::list);
+        let after = tree_snapshot(fixture.path());
+        assert_eq!(before, after);
+        assert_eq!(collection.snapshots.len(), 2);
+        assert_eq!(
+            collection.snapshots[0].provider,
+            ExternalSessionHistoryProvider::Codex
+        );
+        assert_eq!(
+            collection.snapshots[1].provider,
+            ExternalSessionHistoryProvider::Claude
+        );
+        let codex = snapshot_for_provider(&collection, ExternalSessionHistoryProvider::Codex);
+        assert!(codex.available);
+        assert_eq!(codex.records.len(), 1);
+        assert_eq!(codex.records[0].started_at_ms, Some(VALID_MS));
+        let claude = snapshot_for_provider(&collection, ExternalSessionHistoryProvider::Claude);
+        assert!(claude.available);
+        assert_eq!(claude.records.len(), 1);
+        assert_eq!(claude.records[0].session_id, CLAUDE_ID);
+        assert_eq!(claude.records[0].started_at_ms, None);
+        let serialized = serde_json::to_string(&collection).unwrap();
+        assert!(!serialized.contains("CODEX_BODY_SENTINEL"));
+        assert!(!serialized.contains("CLAUDE_BODY_SENTINEL"));
     }
 }
