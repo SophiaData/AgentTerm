@@ -43,9 +43,18 @@ pub(crate) fn parse_codex_session_meta_first_line(
     if object.get("type").and_then(Value::as_str) != Some("session_meta") {
         return Err(InvalidMetadata);
     }
-    let payload = object.get("payload").and_then(Value::as_object).ok_or(InvalidMetadata)?;
-    let session_id = payload.get("id").and_then(Value::as_str).ok_or(InvalidMetadata)?;
-    let project_path = payload.get("cwd").and_then(Value::as_str).ok_or(InvalidMetadata)?;
+    let payload = object
+        .get("payload")
+        .and_then(Value::as_object)
+        .ok_or(InvalidMetadata)?;
+    let session_id = payload
+        .get("id")
+        .and_then(Value::as_str)
+        .ok_or(InvalidMetadata)?;
+    let project_path = payload
+        .get("cwd")
+        .and_then(Value::as_str)
+        .ok_or(InvalidMetadata)?;
     let timestamp = payload
         .get("timestamp")
         .and_then(Value::as_str)
@@ -54,7 +63,11 @@ pub(crate) fn parse_codex_session_meta_first_line(
     validate_session_id(session_id)?;
     validate_project_path(project_path)?;
     let started_at_ms = parse_rfc3339_ms(timestamp).ok_or(InvalidMetadata)?;
-    Ok((session_id.to_string(), project_path.to_string(), started_at_ms))
+    Ok((
+        session_id.to_string(),
+        project_path.to_string(),
+        started_at_ms,
+    ))
 }
 
 // Conservative temporary rule; re-check the CLI session ID contract before wiring.
@@ -62,9 +75,9 @@ fn validate_session_id(value: &str) -> Result<(), ExternalSessionHistoryUnavaila
     if !(MIN_SESSION_ID_BYTES..=MAX_SESSION_ID_BYTES).contains(&value.len()) {
         return Err(InvalidMetadata);
     }
-    let valid = value.bytes().all(|byte| {
-        byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-' | b':')
-    });
+    let valid = value
+        .bytes()
+        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-' | b':'));
     if !valid {
         return Err(InvalidMetadata);
     }
@@ -72,10 +85,7 @@ fn validate_session_id(value: &str) -> Result<(), ExternalSessionHistoryUnavaila
 }
 
 fn validate_project_path(value: &str) -> Result<(), ExternalSessionHistoryUnavailableReason> {
-    if value.is_empty()
-        || value.chars().any(char::is_control)
-        || !Path::new(value).is_absolute()
-    {
+    if value.is_empty() || value.chars().any(char::is_control) || !Path::new(value).is_absolute() {
         return Err(InvalidMetadata);
     }
     if value.len() > MAX_PROJECT_PATH_BYTES {
@@ -169,9 +179,8 @@ mod tests {
 
         let mut long_cwd = VALID_CWD.to_string();
         long_cwd.push_str(&"a".repeat(MAX_PROJECT_PATH_BYTES + 1 - long_cwd.len()));
-        let long_line = meta_line(
-            json!({"id": VALID_ID, "cwd": long_cwd, "timestamp": VALID_TIMESTAMP}),
-        );
+        let long_line =
+            meta_line(json!({"id": VALID_ID, "cwd": long_cwd, "timestamp": VALID_TIMESTAMP}));
         assert_eq!(
             parse_codex_session_meta_first_line(&long_line, 4096),
             Err(LimitExceeded)
