@@ -327,15 +327,17 @@ describe("ExternalSessionsDialog", () => {
       ["futureUnknownReason", "原因未确认"],
     ] as const;
     const collection = historyCollection();
-    collection.snapshots = reasons.map(([reason], index): HistorySnapshot => ({
-      provider: index % 2 === 0 ? "codex" : "claude",
-      available: false,
-      unavailableReason:
-        reason as unknown as HistorySnapshot["unavailableReason"],
-      revision: `reason-${index}`,
-      historyState: "historicalMetadata",
-      records: [],
-    }));
+    collection.snapshots = reasons.map(
+      ([reason], index): HistorySnapshot => ({
+        provider: index % 2 === 0 ? "codex" : "claude",
+        available: false,
+        unavailableReason:
+          reason as unknown as HistorySnapshot["unavailableReason"],
+        revision: `reason-${index}`,
+        historyState: "historicalMetadata",
+        records: [],
+      }),
+    );
     installInvokeRoutes({
       [LIVE_COMMAND]: [() => Promise.resolve(liveSnapshot())],
       [HISTORY_COMMAND]: [() => Promise.resolve(collection)],
