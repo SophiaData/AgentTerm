@@ -2904,6 +2904,11 @@ function Wait-ExternalHistoryCounts(
     if ($liveReady -and $managedReady) { return }
     Start-Sleep -Milliseconds 250
   } while ((Get-Date) -lt $deadline)
+  $liveSummary = @($liveCounts | Sort-Object -Unique) -join ','
+  $managedSummary = @($managedCounts | Sort-Object -Unique) -join ','
+  Write-Output (
+    "External history counts timeout: liveCounts=[$liveSummary] managedCounts=[$managedSummary]"
+  )
   throw 'External history counts did not match the expected managed external state'
 }
 

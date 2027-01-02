@@ -3,7 +3,7 @@
 - 负责人 高廷凯 / 任务 86 执行代理
 - 分支 `feat/task86-external-session-resume-20270102`
 - 基线 `origin/main` `b9565324edeb0d74ee9b6d7c451d3aef322a1090`（任务 85 / PR #269 合入后）
-- 状态 基于 head `35be8916e8ddc7350f6a6dc39867df2d1e58905b` 实现前端外部历史受控确认与正常 `launcher.start` 接线，待新精确 head CI；`start_session` 外部历史受控恢复入口与 external-verified reservation 的完整参数组合校验、本次只读 preflight、共享预占核心、受管状态重核和原恢复门禁复用均已接入；真实平台恢复验收、真实外部 CLI 并发竞态及接管仍未完成，未发布。README 保持既有只读边界说明，不宣称已发布 UI。测试仅在设计/CI 层验证，未运行本地测试、构建、lint、格式、类型检查或 `git diff --check`。Windows reparse 分支已实现，但当前测试只实际覆盖 Unix symlink；真实 Windows junction/reparse 夹具仍待后续原生验证。
+- 状态 基于 head `35be8916e8ddc7350f6a6dc39867df2d1e58905b` 实现前端外部历史受控确认与正常 `launcher.start` 接线，待新精确 head CI；`start_session` 外部历史受控恢复入口与 external-verified reservation 的完整参数组合校验、本次只读 preflight、共享预占核心、受管状态重核和原恢复门禁复用均已接入；真实平台恢复验收、真实外部 CLI 并发竞态及接管仍未完成，未发布。README 保持既有只读边界说明，不宣称已发布 UI。测试仅在设计/CI 层验证，未运行本地测试、构建、lint、格式、类型检查或 `git diff --check`。Windows reparse 分支已实现，但当前测试只实际覆盖 Unix symlink；真实 Windows junction/reparse 夹具仍待后续原生验证。真实 Codex 0.180.0 安装态探针生成了合法 rollout，但首行 `session_meta` 含较大的 `base_instructions`，超过旧 16 KiB 首行上限，因此当前将固定首行上限调整为 256 KiB；仍仅读取并限制第一行，不读取第二行或正文，未更新为安装态已通过。
 - Claude 只读边界 仅读取受信任根与已登记项目映射目录的直接目录项和 stat 元数据，即只读文件系统元数据；未打开或解析 transcript、sessions-index.json 或 history.jsonl；已登记项目对应的 Claude 映射目录不存在时按该项目无历史跳过并继续其余映射，权限拒绝、其他访问错误、非预期类型或 symlink/reparse 仍使 Claude provider 整体失败关闭；Claude 记录无可靠 `startedAtMs`/`updatedAtMs`；编码项目目录名超过 200 字符固定返回 `projectPathUnsupported`；Claude JSONL 内部格式未来变化仍待真实 Claude Code 2.1.358 验证，当前未宣称真实 CLI 已验证。
 - 前端只读边界 打开与刷新分别无参数调用 `list_external_sessions` 和 `list_external_session_history`；两路 loading、error 与数据独立，任一路失败不清空另一路，固定中文提示不展示原始异常；请求代次忽略关闭、卸载和重读后的迟到响应，任一读取在途时禁用刷新。面板只展示外部存活与 CLI 历史两个区域，历史不进入 externalAlive 计数，且按钮集合仍只有刷新与关闭。
 - 当前实现范围 后端双 provider 只读发现、无参数 Tauri command、独立前端历史只读区、仅只读的 resume preflight 后端 command、`start_session` 外部历史受控恢复入口、external-verified reservation、前端记录选择/只读预检/显式确认/失效重置与正常 `launcher.start` 接线及隔离测试、本任务交接/状态文档；真实平台恢复验收、真实外部 CLI 并发竞态和接管仍未实现。
@@ -76,7 +76,7 @@
 - 唯一关联键为 `provider + canonical project path + session ID`。三部分必须全部存在、格式合法且相互一致，禁止仅凭最近修改时间、最近记录或项目目录唯一文件进行猜测。
 - provider 根目录只来自后端受信任环境或既有默认规则。显式设置 `CLAUDE_CONFIG_DIR` 或 `CODEX_HOME` 时不回退到其他目录。
 - 根目录、项目目录和候选元数据文件必须是预期类型的真实目录或真实文件。发现符号链接、junction、重解析点、规范化后越出已验证根目录、路径长度越界或控制字符时，整次 provider 历史发现失败关闭。
-- 所有递归和读取必须有固定上限，至少覆盖目录深度、文件数、单条元数据字节数、字符串长度和候选数量。达到或超过任一上限时返回固定不可发现原因，不截断后继续假装完整枚举。
+- 所有递归和读取必须有固定上限，至少覆盖目录深度、文件数、单条元数据字节数、字符串长度和候选数量。Codex `session_meta` 首行固定上限为 256 KiB，以容纳真实 CLI 首行内的固定指令元数据（`base_instructions` 等）；仍只读取第一行，不读取第二行或正文。达到或超过任一上限时返回固定不可发现原因，不截断后继续假装完整枚举。
 - 任一记录出现缺字段、类型错误、畸形 JSON、未知 schema、非法 session ID、非法项目路径或无法解析的时间时，provider 历史发现失败关闭，不返回混合了正常项与异常项的局部结果。
 - 同一 provider 与 session ID 出现多个项目、同一 `provider + project + session ID` 出现多条记录、同一项目出现无法消歧的重复身份，或者索引与 rollout 元数据冲突时，失败关闭。相同重复项也不能静默去重。
 - 目标项目必须能映射到恰好一个已登记且当前仍可规范化的项目目录。路径别名、Windows verbatim 前缀、大小写差异、符号链接或重解析点导致映射不唯一时，拒绝恢复，不把字符串前缀相等当作同项目。
@@ -226,5 +226,5 @@
 - OS 进程快照可能因权限、受保护进程、容器 namespace、PID 复用精度或进程瞬时退出而不完整。快照不可完整核实时必须阻断恢复，但“何时算完整”仍需分平台明确。
 - 新建本机 PTY、ACP 与 daemon 会话的进程身份登记和失败清理路径不同。能否在所有路径上保证 spawn 与登记原子一致、清理可证明完成，仍需实现前设计评审。
 - `is_valid_cli_session_id` 当前规则是否覆盖目标 CLI 版本的全部合法 session ID 尚未核实。扩大格式前必须有版本化契约与负向测试，不能放宽到任意字符串。
-- 真实 CLI 账号、真实仓库和真实安装态历史数据不在本设计验证范围内。合成夹具通过不能替代真实版本和平台可用性验收。
+- 真实 CLI 账号、真实仓库和真实安装态历史数据不在本设计验证范围内。合成夹具通过不能替代真实版本和平台可用性验收。真实 Codex 0.180.0 安装态探针已生成合法 rollout，并确认其首行 `session_meta` 因较大的 `base_instructions` 超过旧 16 KiB 上限；这不是安装态恢复验收通过。
 - 当前已完成双 provider 只读发现、前端 CLI 历史只读区、只读 resume preflight 后端、`start_session` 后端受控恢复执行入口与前端显式确认/launcher 装配。真实 Windows/macOS 平台恢复验收、真实外部 CLI 并发竞态及接管仍未实现；README 暂不宣称 UI 已完成发布验收。本轮未在本地运行测试、构建、lint、格式或类型检查，结果待新精确 head CI 与发布验证；上述待核实项均不能写成已经解决。

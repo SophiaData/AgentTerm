@@ -21,7 +21,9 @@ const MAX_SESSION_ID_BYTES: usize = 128;
 const MAX_PATH_BYTES: usize = 1024;
 const MAX_RECURSION_DEPTH: usize = 4;
 const MAX_FILES: usize = 256;
-const MAX_FIRST_LINE_BYTES: usize = 16 * 1024;
+// Real Codex CLI session_meta may embed large fixed instruction metadata in
+// the first line; keep this bounded at 256 KiB and never read a second line.
+const MAX_FIRST_LINE_BYTES: usize = 256 * 1024;
 const MAX_CANDIDATES: usize = 128;
 const MAX_CLAUDE_PROJECT_DIR_BYTES: usize = 200;
 
@@ -1448,6 +1450,47 @@ mod tests {
         assert_eq!(
             parse_codex_session_meta_first_line(&line, MAX_FIRST_LINE_BYTES),
             Err(LimitExceeded)
+        );
+    }
+
+    #[test]
+    fn parses_real_cli_large_session_meta_with_large_base_instructions() {
+        let fixture = TempDir::new("real-cli-meta");
+        let sessions = fixture.sessions();
+        let project = fixture.project("project");
+        let base_instructions = "x".repeat(MAX_FIRST_LINE_BYTES - 4096);
+        let line = meta_line_from_value(json!({
+            "id": VALID_ID,
+            "cwd": project.to_string_lossy(),
+            "timestamp": VALID_TIMESTAMP,
+            "base_instructions": base_instructions,
+            "originator": "codex_cli_rs",
+            "cli_version": "fixture-version",
+            "git": {
+                "commit_hash": "synthetic-commit",
+                "branch": "main",
+                "repository_url": "https://example.invalid/agentterm"
+            }
+        }));
+        assert!(line.len() > 16 * 1024);
+        assert!(line.len() < MAX_FIRST_LINE_BYTES);
+        write_rollout(
+            &sessions,
+            "rollout-real-cli.jsonl",
+            &line,
+            "{\"type\":\"message\",\"text\":\"BODY_SENTINEL\"}",
+        );
+
+        let snapshot = discover_codex_session_history(&sessions, std::slice::from_ref(&project));
+        let snapshot = snapshot_for_provider(&snapshot, ExternalSessionHistoryProvider::Codex);
+        assert!(snapshot.available);
+        assert_eq!(snapshot.records.len(), 1);
+        assert_eq!(snapshot.records[0].session_id, VALID_ID);
+        assert_eq!(
+            snapshot.records[0].canonical_project_path,
+            normalize_comparable_path(
+                fs::canonicalize(&project).unwrap().to_str().unwrap()
+            )
         );
     }
 
