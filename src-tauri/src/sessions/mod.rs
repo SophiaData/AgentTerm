@@ -24,8 +24,13 @@ mod cli_history;
 mod daemon_adapter;
 mod daemon_checkpoint;
 mod external_discovery;
+mod external_resume_preflight;
 mod external_session_history;
 pub use external_discovery::ExternalSessionDiscovery;
+pub use external_resume_preflight::{
+    ExternalSessionResumePreflight, ExternalSessionResumeUnavailableReason,
+};
+pub use external_session_history::ExternalSessionHistoryProvider;
 #[cfg(test)]
 mod native_claude_tests;
 mod pty_process;
@@ -2427,6 +2432,25 @@ pub fn list_external_session_history(
     projects: tauri::State<'_, ProjectStore>,
 ) -> external_session_history::ExternalSessionHistoryCollection {
     external_session_history::list_external_session_history(projects.inner())
+}
+
+#[tauri::command(async)]
+pub fn preflight_external_session_resume(
+    state: tauri::State<'_, SessionManager>,
+    projects: tauri::State<'_, ProjectStore>,
+    provider: String,
+    canonical_project_path: String,
+    session_id: String,
+    expected_history_revision: String,
+) -> ExternalSessionResumePreflight {
+    external_resume_preflight::run_external_session_resume_preflight(
+        state.inner(),
+        projects.inner(),
+        provider,
+        canonical_project_path,
+        session_id,
+        expected_history_revision,
+    )
 }
 
 #[tauri::command]

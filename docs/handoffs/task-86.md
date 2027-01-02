@@ -3,10 +3,10 @@
 - 负责人 高廷凯 / 任务 86 执行代理
 - 分支 `feat/task86-external-session-resume-20270102`
 - 基线 `origin/main` `b9565324edeb0d74ee9b6d7c451d3aef322a1090`（任务 85 / PR #269 合入后）
-- 状态 上一双 provider 后端发现 head `bca3fca8be050630ba02beb14d8a04cafa871500` 的精确 Project quality run `53272248747` 已通过；当前前端“CLI 历史记录”只读区与双路独立刷新已实现，待新精确 head CI；确认、preflight、`start_session`、resume 与接管仍未实现。测试仅在设计/CI 层验证，未运行本地测试、构建、lint、格式、类型检查或 `git diff --check`，未发布。Windows reparse 分支已实现，但当前测试只实际覆盖 Unix symlink；真实 Windows junction/reparse 夹具仍待后续原生验证。
+- 状态 上一精确 head `4b6f7ac8fa91dc8782e17b5e47257640d1a7b2c9` 的 Project quality run `53276557883` 已通过；当前已实现双 provider 只读发现、独立前端历史只读区，以及仅只读的 resume preflight 后端与隔离测试，待新精确 head CI；UI 确认、执行编排、失败清理、`start_session` 外部恢复与接管仍未实现。README 继续只宣称只读发现与历史，不宣称已可恢复。测试仅在设计/CI 层验证，未运行本地测试、构建、lint、格式、类型检查或 `git diff --check`，未发布。Windows reparse 分支已实现，但当前测试只实际覆盖 Unix symlink；真实 Windows junction/reparse 夹具仍待后续原生验证。
 - Claude 只读边界 仅读取受信任根与已登记项目映射目录的直接目录项和 stat 元数据，即只读文件系统元数据；未打开或解析 transcript、sessions-index.json 或 history.jsonl；已登记项目对应的 Claude 映射目录不存在时按该项目无历史跳过并继续其余映射，权限拒绝、其他访问错误、非预期类型或 symlink/reparse 仍使 Claude provider 整体失败关闭；Claude 记录无可靠 `startedAtMs`/`updatedAtMs`；编码项目目录名超过 200 字符固定返回 `projectPathUnsupported`；Claude JSONL 内部格式未来变化仍待真实 Claude Code 2.1.358 验证，当前未宣称真实 CLI 已验证。
 - 前端只读边界 打开与刷新分别无参数调用 `list_external_sessions` 和 `list_external_session_history`；两路 loading、error 与数据独立，任一路失败不清空另一路，固定中文提示不展示原始异常；请求代次忽略关闭、卸载和重读后的迟到响应，任一读取在途时禁用刷新。面板只展示外部存活与 CLI 历史两个区域，历史不进入 externalAlive 计数，且按钮集合仍只有刷新与关闭。
-- 当前实现范围 后端双 provider 只读发现、无参数 Tauri command、独立前端历史只读区、隔离测试、README 与本任务交接/状态文档；确认、preflight、恢复与接管未实现。
+- 当前实现范围 后端双 provider 只读发现、无参数 Tauri command、独立前端历史只读区、仅只读的 resume preflight 后端 command 与隔离测试、README 与本任务交接/状态文档；UI 确认、执行编排、失败清理、恢复与接管未实现。
 - 共享资源 无生产数据、真实 CLI 账号、凭据、外部终端或发布资源占用。未经用户显式确认，不写任何外部状态，不启动恢复进程。
 
 ## 产品目标
@@ -54,7 +54,7 @@
 
 ### 前端入口
 
-- `src/ExternalSessionsDialog.tsx` 已分别无参数读取 `list_external_sessions` 与 `list_external_session_history`，以“外部存活”和“CLI 历史记录”独立区域展示。当前只提供刷新和关闭，不提供 attach、输入、resume 或停止操作；确认、preflight 与受控恢复仍未实现。
+- `src/ExternalSessionsDialog.tsx` 已分别无参数读取 `list_external_sessions` 与 `list_external_session_history`，以“外部存活”和“CLI 历史记录”独立区域展示。当前只提供刷新和关闭，不提供 attach、输入、resume 或停止操作；前端确认、preflight 接入与受控恢复仍未实现。
 - `src/terminal/useLauncher.ts` 的 `start` 已通过正常 `start_session` 创建 AgentTerm 会话，并支持恢复所需参数。`App.tsx`、`WorkspaceStartView.tsx` 已有显式恢复 AgentTerm 历史的交互与迟到响应保护，可复用其请求时序和导航 epoch 思路。
 - 现有相关测试位于 `src-tauri/src/sessions/external_discovery.rs`、`src/ExternalSessionsDialog.test.tsx`、`src/terminal/useLauncher.test.ts`、`src/App.recovery.test.tsx` 与 `src-tauri/src/sessions/mod.rs`。本阶段未运行这些测试。
 
@@ -97,6 +97,27 @@
 - 传入任意不在固定契约内的 provider、CLI 参数、额外环境变量或路径覆盖。
 
 只要存在一个无法核实的同 provider 占用，就不能假定“没有冲突”。实现必须返回固定阻断原因，并让前端重置确认。
+
+## Resume preflight 只读后端（已实现）
+
+- 新增 Tauri command `preflight_external_session_resume`，仅接受 `provider`、`canonicalProjectPath`、`sessionId` 与 `expectedHistoryRevision` 四个参数；不接受根目录、命令、参数、环境变量、原始元数据、reservation 或 `start_session` 参数。
+- 每次调用都重新枚举双 provider 历史、核对已登记项目规范路径、抓取当前受管会话状态与 OS 外部进程快照。受管状态只读汇总 `list_live`、`starting` pending 与未结束的 AgentTerm 历史记录；不读缓存，不写 reservation、会话记录或文件，不调用外部 CLI，不启动进程，不自动重试。
+- 成功响应只回填后端本次重算的 `provider`、`canonicalProjectPath`、`sessionId` 与 `historyRevision`，其中 `provider` 保持历史接口的 `claude` 或 `codex` 字符串。失败响应固定 `canResume=false`，不回显任何输入路径、session ID、revision 或原始错误。
+- 只读 preflight 是时间点检查，不代表跨应用排他保证；后续执行编排仍必须在 `start_session` 创建 reservation 前后重做全部核对。
+
+固定拒绝原因：
+
+- `selectionUnavailable`：provider 不在 `claude`/`codex` 内；目标记录不存在、项目不匹配或 session ID 格式非法。
+- `providerUnavailable`：目标 provider 没有历史快照，或历史发现不可用。
+- `historyChanged`：provider 快照重复、revision 与预期不一致、记录集合含其他 provider 或目标 session ID 重复。
+- `projectUnavailable`：项目未登记或已变化、规范路径为空，或历史规范路径与当前登记路径不一致。
+- `sessionStateUnavailable`：受管会话历史、pending 或存活快照读取失败。
+- `agentTermManaged`：同一 CLI session ID 存在 pending，或同一 provider 与 session ID 存在受管存活、未结束历史记录。
+- `externalAlive`：同一 provider 与 session ID 命中当前 OS 快照中的外部存活进程。
+- `unknownExternalIdentity`：同 provider 外部进程的 session ID 缺失、非法、冲突、类型不是 session ID，或无法排除其身份；异项目未知身份同样保守阻断。
+- `externalDiscoveryUnavailable`：OS 进程发现不可用、平台不支持，或受管身份排除不可核实。
+
+已添加同文件隔离测试，覆盖双 provider 成功、错误 revision、provider 不可用、记录不存在或重复、项目未登记或路径变化、受管 live/pending/未结束历史冲突、外部精确冲突与可验证的不同 session ID、未知或无效外部身份、异项目未知身份保守拒绝、跨 provider 不冲突、外部发现不可用、失败不回显输入 sentinel，以及 preflight 不修改输入或 `SessionManager` 状态且不创建历史文件。测试仅使用纯函数和 `SessionManager::default()` 只读快照，不触碰真实 OS 进程或 CLI。
 
 ## 显式确认与受控原生恢复流程
 
@@ -193,4 +214,4 @@
 - 新建本机 PTY、ACP 与 daemon 会话的进程身份登记和失败清理路径不同。能否在所有路径上保证 spawn 与登记原子一致、清理可证明完成，仍需实现前设计评审。
 - `is_valid_cli_session_id` 当前规则是否覆盖目标 CLI 版本的全部合法 session ID 尚未核实。扩大格式前必须有版本化契约与负向测试，不能放宽到任意字符串。
 - 真实 CLI 账号、真实仓库和真实安装态历史数据不在本设计验证范围内。合成夹具通过不能替代真实版本和平台可用性验收。
-- 当前已完成双 provider 只读发现与前端 CLI 历史只读区，但确认、preflight、`start_session` 受控恢复与接管尚未实现。本轮未在本地运行测试、构建、lint、格式或类型检查，结果待新精确 head CI 与发布验证；上述待核实项均不能写成已经解决。
+- 当前已完成双 provider 只读发现、前端 CLI 历史只读区与只读 resume preflight 后端，但 UI 确认、执行编排、失败清理、`start_session` 受控恢复与接管尚未实现。本轮未在本地运行测试、构建、lint、格式或类型检查，结果待新精确 head CI 与发布验证；上述待核实项均不能写成已经解决。
