@@ -2552,6 +2552,78 @@ function Open-ExternalHistoryDialog($desktop, $window) {
   Wait-Text $window '外部 Claude Code / Codex 会话' 15
 }
 
+function Get-ExternalHistoryStartFailure($window) {
+  try {
+    $startFailed = $false
+    $errorMessage = ''
+    $elements = $window.FindAll(
+      [System.Windows.Automation.TreeScope]::Descendants,
+      [System.Windows.Automation.Condition]::TrueCondition
+    )
+    foreach ($element in $elements) {
+      $name = [string]$element.Current.Name
+      if (-not $name) { continue }
+      if ($name.Contains('会话启动失败')) {
+        $startFailed = $true
+      }
+      if ($name.StartsWith(
+          '无法启动会话：',
+          [System.StringComparison]::Ordinal
+        )) {
+        $errorMessage = $name
+      }
+    }
+    if (-not $startFailed -and -not $errorMessage) {
+      return 'none'
+    }
+    if (-not $errorMessage) {
+      return 'startFailedWithoutMessage'
+    }
+    if ($errorMessage.Contains('外部历史恢复校验未通过')) {
+      return 'externalHistoryValidationRejected'
+    }
+    if ($errorMessage.Contains('外部历史恢复参数组合不合法') -or
+        $errorMessage.Contains('外部历史恢复参数不完整')) {
+      return 'externalHistoryInvalidArguments'
+    }
+    if ($errorMessage.Contains('无效的 CLI') -or
+        $errorMessage.Contains('无法确认原对话') -or
+        $errorMessage.Contains('无法确认待核实的历史记录')) {
+      return 'invalidCliOrResumeIdentifier'
+    }
+    if ($errorMessage.Contains('会话已存在') -or
+        $errorMessage.Contains('此对话仍在运行') -or
+        $errorMessage.Contains('仍在运行') -or
+        $errorMessage.Contains('占用') -or
+        $errorMessage.Contains('冲突')) {
+      return 'sessionConflict'
+    }
+    if ($errorMessage.Contains('不支持的工具') -or
+        $errorMessage.Contains('未安装') -or
+        $errorMessage.Contains('工具不可用') -or
+        $errorMessage.Contains('工具未找到')) {
+      return 'toolUnavailable'
+    }
+    if ($errorMessage.Contains('会话历史暂时不可用') -or
+        $errorMessage.Contains('会话管理暂时不可用') -or
+        $errorMessage.Contains('会话历史尚未配置') -or
+        $errorMessage.Contains('会话历史已经配置')) {
+      return 'sessionHistoryOrStateUnavailable'
+    }
+    if ($errorMessage.Contains('无法启动') -or
+        $errorMessage.Contains('启动失败') -or
+        $errorMessage.Contains('资源') -or
+        $errorMessage.Contains('ENOENT') -or
+        $errorMessage.Contains('EACCES') -or
+        $errorMessage.Contains('EPERM')) {
+      return 'resourceOrStartFailure'
+    }
+    return 'unclassified'
+  } catch {
+    return 'unclassified'
+  }
+}
+
 function Get-ExternalHistorySafePanelTexts($window) {
   try {
     $titleCondition = New-Object System.Windows.Automation.PropertyCondition(
@@ -3393,6 +3465,12 @@ try {
       } else {
         'none'
       }
+      $startFailure = 'none'
+      try {
+        $startFailure = Get-ExternalHistoryStartFailure $window
+      } catch {
+        $startFailure = 'unclassified'
+      }
       $diagnostics = @(
         "stage=$externalHistoryStage",
         "codexProcesses=$(Get-CodexChildCount $desktop)",
@@ -3407,6 +3485,7 @@ try {
         "preflightReady=$([bool](Test-Path -LiteralPath (Join-Path $data 'external-history-preflight-ready')))",
         "nativeResume=$([bool](Test-Path -LiteralPath (Join-Path $data 'external-history-native-resume')))",
         "managedRead=$([bool](Test-Path -LiteralPath (Join-Path $data 'external-history-managed-read')))",
+        "startFailure=$startFailure",
         "safeTexts=$safeTextSummary"
       ) -join ', '
       Write-Output ("External history desktop phase=failed, {0}" -f $diagnostics)
