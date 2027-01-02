@@ -1397,7 +1397,9 @@ mod tests {
             &history,
             |project| {
                 project_calls.set(project_calls.get() + 1);
-                selected_project_path.borrow_mut().replace(project.to_string());
+                selected_project_path
+                    .borrow_mut()
+                    .replace(project.to_string());
                 project_registered()
             },
             || {
@@ -1413,7 +1415,10 @@ mod tests {
         assert_eq!(project_calls.get(), 1);
         assert_eq!(managed_calls.get(), 1);
         assert_eq!(external_calls.get(), 1);
-        assert_eq!(selected_project_path.into_inner().as_deref(), Some(path.as_str()));
+        assert_eq!(
+            selected_project_path.into_inner().as_deref(),
+            Some(path.as_str())
+        );
     }
 
     #[test]
