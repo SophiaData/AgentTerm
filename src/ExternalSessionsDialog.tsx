@@ -216,14 +216,14 @@ type PreflightState =
 
 export const EXTERNAL_HISTORY_PREFLIGHT_COMMAND =
   "preflight_external_session_resume";
-const UNREGISTERED_PROJECT_ERROR =
-  "未找到唯一匹配的已登记项目，已禁止启动。";
-const AMBIGUOUS_PROJECT_ERROR =
-  "存在多个匹配的已登记项目，已禁止启动。";
+const UNREGISTERED_PROJECT_ERROR = "未找到唯一匹配的已登记项目，已禁止启动。";
+const AMBIGUOUS_PROJECT_ERROR = "存在多个匹配的已登记项目，已禁止启动。";
 const MISSING_TOOL_ERROR = "未找到匹配的已安装工具，已禁止启动。";
 const PREFLIGHT_REMOVED_ERROR = "所选历史记录已失效，请重新选择。";
-const LAUNCH_FAILED_ERROR = "无法启动外部历史恢复会话，请检查当前运行状态后重试。";
-const LAUNCH_REJECTED_ERROR = "恢复会话已开始，但启动结果需要核实。";
+const LAUNCH_FAILED_ERROR =
+  "无法启动外部历史恢复会话，请检查当前运行状态后重试。";
+const LAUNCH_REJECTED_ERROR =
+  "无法确认恢复会话是否已启动，请在现有会话状态中核实；不会自动重试。";
 
 function preflightReasonText(reason: string | null): string {
   switch (reason) {
@@ -266,8 +266,7 @@ function matchingRegisteredProject(
 ): { project: Project | null; error: string | null } {
   const normalized = normalizeComparableProjectPath(path);
   const matches = projects.filter(
-    (project) =>
-      normalizeComparableProjectPath(project.path) === normalized,
+    (project) => normalizeComparableProjectPath(project.path) === normalized,
   );
   if (matches.length === 0) {
     return { project: null, error: UNREGISTERED_PROJECT_ERROR };
@@ -335,9 +334,7 @@ export default function ExternalSessionsDialog({
   const [historyLoading, setHistoryLoading] = useState(true);
   const [historyError, setHistoryError] = useState(false);
   const [selected, setSelected] = useState<SelectedHistoryRecord | null>(null);
-  const [preflight, setPreflight] = useState<PreflightState>({
-    kind: "idle",
-  });
+  const [preflight, setPreflight] = useState<PreflightState>({ kind: "idle" });
   const [confirmed, setConfirmed] = useState(false);
   const [launching, setLaunching] = useState(false);
   const [launchStatus, setLaunchStatus] = useState<string | null>(null);
@@ -500,10 +497,7 @@ export default function ExternalSessionsDialog({
         })
         .catch(() => {
           if (preflightEpochRef.current !== epoch) return;
-          setPreflight({
-            kind: "rejected",
-            reason: preflightReasonText(null),
-          });
+          setPreflight({ kind: "rejected", reason: preflightReasonText(null) });
         });
     },
     [],
@@ -523,11 +517,9 @@ export default function ExternalSessionsDialog({
         item.revision === selected.snapshot.revision &&
         item.available,
     ) === true;
-  const startBlockedReason =
-    !selected
-      ? null
-      : (projectMatch.error ??
-        (matchedTool ? null : MISSING_TOOL_ERROR));
+  const startBlockedReason = !selected
+    ? null
+    : (projectMatch.error ?? (matchedTool ? null : MISSING_TOOL_ERROR));
   const preflightReady =
     selected !== null &&
     preflight.kind === "ready" &&

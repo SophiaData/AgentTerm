@@ -286,15 +286,11 @@ describe("App interactions", () => {
     });
     render(<App />);
     fireEvent.click(screen.getByRole("button", { name: /外部会话/ }));
-    fireEvent.click(
-      await screen.findByRole("button", { name: "选择此历史" }),
-    );
+    fireEvent.click(await screen.findByRole("button", { name: "选择此历史" }));
     const checkbox = (await screen.findByRole("checkbox")) as HTMLInputElement;
     await waitFor(() => expect(checkbox.disabled).toBe(false));
     fireEvent.click(checkbox);
-    fireEvent.click(
-      screen.getByRole("button", { name: "确认并启动受管会话" }),
-    );
+    fireEvent.click(screen.getByRole("button", { name: "确认并启动受管会话" }));
     await waitFor(() =>
       expect(start).toHaveBeenCalledWith(
         expect.objectContaining({ path: "E:\\AgentTerm" }),

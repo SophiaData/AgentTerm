@@ -186,12 +186,8 @@ function installInvokeRoutes(
 
 function expectReadOnlyActions() {
   expect(screen.getByRole("button", { name: "刷新" })).toBeTruthy();
-  expect(
-    screen.getByRole("button", { name: "关闭外部会话列表" }),
-  ).toBeTruthy();
-  expect(
-    screen.queryByRole("button", { name: /接管|输入|停止/i }),
-  ).toBeNull();
+  expect(screen.getByRole("button", { name: "关闭外部会话列表" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: /接管|输入|停止/i })).toBeNull();
 }
 
 afterEach(cleanup);
@@ -315,15 +311,45 @@ describe("ExternalSessionsDialog", () => {
     const checkbox = (await screen.findByRole("checkbox")) as HTMLInputElement;
     await waitFor(() => expect(checkbox.disabled).toBe(false));
     fireEvent.click(checkbox);
-    fireEvent.click(
-      screen.getByRole("button", { name: "确认并启动受管会话" }),
-    );
+    fireEvent.click(screen.getByRole("button", { name: "确认并启动受管会话" }));
     expect(
       await screen.findByText(
         "无法启动外部历史恢复会话，请检查当前运行状态后重试。",
       ),
     ).toBeTruthy();
     expect(screen.queryByText(/RAW_START_BACKEND_SECRET/)).toBeNull();
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("shows a conservative fixed status when launch confirmation is unavailable", async () => {
+    const onClose = vi.fn();
+    const onResumeExternalHistory = vi.fn(async () => false);
+    installInvokeRoutes({
+      [LIVE_COMMAND]: [() => Promise.resolve(liveSnapshot())],
+      [HISTORY_COMMAND]: [() => Promise.resolve(historyCollection())],
+      [PREFLIGHT_COMMAND]: [() => Promise.resolve(preflightResult())],
+    });
+    render(
+      <ExternalSessionsDialog
+        onClose={onClose}
+        projects={[registeredProject]}
+        tools={[installedCodex]}
+        onResumeExternalHistory={onResumeExternalHistory}
+      />,
+    );
+    fireEvent.click(
+      (await screen.findAllByRole("button", { name: "选择此历史" }))[0],
+    );
+    const checkbox = (await screen.findByRole("checkbox")) as HTMLInputElement;
+    await waitFor(() => expect(checkbox.disabled).toBe(false));
+    fireEvent.click(checkbox);
+    fireEvent.click(screen.getByRole("button", { name: "确认并启动受管会话" }));
+    expect(
+      await screen.findByText(
+        "无法确认恢复会话是否已启动，请在现有会话状态中核实；不会自动重试。",
+      ),
+    ).toBeTruthy();
+    expect(onResumeExternalHistory).toHaveBeenCalledTimes(1);
     expect(onClose).not.toHaveBeenCalled();
   });
 
@@ -477,10 +503,7 @@ describe("ExternalSessionsDialog", () => {
       changedHistory.resolve(
         historyCollection({
           snapshots: [
-            {
-              ...initial.snapshots[0],
-              revision: "codex-revision-changed",
-            },
+            { ...initial.snapshots[0], revision: "codex-revision-changed" },
           ],
         }),
       );

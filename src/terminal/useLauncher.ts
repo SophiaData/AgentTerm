@@ -163,8 +163,7 @@ export function createSessionStore(invoke: Invoke) {
       });
       return null;
     }
-    const externalHistoryMode =
-      options?.externalHistoryRevision !== undefined;
+    const externalHistoryMode = options?.externalHistoryRevision !== undefined;
     if (externalHistoryMode) {
       if (
         !isResume ||
