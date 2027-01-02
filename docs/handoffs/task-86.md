@@ -3,11 +3,19 @@
 - 负责人 高廷凯 / 任务 86 执行代理
 - 分支 `feat/task86-external-session-resume-20270102`
 - 基线 `origin/main` `b9565324edeb0d74ee9b6d7c451d3aef322a1090`（任务 85 / PR #269 合入后）
-- 状态 基于 head `35be8916e8ddc7350f6a6dc39867df2d1e58905b` 实现前端外部历史受控确认与正常 `launcher.start` 接线，待新精确 head CI；`start_session` 外部历史受控恢复入口与 external-verified reservation 的完整参数组合校验、本次只读 preflight、共享预占核心、受管状态重核和原恢复门禁复用均已接入；真实平台恢复验收、真实外部 CLI 并发竞态及接管仍未完成，未发布。README 保持既有只读边界说明，不宣称已发布 UI。测试仅在设计/CI 层验证，未运行本地测试、构建、lint、格式、类型检查或 `git diff --check`。Windows reparse 分支已实现，但当前测试只实际覆盖 Unix symlink；真实 Windows junction/reparse 夹具仍待后续原生验证。真实 Codex 0.180.0 安装态探针生成了合法 rollout，但首行 `session_meta` 含较大的 `base_instructions`，超过旧 16 KiB 首行上限，因此当前将固定首行上限调整为 256 KiB；仍仅读取并限制第一行，不读取第二行或正文，未更新为安装态已通过。
-- Claude 只读边界 仅读取受信任根与已登记项目映射目录的直接目录项和 stat 元数据，即只读文件系统元数据；未打开或解析 transcript、sessions-index.json 或 history.jsonl；已登记项目对应的 Claude 映射目录不存在时按该项目无历史跳过并继续其余映射，权限拒绝、其他访问错误、非预期类型或 symlink/reparse 仍使 Claude provider 整体失败关闭；Claude 记录无可靠 `startedAtMs`/`updatedAtMs`；编码项目目录名超过 200 字符固定返回 `projectPathUnsupported`；Claude JSONL 内部格式未来变化仍待真实 Claude Code 2.1.358 验证，当前未宣称真实 CLI 已验证。
+- 状态 已实现并经精确代码 head `c5e353d9c5449b64e176645af21ecfeea264d4c8` 的 GitHub Actions 验收，未合并、未发布。`start_session` 外部历史受控恢复入口与 external-verified reservation 的完整参数组合校验、本次只读 preflight、共享预占核心、受管状态重核和原恢复门禁复用均已接入；前端外部历史受控确认与正常 `launcher.start` 接线也已完成。尚未实现 live attach/接管，未宣称已证明任意版本兼容性或外部 CLI 并发竞态；README 不宣称已发布 UI。本机未运行本地测试、构建、lint、格式、类型检查或 `git diff --check`，完整验证走 GitHub Actions。Windows reparse 分支已实现，但当前测试只实际覆盖 Unix symlink；真实 Windows junction/reparse 夹具仍待后续原生验证。真实 Codex 0.180.0 安装态探针生成了合法 rollout，但首行 `session_meta` 含较大的 `base_instructions`，超过旧 16 KiB 首行上限，因此当前将固定首行上限调整为 256 KiB；仍仅读取并限制第一行，不读取第二行或正文。
+- Claude 只读边界 仅读取受信任根与已登记项目映射目录的直接目录项和 stat 元数据，即只读文件系统元数据；未打开或解析 transcript、sessions-index.json 或 history.jsonl；已登记项目对应的 Claude 映射目录不存在时按该项目无历史跳过并继续其余映射，权限拒绝、其他访问错误、非预期类型或 symlink/reparse 仍使 Claude provider 整体失败关闭；Claude 记录无可靠 `startedAtMs`/`updatedAtMs`；编码项目目录名超过 200 字符固定返回 `projectPathUnsupported`；Claude JSONL 内部格式未来变化与任意版本兼容仍未验证。
 - 前端只读边界 打开与刷新分别无参数调用 `list_external_sessions` 和 `list_external_session_history`；两路 loading、error 与数据独立，任一路失败不清空另一路，固定中文提示不展示原始异常；请求代次忽略关闭、卸载和重读后的迟到响应，任一读取在途时禁用刷新。面板只展示外部存活与 CLI 历史两个区域，历史不进入 externalAlive 计数，且按钮集合仍只有刷新与关闭。
-- 当前实现范围 后端双 provider 只读发现、无参数 Tauri command、独立前端历史只读区、仅只读的 resume preflight 后端 command、`start_session` 外部历史受控恢复入口、external-verified reservation、前端记录选择/只读预检/显式确认/失效重置与正常 `launcher.start` 接线及隔离测试、本任务交接/状态文档；真实平台恢复验收、真实外部 CLI 并发竞态和接管仍未实现。
+- 当前实现范围 后端双 provider 只读发现、无参数 Tauri command、独立前端历史只读区、仅只读的 resume preflight 后端 command、`start_session` 外部历史受控恢复入口、external-verified reservation、前端记录选择/只读预检/显式确认/失效重置与正常 `launcher.start` 接线及隔离测试、本任务交接/状态文档；尚未实现 live attach/接管，未宣称已证明任意版本兼容性或外部 CLI 并发竞态。
 - 共享资源 无生产数据、真实 CLI 账号、凭据、外部终端或发布资源占用。未经用户显式确认，不写任何外部状态，不启动恢复进程。
+
+## 精确 head GitHub Actions 验收
+
+- 验收代码 head：`c5e353d9c5449b64e176645af21ecfeea264d4c8`。任务仍未合并、未发布。
+- `Project quality` run [`53328256119`](https://github.com/SophiaData/AgentTerm/actions/runs/53328256119) 全绿，`changes`、`frontend`、`rust-windows`、`quality (macos-latest)` 均 success。
+- 仅 Windows `Build packages` run [`53329540092`](https://github.com/SophiaData/AgentTerm/actions/runs/53329540092) attempt 2 的全部必需 job 成功，包括 `desktop (windows-latest)`、`windows-codex-reference` 与 `windows-data-workbench`。命令态与安装态覆盖包括真实外部 Codex 历史只读发现 → 显式确认 → 受管 resume → 重新发现，以及安装态工作台的 Claude/Codex 路径。attempt 1 的 `windows-data-workbench` Codex 安装态按钮未找到，经同 run `rerun --failed` 后通过；该失败定位为既有探针 flake，未修改断言。发布 job skipped。
+- 仅 macOS `Build packages` run [`53342506344`](https://github.com/SophiaData/AgentTerm/actions/runs/53342506344) attempt 2 成功，`desktop (macos-15)` 与 `macos-resource-baseline` 均 success。attempt 1 的 `macos-resource-baseline` 因 `runner_id=0` 未分配被 job timeout 取消，经同 run `rerun --failed` 后成功。发布 job skipped。
+- 完整验证由 GitHub Actions 串行执行；本机未运行测试、构建、lint、格式、类型检查或 `git diff --check`。上述验收不等同于已实现 live attach/接管，也不代表已证明任意 CLI 版本兼容性或外部 CLI 并发竞态安全。
 
 ## 产品目标
 
@@ -56,7 +64,7 @@
 
 - `src/ExternalSessionsDialog.tsx` 已分别无参数读取 `list_external_sessions` 与 `list_external_session_history`，以“外部存活”和“CLI 历史记录”独立区域展示。历史记录可人工选择，选择只调用只读 `preflight_external_session_resume`；确认框默认未勾选，只有预检通过且用户显式勾选后，才通过 App 传入的现有项目/工具/`launcher.start` 发起受控恢复。刷新、切换记录、snapshot revision 变化、历史错误、面板关闭及项目/工具匹配变化都会重置选择/确认并使旧预检失效；启动使用同步 ref 防双击/重入，控件在途禁用。仍是发现只读，唯一写入是用户显式确认的独立新建受管会话动作。
 - `src/terminal/useLauncher.ts` 的 `start` 已通过正常 `start_session` 创建 AgentTerm 会话，并支持恢复所需参数。`App.tsx`、`WorkspaceStartView.tsx` 已有显式恢复 AgentTerm 历史的交互与迟到响应保护，可复用其请求时序和导航 epoch 思路。
-- 现有相关测试位于 `src-tauri/src/sessions/external_discovery.rs`、`src/ExternalSessionsDialog.test.tsx`、`src/terminal/useLauncher.test.ts`、`src/App.recovery.test.tsx` 与 `src-tauri/src/sessions/mod.rs`。本阶段未运行这些测试。
+- 现有相关测试位于 `src-tauri/src/sessions/external_discovery.rs`、`src/ExternalSessionsDialog.test.tsx`、`src/terminal/useLauncher.test.ts`、`src/App.recovery.test.tsx` 与 `src-tauri/src/sessions/mod.rs`。本机未运行这些测试，完整验证由 GitHub Actions 串行执行。
 
 ## 历史发现数据模型
 
@@ -122,7 +130,7 @@
 
 前端回归覆盖默认未勾选、选择只调用 preflight 不调用 start、预检拒绝不可确认、启动载荷携带准确 `externalHistoryRevision` 且不传禁止字段、仅启动一次并在途禁用、未登记项目/未匹配已安装工具 fail-closed、刷新/切换/revision/error/close 重置且旧响应不能触发启动，以及 App 通过现有 launcher 增加新标签的装配路径。测试夹具均为合成路径与合成 revision，不读取本机私有路径、真实 CLI 或凭据。
 
-## 后端受控恢复执行入口（已实现，待新精确 head CI）
+## 后端受控恢复执行入口（已实现，已通过精确 head GitHub Actions 验收）
 
 - `start_session` 在现有参数末尾新增可选 `external_history_revision`，前端未来以 `externalHistoryRevision` 传入。省略时继续走原普通启动与 `reserve_start` 路径；只有该参数存在才进入外部历史恢复模式。
 - 外部模式先要求 `resume=true`、明确 `cli_session_id`、provider 由受控 `tool_id` 仅取 `claude`/`codex`，并拒绝 `recovery_source_id`、`worktree_id` 与 `model_override`。参数组合校验和本次只读 preflight 均完成后，才进入原有 `with_registered_project` 授权及启动流程；preflight 不是可信任标记，历史身份、revision、项目与运行状态全部由本次 preflight 重算。
@@ -165,7 +173,7 @@
 
 ## 验收计划
 
-下列项目是后续实现阶段必须覆盖的验收，不代表本阶段已经实现或运行。
+下列项目保留为验收范围和边界；GitHub Actions 已覆盖的部分见上方精确 head 验收记录，未被覆盖的平台、版本和竞态不能视为已经通过。
 
 ### 正常枚举
 
@@ -218,13 +226,13 @@
 
 ## 待核实项与未解决风险
 
-- 需实现前核对 Claude Code 2.1.358 与 Codex 0.180.0 官方参数，不能凭记忆。还需核对该版本的官方历史索引位置、元数据字段、状态语义和版本变化处理方式。
+- 固定 resume 参数与历史元数据已按目标版本实现，但任意其他 CLI 版本、官方历史索引/元数据字段或状态语义变化仍未验证。
 - 跨应用无法原子阻止外部 CLI 同时 resume 同一 session。AgentTerm 只能在自身 `start_session` 内持有 pending reservation 并立刻重核，外部终端或另一 CLI 进程仍可能在我方重核后并发打开同一会话。该竞态本设计未解决，界面与文档不得宣称已接管或已实现排他保证。
 - Claude Code 与 Codex 是否对同一 session ID 的并发 resume 提供官方锁或拒绝语义尚待核实。若没有，AgentTerm 无法仅靠只读发现证明外部独占。
-- 元数据读取与打开之间仍存在文件系统竞态。需要实现在 Windows、Linux 和 macOS 上验证可用的句柄校验、重解析点识别、ACL 与 TOCTOU 防护，本设计不能保证所有平台都能原子固定同一文件对象。
+- 元数据读取与打开之间仍存在文件系统竞态。现有实现不能保证所有平台都能原子固定同一文件对象，Windows、Linux 和 macOS 上的句柄校验、重解析点识别、ACL 与 TOCTOU 防护仍未全量验证。
 - 各平台路径等价规则尚未完全统一。Windows 大小写、verbatim 前缀、junction 与 8.3 名称，macOS 大小写敏感/不敏感卷，Linux bind mount 与 mount namespace 都可能影响“规范项目路径”唯一性，需要平台专项验收。
 - OS 进程快照可能因权限、受保护进程、容器 namespace、PID 复用精度或进程瞬时退出而不完整。快照不可完整核实时必须阻断恢复，但“何时算完整”仍需分平台明确。
-- 新建本机 PTY、ACP 与 daemon 会话的进程身份登记和失败清理路径不同。能否在所有路径上保证 spawn 与登记原子一致、清理可证明完成，仍需实现前设计评审。
+- 本机 PTY、ACP 与 daemon 会话的进程身份登记和失败清理路径不同；当前复用既有路径，尚未证明任意失败场景下 spawn 与登记原子一致或清理均可证明完成。
 - `is_valid_cli_session_id` 当前规则是否覆盖目标 CLI 版本的全部合法 session ID 尚未核实。扩大格式前必须有版本化契约与负向测试，不能放宽到任意字符串。
-- 真实 CLI 账号、真实仓库和真实安装态历史数据不在本设计验证范围内。合成夹具通过不能替代真实版本和平台可用性验收。真实 Codex 0.180.0 安装态探针已生成合法 rollout，并确认其首行 `session_meta` 因较大的 `base_instructions` 超过旧 16 KiB 上限；这不是安装态恢复验收通过。
-- 当前已完成双 provider 只读发现、前端 CLI 历史只读区、只读 resume preflight 后端、`start_session` 后端受控恢复执行入口与前端显式确认/launcher 装配。真实 Windows/macOS 平台恢复验收、真实外部 CLI 并发竞态及接管仍未实现；README 暂不宣称 UI 已完成发布验收。本轮未在本地运行测试、构建、lint、格式或类型检查，结果待新精确 head CI 与发布验证；上述待核实项均不能写成已经解决。
+- 真实 CLI 账号、真实用户仓库和任意版本安装态历史数据未全面覆盖。现有 Windows 验收覆盖真实外部 Codex 历史只读发现 → 显式确认 → 受管 resume → 重新发现，以及安装态工作台 Claude/Codex 路径，但不代表任意 CLI 版本或任意平台全面兼容。真实 Codex 0.180.0 安装态探针已生成合法 rollout，并确认其首行 `session_meta` 因较大的 `base_instructions` 超过旧 16 KiB 上限；当前固定首行上限为 256 KiB。
+- 当前已完成双 provider 只读发现、前端 CLI 历史只读区、只读 resume preflight 后端、`start_session` 后端受控恢复执行入口与前端显式确认/launcher 装配，并已通过精确代码 head `c5e353d9c5449b64e176645af21ecfeea264d4c8` 的 GitHub Actions 验收。尚未实现 live attach/接管，也未证明任意版本兼容性或外部 CLI 并发竞态；README 不宣称 UI 已发布。本机未运行测试、构建、lint、格式、类型检查或 `git diff --check`；上述未决边界均不能写成已经解决。
