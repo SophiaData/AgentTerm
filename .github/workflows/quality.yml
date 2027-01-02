@@ -77,6 +77,12 @@ jobs:
       - name: Run frontend and contract checks
         run: pnpm check:frontend
 
+      - name: Diagnose task 85 Prettier diff
+        if: failure()
+        run: |
+          pnpm exec prettier src/taskWorkbench.test.tsx > "$RUNNER_TEMP/task85-formatted.tsx"
+          diff -u src/taskWorkbench.test.tsx "$RUNNER_TEMP/task85-formatted.tsx" || true
+
       - name: Verify packaged PDF worker, page rendering and cleanup
         timeout-minutes: 6
         run: |
