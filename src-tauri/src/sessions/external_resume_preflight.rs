@@ -249,7 +249,9 @@ fn validate_external_session_resume_selection(
     if matching_records.next().is_some() {
         return Err(ExternalSessionResumeUnavailableReason::HistoryChanged);
     }
-    if record.canonical_project_path != selection.canonical_project_path {
+    let record_project_path = normalize_comparable_path(&record.canonical_project_path);
+    let selection_project_path = normalize_comparable_path(selection.canonical_project_path);
+    if record_project_path != selection_project_path {
         return Err(ExternalSessionResumeUnavailableReason::SelectionUnavailable);
     }
     if !is_valid_cli_session_id(tool_id, &record.session_id) {
@@ -745,6 +747,72 @@ mod tests {
             &result,
             ExternalSessionResumeUnavailableReason::HistoryChanged,
         );
+    }
+
+    #[test]
+    fn equivalent_project_path_selection_is_accepted() {
+        let record_path = project_path();
+        let equivalent_path = format!("{record_path}{}", std::path::MAIN_SEPARATOR);
+        let history = history_collection(
+            ExternalSessionHistoryProvider::Codex,
+            vec![history_record(
+                ExternalSessionHistoryProvider::Codex,
+                &record_path,
+                CODEX_ID,
+            )],
+            HISTORY_REVISION,
+        );
+        let selected = validate_external_session_resume_selection(
+            &PreflightSelection {
+                provider: "codex",
+                canonical_project_path: &equivalent_path,
+                session_id: CODEX_ID,
+                expected_history_revision: HISTORY_REVISION,
+            },
+            &history,
+        )
+        .expect("equivalent project path should match the history record");
+        assert_eq!(selected.canonical_project_path, record_path);
+
+        let other_path = other_project_path();
+        assert_eq!(
+            validate_external_session_resume_selection(
+                &PreflightSelection {
+                    provider: "codex",
+                    canonical_project_path: &other_path,
+                    session_id: CODEX_ID,
+                    expected_history_revision: HISTORY_REVISION,
+                },
+                &history,
+            ),
+            Err(ExternalSessionResumeUnavailableReason::SelectionUnavailable)
+        );
+
+        #[cfg(windows)]
+        {
+            let record_path = r"C:\work\agentterm-project";
+            let verbatim_path = r"\\?\C:\work\agentterm-project";
+            let history = history_collection(
+                ExternalSessionHistoryProvider::Codex,
+                vec![history_record(
+                    ExternalSessionHistoryProvider::Codex,
+                    record_path,
+                    CODEX_ID,
+                )],
+                HISTORY_REVISION,
+            );
+            let selected = validate_external_session_resume_selection(
+                &PreflightSelection {
+                    provider: "codex",
+                    canonical_project_path: verbatim_path,
+                    session_id: CODEX_ID,
+                    expected_history_revision: HISTORY_REVISION,
+                },
+                &history,
+            )
+            .expect("verbatim Windows project path should match the history record");
+            assert_eq!(selected.canonical_project_path, record_path);
+        }
     }
 
     #[test]
