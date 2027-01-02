@@ -280,11 +280,9 @@ describe("ExternalSessionsDialog", () => {
       (screen.getByRole("checkbox") as HTMLInputElement).disabled,
     ).toBe(true);
     expect(
-      (
-        screen.getByRole("button", {
-          name: "确认并启动受管会话",
-        }) as HTMLButtonElement
-      ).disabled,
+      (screen.getByRole("button", {
+        name: "确认并启动受管会话",
+      }) as HTMLButtonElement).disabled,
     ).toBe(true);
   });
 
