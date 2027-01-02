@@ -2582,7 +2582,7 @@ fn start_session_authorized(
                 tool_id,
                 &launch_dir.to_string_lossy(),
                 cli_session_id,
-            )?;
+            )?
         } else {
             state.reserve_start(
                 session_id,
@@ -2627,8 +2627,8 @@ fn start_session_authorized(
                 cwd: launch_dir,
                 binary,
                 args: tool_args,
-                rows,
-                cols,
+                rows: request.rows,
+                cols: request.cols,
                 cli_session_id: resolved_cli_id,
                 title: normalized_title,
                 worktree_id: request.worktree_id.clone(),
@@ -2668,8 +2668,8 @@ fn start_session_authorized(
                 session_id,
                 tool_id,
                 project_dir: launch_dir,
-                rows,
-                cols,
+                rows: request.rows,
+                cols: request.cols,
                 tool_args,
                 tool_env,
                 schedule_bridge: Some(bridge),
