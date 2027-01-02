@@ -624,8 +624,8 @@ fn revision_for(
     };
     // Revision material contains only plain serializable values. Never fall back to
     // hashing empty bytes and returning a plausible revision when serialization fails.
-    let bytes = serde_json::to_vec(&material)
-        .expect("validated history revision material must serialize");
+    let bytes =
+        serde_json::to_vec(&material).expect("validated history revision material must serialize");
     format!("{:x}", Sha256::digest(bytes))
 }
 
