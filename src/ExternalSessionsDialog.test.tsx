@@ -276,9 +276,9 @@ describe("ExternalSessionsDialog", () => {
       (await screen.findAllByRole("button", { name: "选择此历史" }))[0],
     );
     expect(await screen.findByText(/预检未通过/)).toBeTruthy();
-    expect(
-      (screen.getByRole("checkbox") as HTMLInputElement).disabled,
-    ).toBe(true);
+    expect((screen.getByRole("checkbox") as HTMLInputElement).disabled).toBe(
+      true,
+    );
     expect(
       (
         screen.getByRole("button", {
@@ -366,9 +366,9 @@ describe("ExternalSessionsDialog", () => {
       (await screen.findAllByRole("button", { name: "选择此历史" }))[0],
     );
     expect(await screen.findByText(/未找到唯一匹配的已登记项目/)).toBeTruthy();
-    expect(
-      (screen.getByRole("checkbox") as HTMLInputElement).disabled,
-    ).toBe(true);
+    expect((screen.getByRole("checkbox") as HTMLInputElement).disabled).toBe(
+      true,
+    );
     view.unmount();
 
     mocks.invoke.mockReset();
@@ -462,9 +462,9 @@ describe("ExternalSessionsDialog", () => {
       await Promise.resolve();
     });
     expect(start).not.toHaveBeenCalled();
-    expect(
-      (screen.getByRole("checkbox") as HTMLInputElement).checked,
-    ).toBe(false);
+    expect((screen.getByRole("checkbox") as HTMLInputElement).checked).toBe(
+      false,
+    );
   });
 
   it("resets confirmation when the snapshot revision changes after preflight", async () => {
