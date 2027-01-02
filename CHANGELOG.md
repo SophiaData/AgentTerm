@@ -2,6 +2,13 @@
 
 > 给老板看的白话流水账：每完成一个功能记一条，新条目在最上面。
 
+## 未发布：安装态资源基线与成本可见验收（任务 84，PR #268 进行中）
+
+- 新增共享安装态资源采样与预算校验：分别记录工作台、内置 daemon、Agent 子进程和总计的冷启动、RSS、累计 CPU、存储峰值/增长与退出残留，所有缺失身份、越界、不可读指标和退出残留均失败关闭。
+- 补上 macOS 安装态 DMG/app 资源探针，通过包内 daemon 的 `pty/start` 启动真实官方 Claude Code CLI 并走交互式回环请求；Windows 复用既有安装态文件引用与审批流程接入机器可读 JSON、退出身份核验和预算评估。
+- 用 GitHub-hosted runner 的真实样本冻结 `scripts/resource-budgets.json`：Windows run `53214712134` 与 macOS run `53218654816`；冷启动、RSS、CPU、appData/cliProfile 与日志增长均留 hosted-runner 头部余量，退出残留上限固定为 0。`observe` 校准 run 只作样本，冻结后的新 head 仍需重新通过 `Project quality` 和两平台串行 `Build packages`。
+- 仅代表 GitHub-hosted 隔离安装环境，不代表真实 Apple Silicon 设备、Windows 真实桌面、长时运行或正式签名/公证/升级验收；PR #268 未合并、未发布。
+
 ## 未发布：macOS arm64 GitHub Actions 产品验收恢复（任务 82，PR #266 已合入、未发布）
 
 - 恢复 macOS arm64 质量门。修复 macOS Clippy 多余返回、测试临时目录和宿主机绝对路径夹具、macOS 僵尸进程组探测返回 `EPERM` 时的停止确认，以及 LibreSSL 下临时 CA 扩展生成。生产路径安全校验、进程树停止确认和 HTTPS 主机名/证书校验都没有放宽。

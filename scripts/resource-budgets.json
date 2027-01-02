@@ -1,13 +1,69 @@
 {
   "schemaVersion": 1,
-  "status": "observe",
-  "platformProfile": "github-hosted-calibration-pending",
+  "status": "calibrated",
+  "platformProfile": "github-hosted-2027-01-02",
   "derivation": {
-    "method": "Observe real Windows and macOS packaged acceptance samples before setting calibrated upper bounds.",
-    "calibrationRuns": {}
+    "method": "Calibrate each upper bound from one real packaged acceptance sample on the matching GitHub-hosted runner. Round RSS up to the next 16 MiB boundary, larger storage profiles up to 32 MiB, small appData up to 4 MiB, and log/transcript up to 2 MiB; add 1 second to cold start; allow 0.25 CPU-seconds for idle work and 0.5 CPU-seconds for active work so zero samples do not become fixed caps; keep residual processes at 0. Upper bounds catch material regressions while allowing hosted-runner variance; they are not a long-duration or physical-device performance guarantee.",
+    "calibrationRuns": {
+      "windows": {
+        "commit": "5c282aed087a10e3cc880e9d3908f9a25d4d32fd",
+        "runId": "53214712134",
+        "artifact": "agentterm-resource-baseline-windows-latest",
+        "runner": "windows-latest",
+        "note": "7edbb12dfea4bb2c13f3d702fb1b5c5db242b3c3 changed only the macOS resource probe; the Windows probe code is identical."
+      },
+      "macos": {
+        "commit": "7edbb12dfea4bb2c13f3d702fb1b5c5db242b3c3",
+        "runId": "53218654816",
+        "artifact": "agentterm-resource-baseline-macos-15",
+        "runner": "macos-15"
+      }
+    }
   },
   "platforms": {
-    "windows": {},
-    "macos": {}
+    "windows": {
+      "coldStartMsMax": 1733,
+      "idleWorkbenchRssBytesMax": 369098752,
+      "idleDaemonRssBytesMax": 16777216,
+      "idleWorkbenchCpuSecondsMax": 0.25,
+      "idleDaemonCpuSecondsMax": 0.25,
+      "activeWorkbenchRssBytesMax": 469762048,
+      "activeDaemonRssBytesMax": 33554432,
+      "activeAgentRssBytesMax": 218103808,
+      "activeTotalRssBytesMax": 704643072,
+      "activeWorkbenchCpuSecondsMax": 0.5,
+      "activeDaemonCpuSecondsMax": 0.5,
+      "activeAgentCpuSecondsMax": 0.5,
+      "activeTotalCpuSecondsMax": 0.5,
+      "appDataPeakBytesMax": 33554432,
+      "appDataGrowthBytesMax": 33554432,
+      "cliProfilePeakBytesMax": 33554432,
+      "cliProfileGrowthBytesMax": 33554432,
+      "logTranscriptPeakBytesMax": 2097152,
+      "logTranscriptGrowthBytesMax": 2097152,
+      "residualProcessesMax": 0
+    },
+    "macos": {
+      "coldStartMsMax": 2548,
+      "idleWorkbenchRssBytesMax": 83886080,
+      "idleDaemonRssBytesMax": 8388608,
+      "idleWorkbenchCpuSecondsMax": 0.25,
+      "idleDaemonCpuSecondsMax": 0.25,
+      "activeWorkbenchRssBytesMax": 83886080,
+      "activeDaemonRssBytesMax": 8388608,
+      "activeAgentRssBytesMax": 201326592,
+      "activeTotalRssBytesMax": 285212672,
+      "activeWorkbenchCpuSecondsMax": 0.5,
+      "activeDaemonCpuSecondsMax": 0.5,
+      "activeAgentCpuSecondsMax": 0.5,
+      "activeTotalCpuSecondsMax": 0.5,
+      "appDataPeakBytesMax": 4194304,
+      "appDataGrowthBytesMax": 4194304,
+      "cliProfilePeakBytesMax": 33554432,
+      "cliProfileGrowthBytesMax": 33554432,
+      "logTranscriptPeakBytesMax": 2097152,
+      "logTranscriptGrowthBytesMax": 2097152,
+      "residualProcessesMax": 0
+    }
   }
 }

@@ -1,5 +1,14 @@
 # Testing policy
 
+## 2027-01-02 · 安装态资源基线与成本可见验收（任务 84，PR #268）
+
+- `scripts/resource_baseline.py` 以有界进程表和隔离目录扫描采样冷启动、空闲与执行阶段的工作台、daemon、Agent 及总计 RSS/累计 CPU、存储峰值/增长和退出残留。缺根、缺 daemon、父链断裂、启动时间倒置、PID/启动身份复用、指标不可读、命令或存储越界、退出残留均失败关闭；空闲未启动 Agent 明确记为 `unavailable/not_started`。
+- `scripts/resource_baseline.py self-test` 纳入 `Project quality`，覆盖缺根、缺父链、身份错配、子早于父启动、命令输出超限、存储越界、退出残留失败、PID 复用及零样本不冒充成功；Rust `resource_usage` 同步补充异常启动时间与缺根/缺子进程回归。
+- 观察样本：Windows `Build packages` run `53214712134`（commit `5c282aed087a10e3cc880e9d3908f9a25d4d32fd`，artifact `agentterm-resource-baseline-windows-latest`）冷启动 733 ms、空闲工作台/daemon RSS 364,728,320 / 15,740,928 B、执行工作台/daemon/Agent/总计 RSS 461,918,208 / 24,961,024 / 210,710,528 / 697,589,760 B，退出残留 0（12 身份，PID 复用 0）。macOS `Build packages` run `53218654816`（commit `7edbb12dfea4bb2c13f3d702fb1b5c5db242b3c3`，artifact `agentterm-resource-baseline-macos-15`）冷启动 1,548 ms、空闲工作台/daemon RSS 79,495,168 / 5,128,192 B、执行工作台/daemon/Agent/总计 RSS 79,446,016 / 5,472,256 / 201,195,520 / 280,985,600 B，真实 PTY 输出 2,797 B、退出码 0、退出残留 0（4 身份，PID 复用 0）。两份 artifact 不含原始输出正文、环境、路径或凭据。
+- `scripts/resource-budgets.json` 已由观察样本冻结为 `calibrated` 上界：冷启动 +1 秒，RSS 向上取整到下一个 16 MiB，存储按小/大 profile 留到 4/32 MiB，日志/transcript 留 2 MiB；空闲 CPU 允许 0.25 CPU-s，执行中各组分别允许 0.5 CPU-s，不把 0 样本当固定上限；退出残留保持 0。计算方式与精确 run/commit 绑定记录在该文件 `derivation`。
+- 这些运行使用 `observe` 预算，只用于样本校准；冻结预算后的精确 head 必须重新依次通过 `Project quality`、仅 Windows `Build packages` 与仅 macOS `Build packages`。结果待回填，不把旧 head 或单次样本写成最终门禁通过。
+- 证据边界：仅覆盖 GitHub-hosted 隔离 runner 上的安装包、隔离目录、本地回环 fixture 与真实官方 Claude Code CLI。真实 Apple Silicon 设备、Windows 真实用户桌面、长时运行、正式签名/公证/升级、真实在线模型账号和生产数据仍需单独验收。
+
 ## 2027-01-01 · macOS arm64 GitHub Actions 产品验收恢复（任务 82，PR #266）
 
 - 质量门修复覆盖 macOS Clippy `needless_return`、Unix 测试临时目录系统别名规范化、Windows `git worktree` 不接受 verbatim 临时路径前缀，以及 `daemon_adapter` 测试夹具使用宿主机平台绝对路径。生产路径不得经过符号链接或 Windows 重解析点的校验和既有负向测试均未放宽。

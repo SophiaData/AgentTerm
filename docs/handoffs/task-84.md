@@ -3,7 +3,7 @@
 - 负责人：高廷凯 / 任务 84 执行代理
 - 分支：`test/task84-resource-baseline-20270101`
 - 基线：`origin/main` `9dd621bdeaac5de64af536423df16567fd109677`（任务 83 / PR #267 合并后）
-- 状态：实现与校准中，PR 待创建/验证；未合并、未发布。
+- 状态：实现、校准与验证中，[PR #268](https://github.com/SophiaData/AgentTerm/pull/268) 未合并、未发布。
 - 修改范围：共享资源采样与预算校验脚本、Windows/macOS 安装态资源探针接线、质量门自测、任务 84 交接及对应状态文档。
 - 边界：只使用 GitHub-hosted runner 的隔离安装包、隔离目录、本地回环 fixture 和真实官方 Claude Code CLI；不访问真实账号、生产数据或用户真实项目，不终止任何非本探针进程。
 
@@ -39,7 +39,7 @@ PRD 的“成本可见”和架构“轻量化与资源生命周期”要求两�
 新增 `scripts/macos-resource-host.swift` 与 `scripts/check-macos-packaged-resources.py`，挂载安装态 DMG 后运行其中 `.app`：
 
 - Swift host 只负责启动 app、确认主窗口可见、记录真实冷启动时间并按文件信号走正常退出；
-- app 自动启动包内 `agenttermd`，确认 `/healthz` 发布 `pty/direct` 与 `pty/start` 后，通过本地认证 RPC 启动真实官方 Claude Code CLI（隔离官方 npm 包 2.1.358）执行一次性 loopback prompt；不使用回显程序伪装 Agent；
+- app 自动启动包内 `agenttermd`，确认 `/healthz` 发布 `pty/direct` 与 `pty/start` 后，通过本地认证 RPC 以与质量门相同的交互式参数启动真实官方 Claude Code CLI（隔离官方 npm 包 2.1.358）；探针应答 PTY 终端查询，等待提示符后发送固定 loopback prompt，并核对真实输出与正常退出；
 - 记录 `idle-1`、`idle-2`、`cli-ready`、`active-1`、`active-2`、`post-cli-exit` 与 `post-exit`，并保存真实 PTY 累计输出字节差（不保存输出正文）；
 - 结束后只针对本次启动且启动身份匹配的 app/daemon 做清理，并校验全部已观察进程身份无残留；
 - `$RUNNER_TEMP/agentterm-resource-macos.json` artifact。
@@ -62,12 +62,32 @@ PRD 的“成本可见”和架构“轻量化与资源生命周期”要求两�
 
 ## 预算推导
 
-待校准：将在精确 PR head 上串行触发仅 Windows 与仅 macOS `Build packages`，读取真实 JSON artifact 后登记冷启动、工作台/daemon/Agent RSS 与 CPU、存储峰值/增长预算及 hosted runner 余量；不使用固定假数字。
+预算已按 GitHub-hosted runner 的真实安装态样本冻结，状态为 `calibrated`。计算口径为：冷启动增加 1 秒；RSS 向上取整到下一个 16 MiB；`appData` 向上取整到 4 MiB，`cliProfile` 向上取整到 32 MiB；日志/transcript 单独留 2 MiB；空闲 CPU 分别允许 0.25 CPU-s，执行中工作台、daemon、Agent 与总计分别允许 0.5 CPU-s（不使用 0 作为永久上限）；退出残留硬保持 0。算法和 run 绑定写在 `scripts/resource-budgets.json` 的 `derivation`。
+
+| 指标 | 样本来源 | 实测 | 冻结上限 |
+| --- | --- | ---: | ---: |
+| Windows 冷启动 | run `53214712134`（commit `5c282aed`） | 733 ms | 1,733 ms |
+| Windows 空闲 RSS（workbench / daemon） | 同上 | 364,728,320 / 15,740,928 B | 369,098,752 / 16,777,216 B |
+| Windows 执行 RSS（workbench / daemon / agent / total） | 同上 | 461,918,208 / 24,961,024 / 210,710,528 / 697,589,760 B | 469,762,048 / 33,554,432 / 218,103,808 / 704,643,072 B |
+| Windows 空闲 CPU（workbench / daemon） | 同上 | 0.015625 / 0.03125 CPU-s | 0.25 / 0.25 CPU-s |
+| Windows 执行 CPU（workbench / daemon / agent / total） | 同上 | 0.109375 / 0.015625 / 0.015625 / 0.140625 CPU-s | 0.5 / 0.5 / 0.5 / 0.5 CPU-s |
+| Windows 存储（appData / cliProfile / log-transcript） | 同上 | 26,220,335 / 21,049,323 / 641,769 B 峰值 | 33,554,432 / 33,554,432 / 2,097,152 B |
+| macOS 冷启动 | run `53218654816`（commit `7edbb12d`） | 1,548 ms | 2,548 ms |
+| macOS 空闲 RSS（workbench / daemon） | 同上 | 79,495,168 / 5,128,192 B | 83,886,080 / 8,388,608 B |
+| macOS 执行 RSS（workbench / daemon / agent / total） | 同上 | 79,446,016 / 5,472,256 / 201,195,520 / 280,985,600 B | 83,886,080 / 8,388,608 / 201,326,592 / 285,212,672 B |
+| macOS 空闲 CPU（workbench / daemon） | 同上 | 0.03 / 0.01 CPU-s | 0.25 / 0.25 CPU-s |
+| macOS 执行 CPU（workbench / daemon / agent / total） | 同上 | 0 / 0 / 0.01 / 0.01 CPU-s | 0.5 / 0.5 / 0.5 / 0.5 CPU-s |
+| macOS 存储（appData / cliProfile / log-transcript） | 同上 | 412,028 / 20,542,802 / 99,135 B 峰值 | 4,194,304 / 33,554,432 / 2,097,152 B |
+| 两平台退出残留 | 各自 artifact `post-exit` | 0 / 0（12 / 4 identities，reused 0） | 0 / 0 |
+
+Windows 的自校准样本 run `53214712134` 跑在 `5c282aed`；随后 `7edbb12d` 仅修改 macOS 资源探针，没有改 Windows 探针。macOS 样本 run `53218654816` 的 artifact 为 `agentterm-resource-baseline-macos-15`（digest `f695129f187c3a088925ba47720fd96fdb06d74303662ad34c1f6a4bfea90954`），记录真实官方 Claude Code 输出 2,797 B、退出码 0，以及 `post-exit` 4 个身份全部确认消失。两份 artifact 仅保留标签、计数、字节、毫秒、PID/启动身份和缺失原因，没有原始 PTY、环境、命令、凭据或路径。
 
 ## 验证
 
 - 本机仅源码阅读、编辑和 diff 审查，未运行测试、构建、lint、格式、类型检查或 `git diff --check`；真实证据只认精确 PR head 的 GitHub Actions。
-- `Project quality`、仅 Windows 与仅 macOS `Build packages` 的精确 head、run、artifact 名称和实测结果待回填。
+- `7edbb12dfea4bb2c13f3d702fb1b5c5db242b3c3` 的 `Project quality` run `53218643444` 已通过；同 head 的仅 macOS `Build packages` run `53218654816` 也以观察态成功（`desktop (macos-15)` 与 `macos-resource-baseline` 均成功），仅用于取得样本。
+- 观察校准 run 中 Windows 为 `Build packages` `53214712134`，这些带 `observe` 预算的运行只用于提取真实样本，不作为最终门禁。
+- 冻结 `calibrated` 预算后的最终精确 head `Project quality`、仅 Windows 与仅 macOS `Build packages` 的 run 和结果待回填；每次触发前核对运行 `headSha` 等于最终 head。
 
 ## 待核实项
 
