@@ -3,11 +3,11 @@
 //! This module never builds shell command strings, accepts only a canonical
 //! `owner/repo#number` reference, and discards raw command output after parsing.
 
+use crate::task_document::GitHubIssueSource;
 use crate::task_process::{
     BoundedCaptureOutput, BoundedCaptureSpec, ProcessError, capture_bounded,
 };
 use crate::tools::{ResolveResult, candidate_search_dirs, is_windows_batch, resolve_binary};
-use crate::task_document::GitHubIssueSource;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::path::PathBuf;
@@ -98,12 +98,8 @@ impl GitHubIssueError {
             Self::InvalidReference => {
                 "GitHub Issue 引用必须是规范的 owner/repo#number，且编号与仓库名合法。"
             }
-            Self::Unavailable => {
-                "未找到可安全执行的 GitHub CLI（gh）；仅支持本机原生 gh。"
-            }
-            Self::Authentication => {
-                "GitHub CLI 未登录或认证不可用，请先在用户环境中完成 gh 登录。"
-            }
+            Self::Unavailable => "未找到可安全执行的 GitHub CLI（gh）；仅支持本机原生 gh。",
+            Self::Authentication => "GitHub CLI 未登录或认证不可用，请先在用户环境中完成 gh 登录。",
             Self::RateLimited => "GitHub 只读接口暂时限流，请稍后重试。",
             Self::Network => "读取 GitHub Issue 时网络不可用，请检查本机网络后重试。",
             Self::NotFound => "GitHub Issue 不存在，或当前账号无权只读访问。",
@@ -291,10 +287,7 @@ fn classify_failure(stderr: &[u8]) -> GitHubIssueError {
     {
         return GitHubIssueError::Authentication;
     }
-    if text.contains("http 404")
-        || text.contains("status: 404")
-        || text.contains("not found")
-    {
+    if text.contains("http 404") || text.contains("status: 404") || text.contains("not found") {
         return GitHubIssueError::NotFound;
     }
     if text.contains("could not resolve")
@@ -333,9 +326,7 @@ fn parse_issue_response(
 ) -> Result<GitHubIssueSnapshot, GitHubIssueError> {
     let value: serde_json::Value =
         serde_json::from_slice(stdout).map_err(|_| GitHubIssueError::InvalidResponse)?;
-    let object = value
-        .as_object()
-        .ok_or(GitHubIssueError::InvalidResponse)?;
+    let object = value.as_object().ok_or(GitHubIssueError::InvalidResponse)?;
     if object.contains_key("pull_request") {
         return Err(GitHubIssueError::PullRequest);
     }
@@ -344,9 +335,10 @@ fn parse_issue_response(
         return Err(GitHubIssueError::InvalidResponse);
     }
     let node_id = required_string(object, "node_id", 128)?;
-    if !node_id.bytes().all(|byte| {
-        byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'=')
-    }) {
+    if !node_id
+        .bytes()
+        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'='))
+    {
         return Err(GitHubIssueError::InvalidResponse);
     }
     let number = required_u64(object, "number")?;
@@ -391,8 +383,7 @@ fn parse_issue_response(
         _ => return Err(GitHubIssueError::InvalidResponse),
     };
     let raw_labels = string_list_from_objects(object, "labels", "name", MAX_LABELS)?;
-    let raw_assignees =
-        string_list_from_objects(object, "assignees", "login", MAX_ASSIGNEES)?;
+    let raw_assignees = string_list_from_objects(object, "assignees", "login", MAX_ASSIGNEES)?;
     let created_at = required_string(object, "created_at", MAX_LIFECYCLE_FIELD_BYTES)?;
     let updated_at = required_string(object, "updated_at", MAX_LIFECYCLE_FIELD_BYTES)?;
     if chrono::DateTime::parse_from_rfc3339(&created_at).is_err()
@@ -424,9 +415,7 @@ fn parse_issue_response(
     if title.trim().is_empty() {
         return Err(GitHubIssueError::InvalidResponse);
     }
-    let body = raw_body.map(|value| {
-        sanitize_multiline_text(value, MAX_STORED_BODY_BYTES)
-    });
+    let body = raw_body.map(|value| sanitize_multiline_text(value, MAX_STORED_BODY_BYTES));
     let labels = sanitize_string_list(&raw_labels, MAX_LABELS, 128)?;
     let assignees = sanitize_string_list(&raw_assignees, MAX_ASSIGNEES, 128)?;
     let issue = GitHubIssueSource {
@@ -677,9 +666,9 @@ pub(crate) fn github_issue_plan_task_id(node_id: &str) -> String {
 pub(crate) fn valid_sanitized_inline_text(value: &str, limit: usize) -> bool {
     !value.trim().is_empty()
         && value.len() <= limit
-        && !value.chars().any(|character| {
-            character.is_control() || hidden_or_bidi(character)
-        })
+        && !value
+            .chars()
+            .any(|character| character.is_control() || hidden_or_bidi(character))
 }
 
 pub(crate) fn valid_sanitized_multiline_text(value: &str, limit: usize) -> bool {
@@ -705,14 +694,16 @@ pub(crate) fn validate_issue_source(source: &GitHubIssueSource) -> Result<(), St
     }
     if source.node_id.is_empty()
         || source.node_id.len() > 128
-        || !source.node_id.bytes().all(|byte| {
-            byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'=')
-        })
+        || !source
+            .node_id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'='))
         || !matches!(source.state.as_str(), "open" | "closed")
         || !valid_sanitized_inline_text(&source.title, MAX_STORED_TITLE_BYTES)
-        || source.body.as_ref().is_some_and(|body| {
-            !valid_sanitized_multiline_text(body, MAX_STORED_BODY_BYTES + 32)
-        })
+        || source
+            .body
+            .as_ref()
+            .is_some_and(|body| !valid_sanitized_multiline_text(body, MAX_STORED_BODY_BYTES + 32))
         || source.labels.len() > MAX_LABELS
         || source.assignees.len() > MAX_ASSIGNEES
         || source
@@ -727,9 +718,10 @@ pub(crate) fn validate_issue_source(source: &GitHubIssueSource) -> Result<(), St
         || chrono::DateTime::parse_from_rfc3339(&source.created_at).is_err()
         || chrono::DateTime::parse_from_rfc3339(&source.updated_at).is_err()
         || source.content_sha256.len() != 64
-        || !source.content_sha256.bytes().all(|byte| {
-            byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)
-        })
+        || !source
+            .content_sha256
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
     {
         return Err("来源任务身份无效或超出范围".into());
     }
@@ -907,19 +899,45 @@ pub(crate) mod tests {
         )
         .unwrap();
         assert_eq!(snapshot.issue.node_id, "I_kwDOExample_42");
-        assert_eq!(snapshot.task_id, github_issue_plan_task_id("I_kwDOExample_42"));
+        assert_eq!(
+            snapshot.task_id,
+            github_issue_plan_task_id("I_kwDOExample_42")
+        );
         assert!(snapshot.issue.title.contains("[隐藏字符]"));
         assert!(snapshot.issue.title.contains("[REDACTED]"));
         assert!(!snapshot.issue.title.contains("sk-live-secret-value"));
-        assert!(snapshot.issue.body.as_deref().unwrap().contains("[控制字符]"));
-        assert!(snapshot.issue.body.as_deref().unwrap().contains("[危险链接已移除]"));
-        assert!(snapshot.issue.body.as_deref().unwrap().contains("[REDACTED]"));
-        assert!(!snapshot
-            .issue
-            .body
-            .as_deref()
-            .unwrap()
-            .contains("opaque-value"));
+        assert!(
+            snapshot
+                .issue
+                .body
+                .as_deref()
+                .unwrap()
+                .contains("[控制字符]")
+        );
+        assert!(
+            snapshot
+                .issue
+                .body
+                .as_deref()
+                .unwrap()
+                .contains("[危险链接已移除]")
+        );
+        assert!(
+            snapshot
+                .issue
+                .body
+                .as_deref()
+                .unwrap()
+                .contains("[REDACTED]")
+        );
+        assert!(
+            !snapshot
+                .issue
+                .body
+                .as_deref()
+                .unwrap()
+                .contains("opaque-value")
+        );
         assert_eq!(snapshot.issue.content_sha256.len(), 64);
     }
 
@@ -988,8 +1006,11 @@ pub(crate) mod tests {
     fn title_changes_the_digest_while_immutable_node_id_keeps_the_task_identity() {
         let first_ref = parse_issue_reference("octocat/hello-world#42").unwrap();
         let first = parse_issue_response(&first_ref, fixture_json().as_bytes()).unwrap();
-        let second = parse_issue_response(&first_ref, fixture_json().replace("排查", "已重命名").as_bytes())
-            .unwrap();
+        let second = parse_issue_response(
+            &first_ref,
+            fixture_json().replace("排查", "已重命名").as_bytes(),
+        )
+        .unwrap();
         assert_eq!(first.task_id, second.task_id);
         assert_ne!(first.issue.content_sha256, second.issue.content_sha256);
         let renamed_ref = parse_issue_reference("octocat/renamed-repository#42").unwrap();
@@ -1051,8 +1072,10 @@ pub(crate) mod tests {
             let captured = runner.run(&wrong).unwrap();
             assert_ne!(captured.exit_code, 0, "{replacement}");
         }
-        let mut extra =
-            EXPECTED_ARGS.iter().map(ToString::to_string).collect::<Vec<_>>();
+        let mut extra = EXPECTED_ARGS
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>();
         extra.push("--include".into());
         assert_ne!(runner.run(&extra).unwrap().exit_code, 0);
     }
@@ -1140,14 +1163,11 @@ pub(crate) mod tests {
             }
             "invalid" => emit_stdout_fixture(b"{not json"),
             "pr" => {
-                let mut value: serde_json::Value =
-                    serde_json::from_str(&fixture_json()).unwrap();
+                let mut value: serde_json::Value = serde_json::from_str(&fixture_json()).unwrap();
                 value["pull_request"] = serde_json::json!({});
                 emit_stdout_fixture(serde_json::to_string(&value).unwrap().as_bytes());
             }
-            "changed" => {
-                emit_stdout_fixture(fixture_json().replace("排查", "已变更").as_bytes())
-            }
+            "changed" => emit_stdout_fixture(fixture_json().replace("排查", "已变更").as_bytes()),
             "oversize" => emit_stdout_fixture(&vec![b'x'; STDOUT_LIMIT + 1]),
             "hang" => std::thread::sleep(Duration::from_secs(30)),
             _ => std::process::exit(5),

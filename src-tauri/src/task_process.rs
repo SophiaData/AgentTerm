@@ -171,16 +171,8 @@ pub(crate) fn capture_bounded(
     let stdout = child.stdout.take().ok_or(ProcessError::OutputRead)?;
     let stderr = child.stderr.take().ok_or(ProcessError::OutputRead)?;
     let oversized = Arc::new(AtomicBool::new(false));
-    let stdout = spawn_read_bounded_prefix(
-        stdout,
-        spec.stdout_limit,
-        Arc::clone(&oversized),
-    );
-    let stderr = spawn_read_bounded_prefix(
-        stderr,
-        spec.stderr_limit,
-        Arc::clone(&oversized),
-    );
+    let stdout = spawn_read_bounded_prefix(stdout, spec.stdout_limit, Arc::clone(&oversized));
+    let stderr = spawn_read_bounded_prefix(stderr, spec.stderr_limit, Arc::clone(&oversized));
     let mut failure = None;
     let status = loop {
         if oversized.load(Ordering::Acquire) {

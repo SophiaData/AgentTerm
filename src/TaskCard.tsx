@@ -270,9 +270,7 @@ export function TaskCardView({
         <span>{projectName ?? displayPath(active.projectId)}</span>
         {document && <span>负责人 · {document.plan.owner}</span>}
       </div>
-      {document?.source ? (
-        <TaskSourceDetails source={document.source} />
-      ) : null}
+      {document?.source ? <TaskSourceDetails source={document.source} /> : null}
       {document ? (
         <section className="session-link-card" aria-label="关联 CLI 会话">
           <div>

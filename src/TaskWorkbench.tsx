@@ -553,11 +553,7 @@ export default function TaskWorkbench({
     newTaskOpen ||
     (view && activeTasks.length === 0),
   );
-  const blocked = actionsBlocked(
-    busy || githubPreviewing,
-    loading,
-    readError,
-  );
+  const blocked = actionsBlocked(busy || githubPreviewing, loading, readError);
   const needsSetup = readError?.includes("尚未初始化");
   const syncMessage = loading
     ? "正在读取任务…"
@@ -802,9 +798,7 @@ export default function TaskWorkbench({
           ? "该 GitHub Issue 已绑定当前活动任务，不能重复导入；请先处理对应预留。"
           : "来源任务已有活动占用；请先取消对应预留，再重新从看板进入。";
     } else if (
-      (view.queue ?? []).some((item) =>
-        isSourcedPlanTaskId(item.taskId),
-      )
+      (view.queue ?? []).some((item) => isSourcedPlanTaskId(item.taskId))
     ) {
       sourcePlanBlocker =
         "已有来源排障任务在排队，请先处理或取消后再进入新的来源计划。";
@@ -872,9 +866,7 @@ export default function TaskWorkbench({
         return;
       }
       if (
-        (view.queue ?? []).some((item) =>
-          isSourcedPlanTaskId(item.taskId),
-        )
+        (view.queue ?? []).some((item) => isSourcedPlanTaskId(item.taskId))
       ) {
         setActionError(
           "已有来源排障任务在排队，请先处理或取消后再进入新的来源计划。",
@@ -938,7 +930,9 @@ export default function TaskWorkbench({
   const previewGitHubIssue = useCallback(async () => {
     if (mutation.current || blockingRead.current || busy) return;
     if (readError || !view || loading) {
-      setGithubInputError("任务状态尚未确认，请先刷新后再只读预览 GitHub Issue。");
+      setGithubInputError(
+        "任务状态尚未确认，请先刷新后再只读预览 GitHub Issue。",
+      );
       return;
     }
     if (sourcePlan) {

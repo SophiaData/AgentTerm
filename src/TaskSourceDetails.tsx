@@ -37,9 +37,7 @@ export function TaskSourceDetails({
           {source.description ? (
             <details className="task-details">
               <summary>查看来源原文</summary>
-              <pre className="board-detail-source">
-                {source.description}
-              </pre>
+              <pre className="board-detail-source">{source.description}</pre>
             </details>
           ) : (
             <p className="tool-detail">来源任务无备注原文。</p>

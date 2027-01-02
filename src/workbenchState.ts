@@ -355,10 +355,10 @@ export function isGitHubIssuePlanTaskId(
   return Boolean(taskId && /^github-issue-plan:[0-9a-f]{64}$/.test(taskId));
 }
 
-export function isSourcedPlanTaskId(taskId: string | null | undefined): boolean {
-  return (
-    isTeambitionPlanTaskId(taskId) || isGitHubIssuePlanTaskId(taskId)
-  );
+export function isSourcedPlanTaskId(
+  taskId: string | null | undefined,
+): boolean {
+  return isTeambitionPlanTaskId(taskId) || isGitHubIssuePlanTaskId(taskId);
 }
 
 export function isTeambitionSource(

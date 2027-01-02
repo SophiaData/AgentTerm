@@ -161,9 +161,7 @@ export function PlanForm({
                   <option value={activeProject}>{activeProject}</option>
                 )}
               {lockedProjectId &&
-                !projects.some(
-                  (project) => project.id === lockedProjectId,
-                ) && (
+                !projects.some((project) => project.id === lockedProjectId) && (
                   <option value={lockedProjectId}>{lockedProjectId}</option>
                 )}
               {projects.map((project) => (

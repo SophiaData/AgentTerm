@@ -4252,7 +4252,9 @@ describe("task workbench", () => {
     fireEvent.click(checkbox);
     expect(submit().disabled).toBe(false);
 
-    fireEvent.change(goal, { target: { value: "核对 Issue 的本地影响（改）" } });
+    fireEvent.change(goal, {
+      target: { value: "核对 Issue 的本地影响（改）" },
+    });
     expect(checkbox.checked).toBe(false);
     expect(submit().disabled).toBe(true);
     fireEvent.change(goal, { target: { value: "核对 Issue 的本地影响" } });
@@ -4280,7 +4282,9 @@ describe("task workbench", () => {
         "已重新核对 GitHub Issue 并导入本地排障计划；尚未派发、未写回 GitHub。",
       ),
     ).toBeTruthy();
-    expect(screen.queryByRole("heading", { name: "确认本地排障计划" })).toBeNull();
+    expect(
+      screen.queryByRole("heading", { name: "确认本地排障计划" }),
+    ).toBeNull();
   });
 
   it("shows the bound state during GitHub preview without allowing duplicate import", async () => {

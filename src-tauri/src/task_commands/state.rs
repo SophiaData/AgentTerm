@@ -2063,9 +2063,7 @@ fn task_source_identity(
     })
 }
 
-fn github_issue_preview(
-    snapshot: crate::github_issue::GitHubIssueSnapshot,
-) -> GitHubIssuePreview {
+fn github_issue_preview(snapshot: crate::github_issue::GitHubIssueSnapshot) -> GitHubIssuePreview {
     GitHubIssuePreview {
         reference: snapshot.reference.canonical(),
         task_id: snapshot.task_id,

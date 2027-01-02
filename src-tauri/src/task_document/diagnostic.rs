@@ -1426,9 +1426,7 @@ fn report_markdown(
                 output.push_str(&format!("- 来源系统：{}\n", source.source_system));
                 output.push_str(&format!(
                     "- 结构化来源身份：`{}/{}/{}`\n",
-                    source.source_organization_id,
-                    source.source_project_id,
-                    source.source_task_id
+                    source.source_organization_id, source.source_project_id, source.source_task_id
                 ));
                 output.push_str(&format!("- 原标题：{}\n", inline_text(&source.title)));
             }
@@ -1440,10 +1438,7 @@ fn report_markdown(
                 output.push_str(&format!("- 来源系统：{}\n", source.source_system));
                 output.push_str(&format!("- 规范地址：`{}`\n", source.html_url));
                 output.push_str(&format!("- 节点标识：`{}`\n", source.node_id));
-                output.push_str(&format!(
-                    "- 内容摘要：`{}`\n",
-                    source.content_sha256
-                ));
+                output.push_str(&format!("- 内容摘要：`{}`\n", source.content_sha256));
             }
         }
         output.push_str("- 来源原文：未复制到本报告\n\n");

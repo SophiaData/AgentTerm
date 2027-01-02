@@ -969,11 +969,7 @@ fn github_issue_preview_and_reservation_are_read_only_until_explicit_import() {
     assert!(issue.title.contains("[REDACTED]"));
     assert!(!issue.title.contains("sk-live-secret-value"));
     assert!(issue.body.as_deref().unwrap().contains("[危险链接已移除]"));
-    assert!(!issue
-        .body
-        .as_deref()
-        .unwrap()
-        .contains("opaque-value"));
+    assert!(!issue.body.as_deref().unwrap().contains("opaque-value"));
 
     let occupied = state
         .reserve_github_issue_plan_with_runner(
@@ -1113,11 +1109,7 @@ fn github_rollback_failure_keeps_a_discoverable_cancellable_reservation() {
     assert_eq!(active.task_id, preview.task_id);
     assert_eq!(active.phase, "reserved");
     let cancelled = state
-        .cancel_reservation(
-            &preview.task_id,
-            active.generation,
-            current.ledger.revision,
-        )
+        .cancel_reservation(&preview.task_id, active.generation, current.ledger.revision)
         .unwrap();
     assert!(cancelled.active.is_none());
 }
