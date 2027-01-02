@@ -6,7 +6,7 @@
 
 - 新增共享安装态资源采样与预算校验：分别记录工作台、内置 daemon、Agent 子进程和总计的冷启动、RSS、累计 CPU、存储峰值/增长与退出残留，所有缺失身份、越界、不可读指标和退出残留均失败关闭。
 - 补上 macOS 安装态 DMG/app 资源探针，通过包内 daemon 的 `pty/start` 启动真实官方 Claude Code CLI 并走交互式回环请求；Windows 复用既有安装态文件引用与审批流程接入机器可读 JSON、退出身份核验和预算评估。
-- 用 GitHub-hosted runner 的真实样本冻结 `scripts/resource-budgets.json`：Windows run `53214712134` 与 macOS run `53218654816`；冷启动、RSS、CPU、appData/cliProfile 与日志增长均留 hosted-runner 头部余量，退出残留上限固定为 0。`observe` 校准 run 只作样本，冻结后的新 head 仍需重新通过 `Project quality` 和两平台串行 `Build packages`。
+- 用 GitHub-hosted runner 的真实样本冻结 `scripts/resource-budgets.json`：Windows run `53214712134` 与 macOS run `53218654816`；冷启动、RSS、CPU、appData/cliProfile 与日志增长均留 hosted-runner 头部余量，退出残留上限固定为 0。本次回填前的精确代码 head `7b0299c8ce75a8818d3b6401a30a34566aa82180` 已依次通过 `Project quality`（run `53221315299` attempt 2）、仅 Windows `Build packages`（run `53224246218`）与仅 macOS `Build packages`（run `53226729237`）；两平台 artifact 均评估为 `pass/calibrated`、20 checks/0 failed、退出残留 0。最终 PR head 的精确门禁以 PR #268 当前 checks 为准，完整证据见[任务 84 交接](docs/handoffs/task-84.md)。
 - 仅代表 GitHub-hosted 隔离安装环境，不代表真实 Apple Silicon 设备、Windows 真实桌面、长时运行或正式签名/公证/升级验收；PR #268 未合并、未发布。
 
 ## 未发布：macOS arm64 GitHub Actions 产品验收恢复（任务 82，PR #266 已合入、未发布）

@@ -3,7 +3,7 @@
 - 负责人：高廷凯 / 任务 84 执行代理
 - 分支：`test/task84-resource-baseline-20270101`
 - 基线：`origin/main` `9dd621bdeaac5de64af536423df16567fd109677`（任务 83 / PR #267 合并后）
-- 状态：实现、校准与验证中，[PR #268](https://github.com/SophiaData/AgentTerm/pull/268) 未合并、未发布。
+- 状态：代码验证完成；本次回填前的精确代码 head `7b0299c8ce75a8818d3b6401a30a34566aa82180` 已依次通过 `Project quality`、仅 Windows 与仅 macOS `Build packages`，[PR #268](https://github.com/SophiaData/AgentTerm/pull/268) 未合并、未发布。最终 PR head 的精确门禁以 PR #268 当前 checks 为准。
 - 修改范围：共享资源采样与预算校验脚本、Windows/macOS 安装态资源探针接线、质量门自测、任务 84 交接及对应状态文档。
 - 边界：只使用 GitHub-hosted runner 的隔离安装包、隔离目录、本地回环 fixture 和真实官方 Claude Code CLI；不访问真实账号、生产数据或用户真实项目，不终止任何非本探针进程。
 
@@ -87,7 +87,11 @@ Windows 的自校准样本 run `53214712134` 跑在 `5c282aed`；随后 `7edbb12
 - 本机仅源码阅读、编辑和 diff 审查，未运行测试、构建、lint、格式、类型检查或 `git diff --check`；真实证据只认精确 PR head 的 GitHub Actions。
 - `7edbb12dfea4bb2c13f3d702fb1b5c5db242b3c3` 的 `Project quality` run `53218643444` 已通过；同 head 的仅 macOS `Build packages` run `53218654816` 也以观察态成功（`desktop (macos-15)` 与 `macos-resource-baseline` 均成功），仅用于取得样本。
 - 观察校准 run 中 Windows 为 `Build packages` `53214712134`，这些带 `observe` 预算的运行只用于提取真实样本，不作为最终门禁。
-- 冻结 `calibrated` 预算后的最终精确 head `Project quality`、仅 Windows 与仅 macOS `Build packages` 的 run 和结果待回填；每次触发前核对运行 `headSha` 等于最终 head。
+- 冻结 `calibrated` 预算后，本次回填前的精确代码 head `7b0299c8ce75a8818d3b6401a30a34566aa82180` 已依次通过三道门禁，运行 `headSha` 均与该 commit 精确一致：
+  - `Project quality` run `53221315299` attempt 2 成功。首轮 `rust-windows` 的既有回归 `windows_cmd_descendant_stays_in_job_and_dies_when_job_closes` 60 秒超时（635 passed / 1 failed），仅重跑失败 job 一次后通过；未修改断言。
+  - 仅 Windows `Build packages` run `53224246218` 成功：`desktop (windows-latest)`、`windows-codex-reference`、`windows-data-workbench (claude)` 与 `windows-data-workbench (codex)` 均通过，macOS、TUI、npm 与 prerelease 按参数跳过。资源 artifact `agentterm-resource-baseline-windows-latest`（id `18434559338`）评估为 `pass/calibrated`，20 checks、0 failed，退出后身份 12、PID 复用 0、残留 0。
+  - 仅 macOS `Build packages` run `53226729237` 成功：`desktop (macos-15)` 与 `macos-resource-baseline` 均通过，Windows、TUI、npm 与 prerelease 按参数跳过。资源 artifact `agentterm-resource-baseline-macos-15`（id `18435839351`）评估为 `pass/calibrated`，20 checks、0 failed，真实 Agent 退出码 0、输出 2,795 B，退出后身份 5、PID 复用 0、残留 0。
+- 两平台最终 artifact 均已扫描，未命中原始 PTY 输出、环境、路径或凭据。最终 PR head 的精确门禁以 [PR #268 当前 checks](https://github.com/SophiaData/AgentTerm/pull/268/checks) 为准；本节的代码验证证据固定绑定 `7b0299c8ce75a8818d3b6401a30a34566aa82180`。
 
 ## 待核实项
 
