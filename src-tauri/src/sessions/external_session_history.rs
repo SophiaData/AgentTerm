@@ -1270,11 +1270,9 @@ mod tests {
             ..Default::default()
         };
         let before = tree_snapshot(fixture.path());
-        let registry_error = build_external_session_history(
-            &project_store,
-            &stores,
-            |_| Err("internal registry path must not leak".to_string()),
-        );
+        let registry_error = build_external_session_history(&project_store, &stores, |_| {
+            Err("internal registry path must not leak".to_string())
+        });
         let after = tree_snapshot(fixture.path());
         assert_eq!(before, after);
         assert_eq!(registry_error.snapshots.len(), 1);
