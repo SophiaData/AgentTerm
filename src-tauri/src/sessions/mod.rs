@@ -2519,7 +2519,7 @@ pub fn start_session(
                     state.inner(),
                     projects.inner(),
                     request.tool_id.clone(),
-                    request.project_path.clone(),
+                    external_request.project_path.to_string(),
                     request.cli_session_id.clone().unwrap_or_default(),
                     expected_history_revision.to_string(),
                 )
