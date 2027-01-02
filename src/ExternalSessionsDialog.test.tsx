@@ -11,9 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import ExternalSessionsDialog, {
   type ExternalSessionDiscovery,
 } from "./ExternalSessionsDialog";
-import type {
-  ExternalSessionHistoryCollection,
-} from "./ExternalSessionHistory";
+import type { ExternalSessionHistoryCollection } from "./ExternalSessionHistory";
 import { displayPath } from "./projects/displayPath";
 
 const mocks = vi.hoisted(() => ({ invoke: vi.fn() }));
