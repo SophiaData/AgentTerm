@@ -24,6 +24,8 @@ mod cli_history;
 mod daemon_adapter;
 mod daemon_checkpoint;
 mod external_discovery;
+#[allow(dead_code)] // The pure parser is wired into the resolver in the next backend slice.
+mod external_session_history;
 pub use external_discovery::ExternalSessionDiscovery;
 #[cfg(test)]
 mod native_claude_tests;

@@ -100,7 +100,7 @@ fn encode_claude_project_dir(project_path: &str) -> String {
         .collect()
 }
 
-fn parse_rfc3339_ms(raw: &str) -> Option<u64> {
+pub(super) fn parse_rfc3339_ms(raw: &str) -> Option<u64> {
     chrono::DateTime::parse_from_rfc3339(raw)
         .ok()
         .and_then(|dt| u64::try_from(dt.timestamp_millis()).ok())
