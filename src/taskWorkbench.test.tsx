@@ -4058,10 +4058,14 @@ describe("task workbench", () => {
 
   it("normalizes only canonical GitHub Issue references from references or exact issue URLs", () => {
     expect(
-      normalizeGitHubIssueReference("https://github.com/octocat/hello-world/issues/42"),
+      normalizeGitHubIssueReference(
+        "https://github.com/octocat/hello-world/issues/42",
+      ),
     ).toBe("octocat/hello-world#42");
     expect(
-      normalizeGitHubIssueReference("https://github.com/octocat/hello-world/issues/42/"),
+      normalizeGitHubIssueReference(
+        "https://github.com/octocat/hello-world/issues/42/",
+      ),
     ).toBe("octocat/hello-world#42");
     expect(normalizeGitHubIssueReference("octocat/hello-world#42")).toBe(
       "octocat/hello-world#42",
@@ -4219,7 +4223,9 @@ describe("task workbench", () => {
     });
     const input = await screen.findByLabelText("GitHub Issue 引用");
     fireEvent.change(input, {
-      target: { value: "https://github.com/octocat/hello-world/issues/42" },
+      target: {
+        value: "https://github.com/octocat/hello-world/issues/42",
+      },
     });
     fireEvent.click(screen.getByRole("button", { name: "只读预览" }));
     expect(
@@ -4280,7 +4286,9 @@ describe("task workbench", () => {
         "已重新核对 GitHub Issue 并导入本地排障计划；尚未派发、未写回 GitHub。",
       ),
     ).toBeTruthy();
-    expect(screen.queryByRole("heading", { name: "确认本地排障计划" })).toBeNull();
+    expect(
+      screen.queryByRole("heading", { name: "确认本地排障计划" }),
+    ).toBeNull();
   });
 
   it("shows the bound state during GitHub preview without allowing duplicate import", async () => {
