@@ -1488,9 +1488,7 @@ mod tests {
         assert_eq!(snapshot.records[0].session_id, VALID_ID);
         assert_eq!(
             snapshot.records[0].canonical_project_path,
-            normalize_comparable_path(
-                fs::canonicalize(&project).unwrap().to_str().unwrap()
-            )
+            normalize_comparable_path(fs::canonicalize(&project).unwrap().to_str().unwrap())
         );
     }
 
