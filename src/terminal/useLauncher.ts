@@ -14,6 +14,7 @@ export type StartOptions = {
   resume?: boolean;
   cliSessionId?: string | null;
   recoverySourceId?: string | null;
+  externalHistoryRevision?: string | null;
   title?: string | null;
   worktreeId?: string | null;
   modelOverride?: string | null;
@@ -162,35 +163,67 @@ export function createSessionStore(invoke: Invoke) {
       });
       return null;
     }
+    const externalHistoryMode = options?.externalHistoryRevision !== undefined;
+    if (externalHistoryMode) {
+      if (
+        !isResume ||
+        !options.cliSessionId?.trim() ||
+        !options.externalHistoryRevision?.trim() ||
+        options.recoverySourceId !== undefined ||
+        options.worktreeId !== undefined ||
+        options.modelOverride !== undefined
+      ) {
+        update({
+          startError: "外部历史恢复参数不完整，请重新确认后重试。",
+        });
+        return null;
+      }
+    }
     operation = true;
     mutationEpoch += 1;
     const navigationEpochAtStart = navigationEpoch;
     update({ starting: true, startError: null });
     const id = newSessionId();
     try {
-      const info = await invoke<SessionInfo>("start_session", {
+      const baseArgs = {
         sessionId: id,
         toolId: tool.id,
         projectPath: project.path,
         rows: DEFAULT_ROWS,
         cols: DEFAULT_COLS,
-        ...(options?.worktreeId ? { worktreeId: options.worktreeId } : {}),
-        ...(isResume ? { resume: true } : {}),
-        ...(options?.cliSessionId
-          ? { cliSessionId: options.cliSessionId }
-          : {}),
-        ...(isResume && options?.recoverySourceId !== undefined
-          ? { recoverySourceId: options.recoverySourceId }
-          : {}),
-        ...(options?.title?.trim() ? { title: options.title.trim() } : {}),
-        ...(options?.modelOverride
-          ? { modelOverride: options.modelOverride }
-          : {}),
-      });
+      };
+      const args: Record<string, unknown> = externalHistoryMode
+        ? {
+            ...baseArgs,
+            resume: true,
+            cliSessionId: options.cliSessionId,
+            externalHistoryRevision: options.externalHistoryRevision,
+          }
+        : {
+            ...baseArgs,
+            ...(options?.worktreeId ? { worktreeId: options.worktreeId } : {}),
+            ...(isResume ? { resume: true } : {}),
+            ...(options?.cliSessionId
+              ? { cliSessionId: options.cliSessionId }
+              : {}),
+            ...(isResume && options?.recoverySourceId !== undefined
+              ? { recoverySourceId: options.recoverySourceId }
+              : {}),
+            ...(options?.externalHistoryRevision !== undefined
+              ? { externalHistoryRevision: options.externalHistoryRevision }
+              : {}),
+            ...(options?.title?.trim() ? { title: options.title.trim() } : {}),
+            ...(options?.modelOverride
+              ? { modelOverride: options.modelOverride }
+              : {}),
+          };
+      const info = await invoke<SessionInfo>("start_session", args);
       const navigatedDuringResume =
         isResume && navigationEpoch !== navigationEpochAtStart;
       const resolvedTitle =
-        info.title?.trim() || options?.title?.trim() || null;
+        info.title?.trim() ||
+        (externalHistoryMode ? null : options?.title?.trim()) ||
+        null;
       const next: ActiveSession = {
         info: resolvedTitle ? { ...info, title: resolvedTitle } : info,
         label: resolvedTitle || `${tool.name} · ${++sequence}`,

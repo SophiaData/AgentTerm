@@ -154,9 +154,7 @@ impl ObservedProcess {
     }
 }
 
-pub(super) fn list_external_sessions(
-    state: tauri::State<'_, SessionManager>,
-) -> ExternalSessionDiscovery {
+pub(super) fn discover_external_sessions(state: &SessionManager) -> ExternalSessionDiscovery {
     let captured_at_ms = now_ms();
     let platform = current_platform();
     let managed = state.managed_process_identities();
@@ -171,6 +169,12 @@ pub(super) fn list_external_sessions(
         ),
         (_, Err(reason)) => unavailable(captured_at_ms, platform, reason),
     }
+}
+
+pub(super) fn list_external_sessions(
+    state: tauri::State<'_, SessionManager>,
+) -> ExternalSessionDiscovery {
+    discover_external_sessions(state.inner())
 }
 
 fn unavailable(

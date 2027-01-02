@@ -344,7 +344,7 @@ describe("WorkspaceSidebar", () => {
     expect(screen.getByRole("alert").textContent).toContain("检测失败");
   });
 
-  it("opens the read-only external session discovery from every workspace state", () => {
+  it("opens external session discovery from every workspace state", () => {
     const onOpenExternalSessions = vi.fn();
     const view = render(
       <WorkspaceSidebar
@@ -356,8 +356,8 @@ describe("WorkspaceSidebar", () => {
       />,
     );
     const button = screen.getByRole("button", { name: /外部会话/ });
-    expect(button.getAttribute("title")).toContain("只读查看");
-    expect(button.getAttribute("title")).toContain("不接管或输入");
+    expect(button.getAttribute("title")).toContain("外部 Claude Code / Codex");
+    expect(button.getAttribute("title")).toContain("只有显式确认后");
     fireEvent.click(button);
     expect(onOpenExternalSessions).toHaveBeenCalledTimes(1);
 

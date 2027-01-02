@@ -837,6 +837,64 @@ describe("independent CLI sessions", () => {
     expect(invoke.mock.calls[0][1]).not.toHaveProperty("recoverySourceId");
   });
 
+  it("sends only the confirmed external history resume payload and adds a managed tab", async () => {
+    const { store, invoke } = fixture();
+    const sessionId = await store.start(project, tool, {
+      resume: true,
+      cliSessionId: "01234567-89ab-4cde-8123-456789abcdef",
+      externalHistoryRevision: "history-revision-1",
+    });
+    expect(sessionId).not.toBeNull();
+    expect(invoke).toHaveBeenCalledWith("start_session", {
+      sessionId,
+      toolId: "claude",
+      projectPath: project.path,
+      rows: 30,
+      cols: 120,
+      resume: true,
+      cliSessionId: "01234567-89ab-4cde-8123-456789abcdef",
+      externalHistoryRevision: "history-revision-1",
+    });
+    const payload = invoke.mock.calls[0][1];
+    expect(payload).not.toHaveProperty("recoverySourceId");
+    expect(payload).not.toHaveProperty("worktreeId");
+    expect(payload).not.toHaveProperty("modelOverride");
+    expect(store.getSnapshot().sessions).toHaveLength(1);
+    expect(store.getSnapshot().activeId).toBe(sessionId);
+  });
+
+  it("rejects external history resume with forbidden overrides before starting", async () => {
+    const { store, invoke } = fixture();
+    const cliSessionId = "01234567-89ab-4cde-8123-456789abcdef";
+    await expect(
+      store.start(project, tool, {
+        resume: true,
+        cliSessionId,
+        externalHistoryRevision: "history-revision-1",
+        worktreeId: "wt-forbidden",
+      }),
+    ).resolves.toBeNull();
+    await expect(
+      store.start(project, tool, {
+        resume: true,
+        cliSessionId,
+        externalHistoryRevision: "history-revision-1",
+        modelOverride: "sonnet",
+      }),
+    ).resolves.toBeNull();
+    await expect(
+      store.start(project, tool, {
+        resume: true,
+        cliSessionId,
+        externalHistoryRevision: "history-revision-1",
+        recoverySourceId: "source-1",
+      }),
+    ).resolves.toBeNull();
+    expect(invoke).not.toHaveBeenCalled();
+    expect(store.getSnapshot().sessions).toHaveLength(0);
+    expect(store.getSnapshot().startError).toContain("外部历史恢复参数");
+  });
+
   it.each(["", "   ", null])(
     "refuses an explicit blank recovery source record: %s",
     async (recoverySourceId) => {

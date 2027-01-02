@@ -211,7 +211,7 @@ export default function WorkspaceSidebar({
       <button
         type="button"
         className="workspace-external-sessions"
-        title="只读查看本机外部 Claude Code / Codex 进程，不接管或输入"
+        title="查看本机外部 Claude Code / Codex 进程与历史；只有显式确认后才新开受管会话"
         onClick={onOpenExternalSessions}
       >
         <span>外部会话</span>

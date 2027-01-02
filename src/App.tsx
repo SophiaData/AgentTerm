@@ -629,9 +629,9 @@ function DesktopApp() {
       },
       {
         id: "external-sessions",
-        label: "外部会话 · 只读发现",
-        detail: "查看本机外部 Claude Code / Codex 进程，不接管",
-        keywords: "external session claude codex 外部 会话 只读 发现",
+        label: "外部会话 · 发现与受控恢复",
+        detail: "只读查看外部进程与历史；仅显式确认后才新开 AgentTerm 受管会话",
+        keywords: "external session claude codex 外部 会话 只读 发现 恢复",
         run: () => setExternalSessionsOpen(true),
       },
       {
@@ -1041,6 +1041,27 @@ function DesktopApp() {
       {externalSessionsOpen ? (
         <ExternalSessionsDialog
           onClose={() => setExternalSessionsOpen(false)}
+          projects={projects.projects}
+          tools={tools.tools}
+          onResumeExternalHistory={async (
+            project,
+            tool,
+            cliSessionId,
+            externalHistoryRevision,
+          ) => {
+            const started = await launcher.start(project, tool, {
+              resume: true,
+              cliSessionId,
+              externalHistoryRevision,
+            });
+            if (started === null) {
+              return false;
+            }
+            setActiveSpace("threads");
+            setProjectId(project.id);
+            setExternalSessionsOpen(false);
+            return true;
+          }}
         />
       ) : null}
     </AppShell>

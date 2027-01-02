@@ -3,6 +3,7 @@ from __future__ import annotations
 import importlib.util
 import json
 from pathlib import Path
+import tempfile
 import unittest
 
 
@@ -113,6 +114,90 @@ class NativeCodexFixtureContract(unittest.TestCase):
         reference_turn = json.loads(json.dumps(request))
         reference_turn["input"][0]["content"][0]["text"] = "E:\\project\\codex-first.md"
         self.assertFalse(self.accepts(reference_turn))
+
+    def write_external_rollout(self, codex_home, records):
+        sessions = codex_home / "sessions" / "2027" / "01" / "02"
+        sessions.mkdir(parents=True)
+        for index, record in enumerate(records):
+            rollout = sessions / f"rollout-{index}.jsonl"
+            if isinstance(record, str):
+                rollout.write_text(record + "\n", encoding="utf-8")
+            else:
+                rollout.write_text(json.dumps(record) + "\n", encoding="utf-8")
+
+    @staticmethod
+    def external_session_meta(session_id, cwd):
+        return {
+            "type": "session_meta",
+            "payload": {
+                "id": session_id,
+                "cwd": str(cwd),
+                "timestamp": "2027-01-02T12:00:00.000Z",
+            },
+        }
+
+    def test_external_codex_history_session_id_accepts_one_matching_rollout(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            codex_home = root / "codex"
+            project = root / "project"
+            project.mkdir()
+            self.write_external_rollout(
+                codex_home,
+                [self.external_session_meta("session-123", project)],
+            )
+
+            self.assertEqual(
+                self.native.external_codex_history_session_id(codex_home, project),
+                "session-123",
+            )
+
+    def test_external_codex_history_session_id_rejects_mismatched_cwd(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            codex_home = root / "codex"
+            project = root / "project"
+            other = root / "other"
+            project.mkdir()
+            other.mkdir()
+            self.write_external_rollout(
+                codex_home,
+                [self.external_session_meta("session-123", other)],
+            )
+
+            with self.assertRaisesRegex(RuntimeError, "isolated fixture project"):
+                self.native.external_codex_history_session_id(codex_home, project)
+
+    def test_external_codex_history_session_id_requires_exactly_one_rollout(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            codex_home = root / "codex"
+            project = root / "project"
+            project.mkdir()
+            self.write_external_rollout(
+                codex_home,
+                [
+                    self.external_session_meta("session-1", project),
+                    self.external_session_meta("session-2", project),
+                ],
+            )
+
+            with self.assertRaisesRegex(RuntimeError, "exactly one real Codex rollout"):
+                self.native.external_codex_history_session_id(codex_home, project)
+
+    def test_external_codex_history_session_id_rejects_non_meta_first_line(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            codex_home = root / "codex"
+            project = root / "project"
+            project.mkdir()
+            self.write_external_rollout(
+                codex_home,
+                [{"type": "event_msg", "payload": {}}],
+            )
+
+            with self.assertRaisesRegex(RuntimeError, "did not begin with session_meta"):
+                self.native.external_codex_history_session_id(codex_home, project)
 
 
 if __name__ == "__main__":
