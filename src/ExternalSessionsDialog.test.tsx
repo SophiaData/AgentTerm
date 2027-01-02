@@ -571,6 +571,15 @@ describe("ExternalSessionsDialog", () => {
     expect(screen.getByRole("heading", { name: "外部存活" })).toBeTruthy();
     expect(screen.getByRole("heading", { name: "CLI 历史记录" })).toBeTruthy();
     expect(screen.getByText("外部存活 1")).toBeTruthy();
+    const snapshotTime = new Date(Date.UTC(2026, 11, 31, 4, 0, 0)).toLocaleString(
+      "zh-CN",
+      { hour12: false },
+    );
+    expect(
+      screen.getByRole("status", {
+        name: `外部存活 1 已排除 AgentTerm 受管根 1 快照时间 ${snapshotTime}`,
+      }),
+    ).toBeTruthy();
     expect(screen.getAllByText("历史记录 1")).toHaveLength(2);
     expect(
       screen.getAllByText("不可发现（历史元数据未提供可靠时间）"),

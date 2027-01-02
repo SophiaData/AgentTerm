@@ -426,6 +426,7 @@ export default function ExternalSessionsDialog({
   }, [close]);
 
   const excluded = snapshot?.excludedManaged.length ?? 0;
+  const snapshotTime = snapshot ? formatTime(snapshot.capturedAtMs) : "";
   const refreshing = liveLoading || historyLoading || launching;
   const refresh = useCallback(() => {
     invalidateHistoryAction();
@@ -651,10 +652,14 @@ export default function ExternalSessionsDialog({
                 </div>
               ) : (
                 <>
-                  <div className="external-sessions-summary" role="status">
+                  <div
+                    className="external-sessions-summary"
+                    role="status"
+                    aria-label={`外部存活 ${snapshot.sessions.length} 已排除 AgentTerm 受管根 ${excluded} 快照时间 ${snapshotTime}`}
+                  >
                     <span>外部存活 {snapshot.sessions.length}</span>
                     <span>已排除 AgentTerm 受管根 {excluded}</span>
-                    <span>快照时间 {formatTime(snapshot.capturedAtMs)}</span>
+                    <span>快照时间 {snapshotTime}</span>
                   </div>
 
                   {snapshot.sessions.length ? (
