@@ -612,6 +612,19 @@ mod windows_job_tests {
     }
 
     #[test]
+    #[ignore = "spawned only by windows PTY job test"]
+    fn windows_pty_descendant_helper() {
+        let pid_file = std::path::PathBuf::from(
+            std::env::var_os("AGENTTERM_PTY_TEST_PIDFILE")
+                .expect("descendant helper requires AGENTTERM_PTY_TEST_PIDFILE"),
+        );
+        let staged_pid_file = pid_file.with_extension("pid.tmp");
+        std::fs::write(&staged_pid_file, format!("{}\n", std::process::id())).unwrap();
+        std::fs::rename(&staged_pid_file, &pid_file).unwrap();
+        std::thread::sleep(Duration::from_secs(30));
+    }
+
+    #[test]
     fn windows_cmd_descendant_stays_in_job_and_dies_when_job_closes() {
         let root = std::env::temp_dir().join(format!(
             "agentterm-pty-job-{}-{}",
@@ -621,22 +634,16 @@ mod windows_job_tests {
         std::fs::create_dir_all(&root).unwrap();
         let pid_file = root.join("descendant.pid");
         let staged_pid_file = root.join("descendant.pid.tmp");
-        let helper = root.join("helper.ps1");
-        std::fs::write(
-            &helper,
-            concat!(
-                "$stage = $env:AGENTTERM_PTY_TEST_PIDFILE + '.tmp'\n",
-                "[System.IO.File]::WriteAllText($stage, [string]$PID, ",
-                "[System.Text.Encoding]::ASCII)\n",
-                "[System.IO.File]::Move($stage, $env:AGENTTERM_PTY_TEST_PIDFILE)\n",
-                "Start-Sleep -Seconds 30\n",
-            ),
-        )
-        .unwrap();
+        let test_binary = std::env::current_exe().unwrap();
         let wrapper = root.join("start-cli.cmd");
         std::fs::write(
             &wrapper,
-            "@echo off\r\npowershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"%~dp0helper.ps1\"\r\nexit /b %ERRORLEVEL%\r\n",
+            concat!(
+                "@echo off\r\n",
+                "\"%AGENTTERM_PTY_TEST_CHILD_EXE%\" --ignored --nocapture --exact ",
+                "sessions::pty_process::windows_job_tests::windows_pty_descendant_helper\r\n",
+                "exit /b %ERRORLEVEL%\r\n",
+            ),
         )
         .unwrap();
         let pty = spawn_pty(
@@ -645,10 +652,16 @@ mod windows_job_tests {
             24,
             80,
             &[],
-            &[(
-                "AGENTTERM_PTY_TEST_PIDFILE".to_string(),
-                pid_file.to_string_lossy().into_owned(),
-            )],
+            &[
+                (
+                    "AGENTTERM_PTY_TEST_PIDFILE".to_string(),
+                    pid_file.to_string_lossy().into_owned(),
+                ),
+                (
+                    "AGENTTERM_PTY_TEST_CHILD_EXE".to_string(),
+                    test_binary.to_string_lossy().into_owned(),
+                ),
+            ],
         )
         .unwrap();
         let SpawnedPty {
