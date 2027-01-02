@@ -64,21 +64,21 @@ PRD 的“成本可见”和架构“轻量化与资源生命周期”要求两�
 
 预算已按 GitHub-hosted runner 的真实安装态样本冻结，状态为 `calibrated`。计算口径为：冷启动增加 1 秒；每项 RSS 上限取“实测值向上取整到下一个 16 MiB”与“实测值加 15% 后再向上取整到下一个 16 MiB”的较大值，确保至少 15% 余量；`appData` 向上取整到 4 MiB，`cliProfile` 向上取整到 32 MiB；日志/transcript 单独留 2 MiB；空闲 CPU 分别允许 0.25 CPU-s，执行中工作台、daemon、Agent 与总计分别允许 0.5 CPU-s（不使用 0 作为永久上限）；退出残留硬保持 0。算法和 run 绑定写在 `scripts/resource-budgets.json` 的 `derivation`。
 
-| 指标 | 样本来源 | 实测 | 冻结上限 |
-| --- | --- | ---: | ---: |
-| Windows 冷启动 | run `53214712134`（commit `5c282aed`） | 733 ms | 1,733 ms |
-| Windows 空闲 RSS（workbench / daemon） | 同上 | 364,728,320 / 15,740,928 B | 436,207,616（+19.60%）/ 33,554,432（+113.17%）B |
-| Windows 执行 RSS（workbench / daemon / agent / total） | 同上 | 461,918,208 / 24,961,024 / 210,710,528 / 697,589,760 B | 536,870,912（+16.23%）/ 33,554,432（+34.43%）/ 251,658,240（+19.43%）/ 805,306,368（+15.44%）B |
-| Windows 空闲 CPU（workbench / daemon） | 同上 | 0.015625 / 0.03125 CPU-s | 0.25 / 0.25 CPU-s |
-| Windows 执行 CPU（workbench / daemon / agent / total） | 同上 | 0.109375 / 0.015625 / 0.015625 / 0.140625 CPU-s | 0.5 / 0.5 / 0.5 / 0.5 CPU-s |
-| Windows 存储（appData / cliProfile / log-transcript） | 同上 | 26,220,335 / 21,049,323 / 641,769 B 峰值 | 33,554,432 / 33,554,432 / 2,097,152 B |
-| macOS 冷启动 | run `53218654816`（commit `7edbb12d`） | 1,548 ms | 2,548 ms |
-| macOS 空闲 RSS（workbench / daemon） | 同上 | 79,495,168 / 5,128,192 B | 100,663,296（+26.63%）/ 16,777,216（+227.16%）B |
-| macOS 执行 RSS（workbench / daemon / agent / total） | 同上 | 79,446,016 / 5,472,256 / 201,195,520 / 280,985,600 B | 100,663,296（+26.71%）/ 16,777,216（+206.59%）/ 234,881,024（+16.74%）/ 335,544,320（+19.42%）B |
-| macOS 空闲 CPU（workbench / daemon） | 同上 | 0.03 / 0.01 CPU-s | 0.25 / 0.25 CPU-s |
-| macOS 执行 CPU（workbench / daemon / agent / total） | 同上 | 0 / 0 / 0.01 / 0.01 CPU-s | 0.5 / 0.5 / 0.5 / 0.5 CPU-s |
-| macOS 存储（appData / cliProfile / log-transcript） | 同上 | 412,028 / 20,542,802 / 99,135 B 峰值 | 4,194,304 / 33,554,432 / 2,097,152 B |
-| 两平台退出残留 | 各自 artifact `post-exit` | 0 / 0（12 / 4 identities，reused 0） | 0 / 0 |
+| 指标                                                   | 样本来源                               |                                                   实测 |                                                                                        冻结上限 |
+| ------------------------------------------------------ | -------------------------------------- | -----------------------------------------------------: | ----------------------------------------------------------------------------------------------: |
+| Windows 冷启动                                         | run `53214712134`（commit `5c282aed`） |                                                 733 ms |                                                                                        1,733 ms |
+| Windows 空闲 RSS（workbench / daemon）                 | 同上                                   |                             364,728,320 / 15,740,928 B |                                                 436,207,616（+19.60%）/ 33,554,432（+113.17%）B |
+| Windows 执行 RSS（workbench / daemon / agent / total） | 同上                                   | 461,918,208 / 24,961,024 / 210,710,528 / 697,589,760 B |  536,870,912（+16.23%）/ 33,554,432（+34.43%）/ 251,658,240（+19.43%）/ 805,306,368（+15.44%）B |
+| Windows 空闲 CPU（workbench / daemon）                 | 同上                                   |                               0.015625 / 0.03125 CPU-s |                                                                               0.25 / 0.25 CPU-s |
+| Windows 执行 CPU（workbench / daemon / agent / total） | 同上                                   |        0.109375 / 0.015625 / 0.015625 / 0.140625 CPU-s |                                                                     0.5 / 0.5 / 0.5 / 0.5 CPU-s |
+| Windows 存储（appData / cliProfile / log-transcript）  | 同上                                   |               26,220,335 / 21,049,323 / 641,769 B 峰值 |                                                           33,554,432 / 33,554,432 / 2,097,152 B |
+| macOS 冷启动                                           | run `53218654816`（commit `7edbb12d`） |                                               1,548 ms |                                                                                        2,548 ms |
+| macOS 空闲 RSS（workbench / daemon）                   | 同上                                   |                               79,495,168 / 5,128,192 B |                                                 100,663,296（+26.63%）/ 16,777,216（+227.16%）B |
+| macOS 执行 RSS（workbench / daemon / agent / total）   | 同上                                   |   79,446,016 / 5,472,256 / 201,195,520 / 280,985,600 B | 100,663,296（+26.71%）/ 16,777,216（+206.59%）/ 234,881,024（+16.74%）/ 335,544,320（+19.42%）B |
+| macOS 空闲 CPU（workbench / daemon）                   | 同上                                   |                                      0.03 / 0.01 CPU-s |                                                                               0.25 / 0.25 CPU-s |
+| macOS 执行 CPU（workbench / daemon / agent / total）   | 同上                                   |                              0 / 0 / 0.01 / 0.01 CPU-s |                                                                     0.5 / 0.5 / 0.5 / 0.5 CPU-s |
+| macOS 存储（appData / cliProfile / log-transcript）    | 同上                                   |                   412,028 / 20,542,802 / 99,135 B 峰值 |                                                            4,194,304 / 33,554,432 / 2,097,152 B |
+| 两平台退出残留                                         | 各自 artifact `post-exit`              |                   0 / 0（12 / 4 identities，reused 0） |                                                                                           0 / 0 |
 
 Windows 的自校准样本 run `53214712134` 跑在 `5c282aed`；随后 `7edbb12d` 仅修改 macOS 资源探针，没有改 Windows 探针。macOS 样本 run `53218654816` 的 artifact 为 `agentterm-resource-baseline-macos-15`（digest `f695129f187c3a088925ba47720fd96fdb06d74303662ad34c1f6a4bfea90954`），记录真实官方 Claude Code 输出 2,797 B、退出码 0，以及 `post-exit` 4 个身份全部确认消失。两份 artifact 仅保留标签、计数、字节、毫秒、PID/启动身份和缺失原因，没有原始 PTY、环境、命令、凭据或路径。
 
