@@ -1313,27 +1313,63 @@ impl TaskLedgerState {
             return Err("受控执行正在运行，不能预留新任务".into());
         }
         let ledger = self.ledger_without_notification()?;
+        let before_claim = ledger
+            .queue_snapshot()
+            .map_err(|error| error.to_string())?;
+        if before_claim.revision != expected_ledger_revision {
+            return Err(LedgerError::Stale.to_string());
+        }
+        let planned_generation = before_claim
+            .generation
+            .checked_add(1)
+            .ok_or_else(|| "任务代次已到上限，不能创建新的来源计划".to_string())?;
+        let store = self.document_store(&task_id, planned_generation)?;
+        let mut claim_failure = None;
         let claimed = ledger
             .claim_checked_at_revision(
                 &task_id,
                 &project_id,
                 &self.owner_id,
                 expected_ledger_revision,
-                || Ok(()),
+                || {
+                    if store.exists() {
+                        claim_failure =
+                            Some("目标任务文档已经存在，不能覆盖或导入；旧文档未修改。".into());
+                        return Err(LedgerError::DocumentGate);
+                    }
+                    Ok(())
+                },
             )
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| claim_failure.unwrap_or_else(|| error.to_string()))?;
         plan.generation = claimed.generation;
-        let store = match self.document_store(&task_id, claimed.generation) {
-            Ok(store) => store,
-            Err(_) => {
-                drop(runtime);
-                self.notify_workbench_change_if(true);
-                return Err(
-                    "GitHub Issue 来源计划文档位置不可用；占用已保留并可在工作台取消对应预留后重试。"
-                        .into(),
-                );
-            }
-        };
+        if store.exists() {
+            let rollback = ledger.cancel_reservation_checked_exact(
+                &project_id,
+                &self.owner_id,
+                &task_id,
+                claimed.generation,
+                claimed.revision,
+                |active| {
+                    if runtime.contains_key(&task_id) || active.phase != Phase::Reserved {
+                        Err(LedgerError::DocumentGate)
+                    } else {
+                        Ok(())
+                    }
+                },
+            );
+            drop(runtime);
+            self.notify_workbench_change_if(true);
+            return Err(match rollback {
+                Ok(_) => {
+                    "目标任务文档已存在，未覆盖旧文件；本次新建且未派发的占用已精确回滚。"
+                        .into()
+                }
+                Err(_) => {
+                    "目标任务文档已存在，未覆盖旧文件；自动回滚未完成，占用已保留并可在工作台取消对应预留后重试。"
+                        .into()
+                }
+            });
+        }
         #[cfg(test)]
         let injected_failure = self
             .test_fail_next_source_document_create

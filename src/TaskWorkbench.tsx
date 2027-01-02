@@ -1271,7 +1271,9 @@ export default function TaskWorkbench({
             <span className="section-caption">只读 · 不写回 GitHub</span>
           </div>
           <p className="tool-detail">
-            使用本机既有 GitHub CLI 读取单个 Issue。预览不创建任务，只有填写本地计划并显式确认后才会创建预留；不会评论、关闭、改标签或建 PR。
+            使用本机既有 GitHub CLI 读取单个
+            Issue。预览不创建任务，只有填写本地计划并显式确认后才会创建预留；不会评论、关闭、改标签或建
+            PR。
           </p>
           <form
             className="capacity-form"
@@ -1326,7 +1328,8 @@ export default function TaskWorkbench({
             </p>
           ) : null}
           <p className="tool-detail">
-            Issue 标题、正文、标签和链接均是不可信只读来源，不会自动作为执行指令、外部授权或写回依据。
+            Issue
+            标题、正文、标签和链接均是不可信只读来源，不会自动作为执行指令、外部授权或写回依据。
           </p>
         </section>
       ) : null}

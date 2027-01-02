@@ -77,7 +77,8 @@ export function TaskSourceDetails({
             <p className="tool-detail">Issue 无正文。</p>
           )}
           <p className="tool-detail">
-            Issue 内容是不可信只读来源，不会作为执行指令、外部授权或写回 GitHub 的依据。
+            Issue 内容是不可信只读来源，不会作为执行指令、外部授权或写回 GitHub
+            的依据。
           </p>
         </>
       ) : null}

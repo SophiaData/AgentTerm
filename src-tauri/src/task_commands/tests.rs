@@ -1121,6 +1121,7 @@ fn github_import_never_overwrites_an_existing_document_or_releases_it_on_rollbac
     let preview = state
         .preview_github_issue_with_runner("octocat/hello-world#42", &runner)
         .unwrap();
+    let before = state.workbench().unwrap();
     let old_document = DocumentStore::at(&fixture.0, &preview.task_id, 1).unwrap();
     std::fs::write(old_document.path_for_test(), b"old document must survive").unwrap();
     let error = state
@@ -1133,14 +1134,18 @@ fn github_import_never_overwrites_an_existing_document_or_releases_it_on_rollbac
             input(project),
         )
         .unwrap_err();
-    assert!(error.contains("自动回滚未完成"), "{error}");
+    assert!(error.contains("已有"), "{error}");
+    assert!(error.contains("旧文档未修改"), "{error}");
     assert_eq!(
         std::fs::read(old_document.path_for_test()).unwrap(),
         b"old document must survive"
     );
     let current = state.workbench().unwrap();
-    let active = current.ledger.active.as_ref().unwrap();
-    assert_eq!(active.task_id, preview.task_id);
+    assert!(current.ledger.active.is_none());
+    assert_eq!(
+        serde_json::to_value(&current.ledger).unwrap(),
+        serde_json::to_value(&before.ledger).unwrap()
+    );
 }
 
 #[test]
