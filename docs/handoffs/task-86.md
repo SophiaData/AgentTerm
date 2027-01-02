@@ -3,7 +3,7 @@
 - 负责人 高廷凯 / 任务 86 执行代理
 - 分支 `feat/task86-external-session-resume-20270102`
 - 基线 `origin/main` `b9565324edeb0d74ee9b6d7c451d3aef322a1090`（任务 85 / PR #269 合入后）
-- 状态 上一精确 head `4b6f7ac8fa91dc8782e17b5e47257640d1a7b2c9` 的 Project quality run `53276557883` 已通过；当前已实现双 provider 只读发现、独立前端历史只读区，以及仅只读的 resume preflight 后端与隔离测试，待新精确 head CI；UI 确认、执行编排、失败清理、`start_session` 外部恢复与接管仍未实现。README 继续只宣称只读发现与历史，不宣称已可恢复。测试仅在设计/CI 层验证，未运行本地测试、构建、lint、格式、类型检查或 `git diff --check`，未发布。Windows reparse 分支已实现，但当前测试只实际覆盖 Unix symlink；真实 Windows junction/reparse 夹具仍待后续原生验证。
+- 状态 上一精确绿 head `4b6f7ac8fa91dc8782e17b5e47257640d1a7b2c9` 的 Project quality run `53276557883` 已通过；后续 head `54dedfc91a8377084028c101a56d532f32c29329` 的 run `53279184235` 在 `rust-windows` 与 macOS 的 `cargo fmt` 检查失败，日志仅报告 3 处格式差异，Clippy 与测试尚未执行。当前已按主审阻断项修正 preflight 的 history→项目→受管/外部进程顺序、缺失 CLI session ID 的受管占用处理和注入式装配回归测试，并按日志修正格式，待新精确 head CI；UI 确认、执行编排、失败清理、`start_session` 外部恢复与接管仍未实现。README 继续只宣称只读发现与历史，不宣称已可恢复。测试仅在设计/CI 层验证，未运行本地测试、构建、lint、格式、类型检查或 `git diff --check`，未发布。Windows reparse 分支已实现，但当前测试只实际覆盖 Unix symlink；真实 Windows junction/reparse 夹具仍待后续原生验证。
 - Claude 只读边界 仅读取受信任根与已登记项目映射目录的直接目录项和 stat 元数据，即只读文件系统元数据；未打开或解析 transcript、sessions-index.json 或 history.jsonl；已登记项目对应的 Claude 映射目录不存在时按该项目无历史跳过并继续其余映射，权限拒绝、其他访问错误、非预期类型或 symlink/reparse 仍使 Claude provider 整体失败关闭；Claude 记录无可靠 `startedAtMs`/`updatedAtMs`；编码项目目录名超过 200 字符固定返回 `projectPathUnsupported`；Claude JSONL 内部格式未来变化仍待真实 Claude Code 2.1.358 验证，当前未宣称真实 CLI 已验证。
 - 前端只读边界 打开与刷新分别无参数调用 `list_external_sessions` 和 `list_external_session_history`；两路 loading、error 与数据独立，任一路失败不清空另一路，固定中文提示不展示原始异常；请求代次忽略关闭、卸载和重读后的迟到响应，任一读取在途时禁用刷新。面板只展示外部存活与 CLI 历史两个区域，历史不进入 externalAlive 计数，且按钮集合仍只有刷新与关闭。
 - 当前实现范围 后端双 provider 只读发现、无参数 Tauri command、独立前端历史只读区、仅只读的 resume preflight 后端 command 与隔离测试、README 与本任务交接/状态文档；UI 确认、执行编排、失败清理、恢复与接管未实现。
@@ -101,7 +101,8 @@
 ## Resume preflight 只读后端（已实现）
 
 - 新增 Tauri command `preflight_external_session_resume`，仅接受 `provider`、`canonicalProjectPath`、`sessionId` 与 `expectedHistoryRevision` 四个参数；不接受根目录、命令、参数、环境变量、原始元数据、reservation 或 `start_session` 参数。
-- 每次调用都重新枚举双 provider 历史、核对已登记项目规范路径、抓取当前受管会话状态与 OS 外部进程快照。受管状态只读汇总 `list_live`、`starting` pending 与未结束的 AgentTerm 历史记录；不读缓存，不写 reservation、会话记录或文件，不调用外部 CLI，不启动进程，不自动重试。
+- 每次调用先只用后端刚重算的历史 collection 完成 provider 唯一可用、snapshot revision 精确、目标 provider/path/session 唯一匹配与 session ID 格式校验。无效或过期输入在触碰前端传入路径对应的项目校验、受管状态和 OS 进程前返回固定拒绝，不回显输入或原始错误。
+- 只有历史选择通过后，才把后端记录中的 `canonicalProjectPath` 交给 `ProjectStore` 做登记与规范化校验；项目通过后才读取受管 `list_live`、`starting` pending、未结束 AgentTerm 历史与 OS 外部进程快照。受管 live 与未结束历史保留 `cliSessionId=None` 项，不允许通过过滤未知项放行；pending 只对已有 CLI ID 精确阻断，`None` pending 不猜测。全程不读缓存，不写 reservation、会话记录或文件，不调用外部 CLI，不启动进程，不自动重试。
 - 成功响应只回填后端本次重算的 `provider`、`canonicalProjectPath`、`sessionId` 与 `historyRevision`，其中 `provider` 保持历史接口的 `claude` 或 `codex` 字符串。失败响应固定 `canResume=false`，不回显任何输入路径、session ID、revision 或原始错误。
 - 只读 preflight 是时间点检查，不代表跨应用排他保证；后续执行编排仍必须在 `start_session` 创建 reservation 前后重做全部核对。
 
@@ -110,14 +111,14 @@
 - `selectionUnavailable`：provider 不在 `claude`/`codex` 内；目标记录不存在、项目不匹配或 session ID 格式非法。
 - `providerUnavailable`：目标 provider 没有历史快照，或历史发现不可用。
 - `historyChanged`：provider 快照重复、revision 与预期不一致、记录集合含其他 provider 或目标 session ID 重复。
-- `projectUnavailable`：项目未登记或已变化、规范路径为空，或历史规范路径与当前登记路径不一致。
-- `sessionStateUnavailable`：受管会话历史、pending 或存活快照读取失败。
-- `agentTermManaged`：同一 CLI session ID 存在 pending，或同一 provider 与 session ID 存在受管存活、未结束历史记录。
+- `projectUnavailable`：已通过历史选择后才校验，项目未登记或已变化、规范路径为空，或后端记录路径与当前登记规范化路径不一致。
+- `sessionStateUnavailable`：已通过选择与项目校验后，受管会话历史、pending 或存活快照读取失败。
+- `agentTermManaged`：同 provider 的受管 live 缺失 CLI session ID、与目标 ID 相同或无法证明是不同有效 ID；pending 存在与目标相同的已有 CLI session ID；同 provider 同项目的未结束历史缺失 CLI session ID 或与目标 ID 相同。
 - `externalAlive`：同一 provider 与 session ID 命中当前 OS 快照中的外部存活进程。
 - `unknownExternalIdentity`：同 provider 外部进程的 session ID 缺失、非法、冲突、类型不是 session ID，或无法排除其身份；异项目未知身份同样保守阻断。
 - `externalDiscoveryUnavailable`：OS 进程发现不可用、平台不支持，或受管身份排除不可核实。
 
-已添加同文件隔离测试，覆盖双 provider 成功、错误 revision、provider 不可用、记录不存在或重复、项目未登记或路径变化、受管 live/pending/未结束历史冲突、外部精确冲突与可验证的不同 session ID、未知或无效外部身份、异项目未知身份保守拒绝、跨 provider 不冲突、外部发现不可用、失败不回显输入 sentinel，以及 preflight 不修改输入或 `SessionManager` 状态且不创建历史文件。测试仅使用纯函数和 `SessionManager::default()` 只读快照，不触碰真实 OS 进程或 CLI。
+已添加同文件隔离测试，覆盖双 provider 成功、错误 revision、provider 不可用、记录不存在或重复、项目未登记或路径变化、受管 live/pending/未结束历史冲突、缺失 CLI session ID 的 live 与同项目未结束历史阻断、可证明不同有效 CLI ID 的 live 不冲突、`None` pending 不猜测、外部精确冲突与可验证的不同 session ID、未知或无效外部身份、异项目未知身份保守拒绝、跨 provider 不冲突、外部发现不可用、失败不回显输入 sentinel，以及 preflight 不修改输入或 `SessionManager` 状态且不创建历史文件。装配边界测试使用局部 `Cell` 闭包断言无效 provider/revision/selection 不调用项目校验、受管读取和外部发现；有效选择时确认项目访问只收到后端记录中的规范路径。测试不使用线程全局注入，不触碰真实 OS 进程或 CLI。
 
 ## 显式确认与受控原生恢复流程
 

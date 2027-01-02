@@ -45,6 +45,14 @@ struct PreflightSelection<'a> {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+struct PreflightResolvedSelection {
+    provider: ExternalSessionHistoryProvider,
+    canonical_project_path: String,
+    session_id: String,
+    history_revision: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum PreflightProjectRegistration {
     Registered { normalized_path: String },
     Unavailable,
@@ -53,14 +61,15 @@ enum PreflightProjectRegistration {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct PreflightLiveSession {
     provider: String,
-    cli_session_id: String,
+    project_path: String,
+    cli_session_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct PreflightUnfinishedSession {
     provider: String,
     project_path: String,
-    cli_session_id: String,
+    cli_session_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -96,31 +105,27 @@ impl super::SessionManager {
         let mut live = self
             .list_live()?
             .into_iter()
-            .filter_map(|session| {
-                Some(PreflightLiveSession {
-                    provider: session.tool_id,
-                    cli_session_id: session.cli_session_id?,
-                })
+            .map(|session| PreflightLiveSession {
+                provider: session.tool_id,
+                project_path: session.project_path,
+                cli_session_id: session.cli_session_id,
             })
             .collect::<Vec<_>>();
         live.sort_by(|left, right| {
             left.provider
                 .cmp(&right.provider)
+                .then_with(|| left.project_path.cmp(&right.project_path))
                 .then_with(|| left.cli_session_id.cmp(&right.cli_session_id))
         });
 
         let mut unfinished_history = history
             .list()?
             .into_iter()
-            .filter_map(|record| {
-                if record.ended_at_ms.is_some() {
-                    return None;
-                }
-                Some(PreflightUnfinishedSession {
-                    provider: record.tool_id,
-                    project_path: record.project_path,
-                    cli_session_id: record.cli_session_id?,
-                })
+            .filter(|record| record.ended_at_ms.is_none())
+            .map(|record| PreflightUnfinishedSession {
+                provider: record.tool_id,
+                project_path: record.project_path,
+                cli_session_id: record.cli_session_id,
             })
             .collect::<Vec<_>>();
         unfinished_history.sort_by(|left, right| {
@@ -147,38 +152,66 @@ pub(super) fn run_external_session_resume_preflight(
     expected_history_revision: String,
 ) -> ExternalSessionResumePreflight {
     let history = super::external_session_history::list_external_session_history(projects);
-    let external = super::external_discovery::discover_external_sessions(state);
-    let project = match projects.with_registered_project(&canonical_project_path, |path, _| {
-        Ok(normalize_comparable_path(&path.to_string_lossy()))
-    }) {
-        Ok(normalized_path) => PreflightProjectRegistration::Registered { normalized_path },
-        Err(_) => PreflightProjectRegistration::Unavailable,
-    };
-    let managed = state.preflight_managed_sessions().ok();
     let selection = PreflightSelection {
         provider: &provider,
         canonical_project_path: &canonical_project_path,
         session_id: &session_id,
         expected_history_revision: &expected_history_revision,
     };
-    evaluate_external_session_resume_preflight(
+    run_external_session_resume_preflight_with_access(
         &selection,
         &history,
-        &project,
-        managed.as_ref(),
-        &external,
+        |canonical_project_path| registered_preflight_project(projects, canonical_project_path),
+        || state.preflight_managed_sessions().ok(),
+        || super::external_discovery::discover_external_sessions(state),
     )
 }
 
-fn evaluate_external_session_resume_preflight(
+fn registered_preflight_project(
+    projects: &crate::projects::ProjectStore,
+    canonical_project_path: &str,
+) -> PreflightProjectRegistration {
+    match projects.with_registered_project(canonical_project_path, |path, _| {
+        Ok(normalize_comparable_path(&path.to_string_lossy()))
+    }) {
+        Ok(normalized_path) => PreflightProjectRegistration::Registered { normalized_path },
+        Err(_) => PreflightProjectRegistration::Unavailable,
+    }
+}
+
+fn run_external_session_resume_preflight_with_access<ProjectAccess, ManagedAccess, ExternalAccess>(
     selection: &PreflightSelection<'_>,
     history: &ExternalSessionHistoryCollection,
-    project: &PreflightProjectRegistration,
-    managed: Option<&PreflightManagedSessionState>,
-    external: &ExternalSessionDiscovery,
-) -> ExternalSessionResumePreflight {
+    validate_project: ProjectAccess,
+    read_managed: ManagedAccess,
+    discover_external: ExternalAccess,
+) -> ExternalSessionResumePreflight
+where
+    ProjectAccess: FnOnce(&str) -> PreflightProjectRegistration,
+    ManagedAccess: FnOnce() -> Option<PreflightManagedSessionState>,
+    ExternalAccess: FnOnce() -> ExternalSessionDiscovery,
+{
+    let selected = match validate_external_session_resume_selection(selection, history) {
+        Ok(selected) => selected,
+        Err(reason) => return denied(reason),
+    };
+    let project = validate_project(&selected.canonical_project_path);
+    if let Err(reason) = validate_registered_project_selection(&selected, &project) {
+        return denied(reason);
+    }
+    let Some(managed) = read_managed() else {
+        return denied(ExternalSessionResumeUnavailableReason::SessionStateUnavailable);
+    };
+    let external = discover_external();
+    evaluate_selected_external_session_resume_preflight(&selected, &managed, &external)
+}
+
+fn validate_external_session_resume_selection(
+    selection: &PreflightSelection<'_>,
+    history: &ExternalSessionHistoryCollection,
+) -> Result<PreflightResolvedSelection, ExternalSessionResumeUnavailableReason> {
     let Some(provider) = requested_provider(selection.provider) else {
-        return denied(ExternalSessionResumeUnavailableReason::SelectionUnavailable);
+        return Err(ExternalSessionResumeUnavailableReason::SelectionUnavailable);
     };
     let tool_id = provider_tool_id(provider);
 
@@ -187,33 +220,23 @@ fn evaluate_external_session_resume_preflight(
         .iter()
         .filter(|snapshot| snapshot.provider == provider);
     let Some(snapshot) = snapshots.next() else {
-        return denied(ExternalSessionResumeUnavailableReason::ProviderUnavailable);
+        return Err(ExternalSessionResumeUnavailableReason::ProviderUnavailable);
     };
     if snapshots.next().is_some() {
-        return denied(ExternalSessionResumeUnavailableReason::HistoryChanged);
+        return Err(ExternalSessionResumeUnavailableReason::HistoryChanged);
     }
     if !snapshot.available || snapshot.unavailable_reason.is_some() {
-        return denied(ExternalSessionResumeUnavailableReason::ProviderUnavailable);
-    }
-
-    let normalized_project_path = match project {
-        PreflightProjectRegistration::Registered { normalized_path } => normalized_path,
-        PreflightProjectRegistration::Unavailable => {
-            return denied(ExternalSessionResumeUnavailableReason::ProjectUnavailable);
-        }
-    };
-    if normalized_project_path.is_empty() {
-        return denied(ExternalSessionResumeUnavailableReason::ProjectUnavailable);
+        return Err(ExternalSessionResumeUnavailableReason::ProviderUnavailable);
     }
     if snapshot.revision.as_str() != selection.expected_history_revision {
-        return denied(ExternalSessionResumeUnavailableReason::HistoryChanged);
+        return Err(ExternalSessionResumeUnavailableReason::HistoryChanged);
     }
     if snapshot
         .records
         .iter()
         .any(|record| record.provider != provider)
     {
-        return denied(ExternalSessionResumeUnavailableReason::HistoryChanged);
+        return Err(ExternalSessionResumeUnavailableReason::HistoryChanged);
     }
 
     let mut matching_records = snapshot
@@ -221,40 +244,72 @@ fn evaluate_external_session_resume_preflight(
         .iter()
         .filter(|record| record.session_id == selection.session_id);
     let Some(record) = matching_records.next() else {
-        return denied(ExternalSessionResumeUnavailableReason::SelectionUnavailable);
+        return Err(ExternalSessionResumeUnavailableReason::SelectionUnavailable);
     };
     if matching_records.next().is_some() {
-        return denied(ExternalSessionResumeUnavailableReason::HistoryChanged);
+        return Err(ExternalSessionResumeUnavailableReason::HistoryChanged);
     }
     if record.canonical_project_path != selection.canonical_project_path {
-        return denied(ExternalSessionResumeUnavailableReason::SelectionUnavailable);
+        return Err(ExternalSessionResumeUnavailableReason::SelectionUnavailable);
     }
     if !is_valid_cli_session_id(tool_id, &record.session_id) {
-        return denied(ExternalSessionResumeUnavailableReason::SelectionUnavailable);
+        return Err(ExternalSessionResumeUnavailableReason::SelectionUnavailable);
     }
-    if normalize_comparable_path(&record.canonical_project_path)
-        != normalized_project_path.as_str()
-    {
-        return denied(ExternalSessionResumeUnavailableReason::ProjectUnavailable);
-    }
+    Ok(PreflightResolvedSelection {
+        provider,
+        canonical_project_path: record.canonical_project_path.clone(),
+        session_id: record.session_id.clone(),
+        history_revision: snapshot.revision.clone(),
+    })
+}
 
-    let Some(managed) = managed else {
-        return denied(ExternalSessionResumeUnavailableReason::SessionStateUnavailable);
+fn validate_registered_project_selection(
+    selected: &PreflightResolvedSelection,
+    project: &PreflightProjectRegistration,
+) -> Result<(), ExternalSessionResumeUnavailableReason> {
+    let normalized_project_path = match project {
+        PreflightProjectRegistration::Registered { normalized_path } => normalized_path,
+        PreflightProjectRegistration::Unavailable => {
+            return Err(ExternalSessionResumeUnavailableReason::ProjectUnavailable);
+        }
     };
+    if normalized_project_path.is_empty() {
+        return Err(ExternalSessionResumeUnavailableReason::ProjectUnavailable);
+    }
+    let record_project_path = normalize_comparable_path(&selected.canonical_project_path);
+    if record_project_path != normalized_project_path.as_str() {
+        return Err(ExternalSessionResumeUnavailableReason::ProjectUnavailable);
+    }
+    Ok(())
+}
+
+fn evaluate_selected_external_session_resume_preflight(
+    selected: &PreflightResolvedSelection,
+    managed: &PreflightManagedSessionState,
+    external: &ExternalSessionDiscovery,
+) -> ExternalSessionResumePreflight {
+    let tool_id = provider_tool_id(selected.provider);
     if managed
         .pending_cli_session_ids
         .iter()
-        .any(|id| id.as_str() == record.session_id.as_str())
+        .any(|id| id.as_str() == selected.session_id.as_str())
         || managed.live.iter().any(|session| {
             session.provider == tool_id
-                && session.cli_session_id.as_str() == record.session_id.as_str()
+                && live_session_conflicts(
+                    tool_id,
+                    session.cli_session_id.as_deref(),
+                    selected.session_id.as_str(),
+                )
         })
         || managed.unfinished_history.iter().any(|session| {
             session.provider == tool_id
-                && session.cli_session_id.as_str() == record.session_id.as_str()
                 && super::equivalent_project_path(
                     &session.project_path,
-                    &record.canonical_project_path,
+                    &selected.canonical_project_path,
+                )
+                && unfinished_history_conflicts(
+                    session.cli_session_id.as_deref(),
+                    selected.session_id.as_str(),
                 )
         })
     {
@@ -278,7 +333,7 @@ fn evaluate_external_session_resume_preflight(
             continue;
         }
         match comparable_session_identifier(tool_id, session) {
-            Some(identifier) if identifier == record.session_id.as_str() => {
+            Some(identifier) if identifier == selected.session_id.as_str() => {
                 return denied(ExternalSessionResumeUnavailableReason::ExternalAlive);
             }
             Some(_) => {}
@@ -295,11 +350,46 @@ fn evaluate_external_session_resume_preflight(
     ExternalSessionResumePreflight {
         can_resume: true,
         unavailable_reason: None,
-        provider: Some(snapshot.provider),
-        canonical_project_path: Some(record.canonical_project_path.clone()),
-        session_id: Some(record.session_id.clone()),
-        history_revision: Some(snapshot.revision.clone()),
+        provider: Some(selected.provider),
+        canonical_project_path: Some(selected.canonical_project_path.clone()),
+        session_id: Some(selected.session_id.clone()),
+        history_revision: Some(selected.history_revision.clone()),
     }
+}
+
+fn live_session_conflicts(
+    provider: &str,
+    cli_session_id: Option<&str>,
+    target_session_id: &str,
+) -> bool {
+    match cli_session_id {
+        None => true,
+        Some(id) => id == target_session_id || !is_valid_cli_session_id(provider, id),
+    }
+}
+
+fn unfinished_history_conflicts(cli_session_id: Option<&str>, target_session_id: &str) -> bool {
+    match cli_session_id {
+        None => true,
+        Some(id) => id == target_session_id,
+    }
+}
+
+#[cfg(test)]
+fn evaluate_external_session_resume_preflight(
+    selection: &PreflightSelection<'_>,
+    history: &ExternalSessionHistoryCollection,
+    project: &PreflightProjectRegistration,
+    managed: Option<&PreflightManagedSessionState>,
+    external: &ExternalSessionDiscovery,
+) -> ExternalSessionResumePreflight {
+    run_external_session_resume_preflight_with_access(
+        selection,
+        history,
+        |_| project.clone(),
+        || managed.cloned(),
+        || external.clone(),
+    )
 }
 
 fn requested_provider(raw: &str) -> Option<ExternalSessionHistoryProvider> {
@@ -344,16 +434,17 @@ fn denied(reason: ExternalSessionResumeUnavailableReason) -> ExternalSessionResu
 
 #[cfg(test)]
 mod tests {
+    use std::cell::{Cell, RefCell};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    use super::super::SessionManager;
     use super::super::external_discovery::{
         DiscoveryUnavailableReason, SessionIdentifier, SessionIdentifierSource,
     };
     use super::super::external_session_history::{
-        ExternalSessionHistoryRecord, ExternalSessionHistorySnapshot,
-        ExternalSessionHistoryState, ExternalSessionHistoryUnavailableReason,
+        ExternalSessionHistoryRecord, ExternalSessionHistorySnapshot, ExternalSessionHistoryState,
+        ExternalSessionHistoryUnavailableReason,
     };
-    use super::super::SessionManager;
     use super::*;
 
     const CODEX_ID: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
@@ -427,6 +518,14 @@ mod tests {
 
     fn managed_empty() -> PreflightManagedSessionState {
         PreflightManagedSessionState::default()
+    }
+
+    fn temp_history_path() -> std::path::PathBuf {
+        std::env::temp_dir().join(format!(
+            "agentterm-preflight-{}-{}.jsonl",
+            std::process::id(),
+            NEXT_TEMP_ID.fetch_add(1, Ordering::Relaxed)
+        ))
     }
 
     fn external_empty() -> ExternalSessionDiscovery {
@@ -716,7 +815,8 @@ mod tests {
         let live = PreflightManagedSessionState {
             live: vec![PreflightLiveSession {
                 provider: "codex".to_string(),
-                cli_session_id: CODEX_ID.to_string(),
+                project_path: path.clone(),
+                cli_session_id: Some(CODEX_ID.to_string()),
             }],
             ..Default::default()
         };
@@ -750,7 +850,7 @@ mod tests {
             unfinished_history: vec![PreflightUnfinishedSession {
                 provider: "codex".to_string(),
                 project_path: path.clone(),
-                cli_session_id: CODEX_ID.to_string(),
+                cli_session_id: Some(CODEX_ID.to_string()),
             }],
             ..Default::default()
         };
@@ -788,11 +888,13 @@ mod tests {
             live: vec![
                 PreflightLiveSession {
                     provider: "codex".to_string(),
-                    cli_session_id: CODEX_ID_2.to_string(),
+                    project_path: path.clone(),
+                    cli_session_id: Some(CODEX_ID_2.to_string()),
                 },
                 PreflightLiveSession {
                     provider: "claude".to_string(),
-                    cli_session_id: CODEX_ID.to_string(),
+                    project_path: path.clone(),
+                    cli_session_id: Some(CODEX_ID.to_string()),
                 },
             ],
             ..Default::default()
@@ -803,6 +905,102 @@ mod tests {
             &project_registered(),
             Some(&managed),
             &external_empty(),
+        );
+        assert!(result.can_resume);
+    }
+
+    #[test]
+    fn missing_cli_session_id_on_managed_session_fails_closed() {
+        let path = project_path();
+        let other_path = other_project_path();
+        let history = history_collection(
+            ExternalSessionHistoryProvider::Codex,
+            vec![history_record(
+                ExternalSessionHistoryProvider::Codex,
+                &path,
+                CODEX_ID,
+            )],
+            HISTORY_REVISION,
+        );
+        let selection = PreflightSelection {
+            provider: "codex",
+            canonical_project_path: &path,
+            session_id: CODEX_ID,
+            expected_history_revision: HISTORY_REVISION,
+        };
+        let external = external_empty();
+
+        let live_missing = PreflightManagedSessionState {
+            live: vec![PreflightLiveSession {
+                provider: "codex".to_string(),
+                project_path: other_path.clone(),
+                cli_session_id: None,
+            }],
+            ..Default::default()
+        };
+        assert_denied(
+            &evaluate_external_session_resume_preflight(
+                &selection,
+                &history,
+                &project_registered(),
+                Some(&live_missing),
+                &external,
+            ),
+            ExternalSessionResumeUnavailableReason::AgentTermManaged,
+        );
+
+        let live_invalid_id = PreflightManagedSessionState {
+            live: vec![PreflightLiveSession {
+                provider: "codex".to_string(),
+                project_path: path.clone(),
+                cli_session_id: Some("invalid session id".to_string()),
+            }],
+            ..Default::default()
+        };
+        assert_denied(
+            &evaluate_external_session_resume_preflight(
+                &selection,
+                &history,
+                &project_registered(),
+                Some(&live_invalid_id),
+                &external,
+            ),
+            ExternalSessionResumeUnavailableReason::AgentTermManaged,
+        );
+
+        let unfinished_missing = PreflightManagedSessionState {
+            unfinished_history: vec![PreflightUnfinishedSession {
+                provider: "codex".to_string(),
+                project_path: path.clone(),
+                cli_session_id: None,
+            }],
+            ..Default::default()
+        };
+        assert_denied(
+            &evaluate_external_session_resume_preflight(
+                &selection,
+                &history,
+                &project_registered(),
+                Some(&unfinished_missing),
+                &external,
+            ),
+            ExternalSessionResumeUnavailableReason::AgentTermManaged,
+        );
+
+        let unfinished_other_project = PreflightManagedSessionState {
+            unfinished_history: vec![PreflightUnfinishedSession {
+                provider: "codex".to_string(),
+                project_path: other_path,
+                cli_session_id: None,
+            }],
+            ..Default::default()
+        };
+        let result = evaluate_external_session_resume_preflight(
+            &selection,
+            &history,
+            &project_registered(),
+            Some(&unfinished_other_project),
+            &external,
         );
         assert!(result.can_resume);
     }
@@ -1031,12 +1229,13 @@ mod tests {
         let managed = PreflightManagedSessionState {
             live: vec![PreflightLiveSession {
                 provider: "claude".to_string(),
-                cli_session_id: CODEX_ID.to_string(),
+                project_path: path.clone(),
+                cli_session_id: Some(CODEX_ID.to_string()),
             }],
             unfinished_history: vec![PreflightUnfinishedSession {
                 provider: "claude".to_string(),
                 project_path: path.clone(),
-                cli_session_id: CODEX_ID.to_string(),
+                cli_session_id: Some(CODEX_ID.to_string()),
             }],
             ..Default::default()
         };
@@ -1106,6 +1305,132 @@ mod tests {
                 ExternalSessionResumeUnavailableReason::ExternalDiscoveryUnavailable,
             );
         }
+    }
+
+    #[test]
+    fn invalid_selection_does_not_touch_project_or_external_access() {
+        let path = project_path();
+        let other_path = other_project_path();
+        let history = history_collection(
+            ExternalSessionHistoryProvider::Codex,
+            vec![history_record(
+                ExternalSessionHistoryProvider::Codex,
+                &path,
+                CODEX_ID,
+            )],
+            HISTORY_REVISION,
+        );
+
+        for (provider, project, session_id, revision, expected_reason) in [
+            (
+                "invalid",
+                path.as_str(),
+                CODEX_ID,
+                HISTORY_REVISION,
+                ExternalSessionResumeUnavailableReason::SelectionUnavailable,
+            ),
+            (
+                "codex",
+                path.as_str(),
+                CODEX_ID,
+                "stale",
+                ExternalSessionResumeUnavailableReason::HistoryChanged,
+            ),
+            (
+                "codex",
+                path.as_str(),
+                CODEX_ID_2,
+                HISTORY_REVISION,
+                ExternalSessionResumeUnavailableReason::SelectionUnavailable,
+            ),
+            (
+                "codex",
+                other_path.as_str(),
+                CODEX_ID,
+                HISTORY_REVISION,
+                ExternalSessionResumeUnavailableReason::SelectionUnavailable,
+            ),
+        ] {
+            let project_calls = Cell::new(0_usize);
+            let managed_calls = Cell::new(0_usize);
+            let external_calls = Cell::new(0_usize);
+            let selection = PreflightSelection {
+                provider,
+                canonical_project_path: project,
+                session_id,
+                expected_history_revision: revision,
+            };
+            let result = run_external_session_resume_preflight_with_access(
+                &selection,
+                &history,
+                |_| {
+                    project_calls.set(project_calls.get() + 1);
+                    project_registered()
+                },
+                || {
+                    managed_calls.set(managed_calls.get() + 1);
+                    Some(managed_empty())
+                },
+                || {
+                    external_calls.set(external_calls.get() + 1);
+                    external_empty()
+                },
+            );
+            assert_eq!(result.unavailable_reason, Some(expected_reason));
+            assert_eq!(project_calls.get(), 0);
+            assert_eq!(managed_calls.get(), 0);
+            assert_eq!(external_calls.get(), 0);
+        }
+
+        let project_calls = Cell::new(0_usize);
+        let managed_calls = Cell::new(0_usize);
+        let external_calls = Cell::new(0_usize);
+        let selected_project_path = RefCell::new(None::<String>);
+        let selection = PreflightSelection {
+            provider: "codex",
+            canonical_project_path: &path,
+            session_id: CODEX_ID,
+            expected_history_revision: HISTORY_REVISION,
+        };
+        let result = run_external_session_resume_preflight_with_access(
+            &selection,
+            &history,
+            |project| {
+                project_calls.set(project_calls.get() + 1);
+                selected_project_path.borrow_mut().replace(project.to_string());
+                project_registered()
+            },
+            || {
+                managed_calls.set(managed_calls.get() + 1);
+                Some(managed_empty())
+            },
+            || {
+                external_calls.set(external_calls.get() + 1);
+                external_empty()
+            },
+        );
+        assert!(result.can_resume);
+        assert_eq!(project_calls.get(), 1);
+        assert_eq!(managed_calls.get(), 1);
+        assert_eq!(external_calls.get(), 1);
+        assert_eq!(selected_project_path.into_inner().as_deref(), Some(path.as_str()));
+    }
+
+    #[test]
+    fn pending_cli_session_id_requires_an_existing_id() {
+        let manager = SessionManager::default();
+        let history_path = temp_history_path();
+        manager.configure_history(history_path.clone()).unwrap();
+        {
+            let mut starting = manager.starting.lock().unwrap();
+            starting.insert("agentterm-none".to_string(), None);
+            starting.insert("agentterm-codex".to_string(), Some(CODEX_ID.to_string()));
+        }
+        let snapshot = manager.preflight_managed_sessions().unwrap();
+        assert_eq!(snapshot.pending_cli_session_ids, vec![CODEX_ID.to_string()]);
+        assert!(snapshot.live.is_empty());
+        assert!(snapshot.unfinished_history.is_empty());
+        assert!(!history_path.exists());
     }
 
     #[test]
@@ -1186,11 +1511,7 @@ mod tests {
         assert_eq!(external, external_before);
 
         let manager = SessionManager::default();
-        let history_path = std::env::temp_dir().join(format!(
-            "agentterm-preflight-{}-{}.jsonl",
-            std::process::id(),
-            NEXT_TEMP_ID.fetch_add(1, Ordering::Relaxed)
-        ));
+        let history_path = temp_history_path();
         manager.configure_history(history_path.clone()).unwrap();
         let snapshot = manager.preflight_managed_sessions().unwrap();
         assert!(snapshot.live.is_empty());
