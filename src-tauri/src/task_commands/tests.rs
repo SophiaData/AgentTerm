@@ -436,14 +436,17 @@ fn teambition_reservation_persists_source_and_blocks_replay() {
     assert_eq!(document.plan.goal, "本地确认目标");
     assert_eq!(document.plan.scope, "仅核对本地资料");
     let source = document.source.clone().unwrap();
-    assert_eq!(source.board_task_id, "board-task-1");
-    assert_eq!(source.source_system, "teambition");
-    assert_eq!(source.source_organization_id, "org1");
-    assert_eq!(source.source_project_id, "project1");
-    assert_eq!(source.source_task_id, "task1");
-    assert_eq!(source.title, "排查昨日订单下降");
+    let crate::task_document::TaskSourceIdentity::Teambition(teambition) = &source else {
+        panic!("expected Teambition source");
+    };
+    assert_eq!(teambition.board_task_id, "board-task-1");
+    assert_eq!(teambition.source_system, "teambition");
+    assert_eq!(teambition.source_organization_id, "org1");
+    assert_eq!(teambition.source_project_id, "project1");
+    assert_eq!(teambition.source_task_id, "task1");
+    assert_eq!(teambition.title, "排查昨日订单下降");
     assert_eq!(
-        source.description.as_deref(),
+        teambition.description.as_deref(),
         Some("来源原文，仅作为只读资料")
     );
     assert_eq!(
@@ -731,7 +734,11 @@ fn teambition_reservation_ignores_unadmitted_workflow_run() {
         &active.task_id
     ));
     let source = view.document.as_ref().unwrap().source.as_ref().unwrap();
-    assert_eq!(source.board_task_id, "board-task-1");
+    assert!(matches!(
+        source,
+        crate::task_document::TaskSourceIdentity::Teambition(source)
+            if source.board_task_id == "board-task-1"
+    ));
 }
 
 #[test]
@@ -838,7 +845,11 @@ fn teambition_reservation_ignores_unadmitted_parallel_group() {
         &active.task_id
     ));
     let source = view.document.as_ref().unwrap().source.as_ref().unwrap();
-    assert_eq!(source.board_task_id, "board-task-1");
+    assert!(matches!(
+        source,
+        crate::task_document::TaskSourceIdentity::Teambition(source)
+            if source.board_task_id == "board-task-1"
+    ));
 }
 
 #[test]
@@ -895,7 +906,259 @@ fn teambition_reservation_ignores_unadmitted_workflow_queue_projection() {
         &active.task_id
     ));
     let source = view.document.as_ref().unwrap().source.as_ref().unwrap();
-    assert_eq!(source.board_task_id, "board-task-1");
+    assert!(matches!(
+        source,
+        crate::task_document::TaskSourceIdentity::Teambition(source)
+            if source.board_task_id == "board-task-1"
+    ));
+}
+
+#[test]
+fn github_issue_preview_and_reservation_are_read_only_until_explicit_import() {
+    let (fixture, state, projects, project) = configured();
+    let runner = crate::github_issue::tests::SameBinaryRunner::new("valid");
+    let preview = state
+        .preview_github_issue_with_runner("octocat/hello-world#42", &runner)
+        .unwrap();
+    assert_eq!(preview.reference, "octocat/hello-world#42");
+    assert_eq!(preview.task_id.len(), "github-issue-plan:".len() + 64);
+    assert!(crate::task_document::is_github_issue_plan_task_id(
+        &preview.task_id
+    ));
+    assert_eq!(preview.content_sha256.len(), 64);
+    let before = state.workbench().unwrap();
+    assert!(before.ledger.active.is_none());
+    assert_eq!(before.ledger.revision, 0);
+
+    let mut request = input(project.clone());
+    request.goal = "本地确认目标".into();
+    request.owner = "数据工程师".into();
+    request.scope = "仅核对本地资料".into();
+    let view = state
+        .reserve_github_issue_plan_with_runner(
+            &projects,
+            "octocat/hello-world#42",
+            &runner,
+            &preview.content_sha256,
+            0,
+            request,
+        )
+        .unwrap();
+    let active = view.ledger.active.as_ref().unwrap();
+    assert_eq!(active.task_id, preview.task_id);
+    assert_eq!(active.phase, "reserved");
+    let document = view.document.clone().unwrap();
+    assert_eq!(document.plan.task_id, preview.task_id);
+    assert_eq!(document.plan.goal, "本地确认目标");
+    assert_eq!(document.plan.scope, "仅核对本地资料");
+    let source = document.source.as_ref().unwrap();
+    let crate::task_document::TaskSourceIdentity::GitHub(issue) = source else {
+        panic!("expected GitHub source");
+    };
+    assert_eq!(issue.repository, "octocat/hello-world");
+    assert_eq!(issue.issue_number, 42);
+    assert_eq!(issue.issue_id, 1_234_567_890);
+    assert_eq!(issue.node_id, "I_kwDOExample_42");
+    assert_eq!(issue.state, "open");
+    assert_eq!(issue.labels, vec!["bug"]);
+    assert_eq!(issue.assignees, vec!["octocat"]);
+    assert_eq!(
+        issue.html_url,
+        "https://github.com/octocat/hello-world/issues/42"
+    );
+    assert!(issue.title.contains("[REDACTED]"));
+    assert!(!issue.title.contains("sk-live-secret-value"));
+    assert!(issue.body.as_deref().unwrap().contains("[危险链接已移除]"));
+    assert!(!issue.body.as_deref().unwrap().contains("opaque-value"));
+
+    let occupied = state
+        .reserve_github_issue_plan_with_runner(
+            &projects,
+            "octocat/hello-world#42",
+            &runner,
+            &preview.content_sha256,
+            view.ledger.revision,
+            input(project.clone()),
+        )
+        .unwrap_err();
+    assert!(occupied.contains("已有主任务占用"), "{occupied}");
+    assert!(!state.document_store(&preview.task_id, 2).unwrap().exists());
+    drop(fixture);
+}
+
+#[test]
+fn github_confirmation_refetches_and_rejects_changed_content_before_ledger() {
+    let (_fixture, state, projects, project) = configured();
+    let valid = crate::github_issue::tests::SameBinaryRunner::new("valid");
+    let preview = state
+        .preview_github_issue_with_runner("octocat/hello-world#42", &valid)
+        .unwrap();
+    let changed = crate::github_issue::tests::SameBinaryRunner::new("changed");
+    let error = state
+        .reserve_github_issue_plan_with_runner(
+            &projects,
+            "octocat/hello-world#42",
+            &changed,
+            &preview.content_sha256,
+            0,
+            input(project.clone()),
+        )
+        .unwrap_err();
+    assert!(error.contains("内容已变化"), "{error}");
+    let current = state.workbench().unwrap();
+    assert!(current.ledger.active.is_none());
+    assert_eq!(current.ledger.revision, 0);
+    assert!(!state.document_store(&preview.task_id, 1).unwrap().exists());
+
+    let stale = state
+        .reserve_github_issue_plan_with_runner(
+            &projects,
+            "octocat/hello-world#42",
+            &valid,
+            &preview.content_sha256,
+            99,
+            input(project),
+        )
+        .unwrap_err();
+    assert!(stale.contains("版本"), "{stale}");
+    assert!(state.workbench().unwrap().ledger.active.is_none());
+}
+
+#[test]
+fn github_sourced_task_id_cannot_enter_the_generic_reservation_or_queue_paths() {
+    let (_fixture, state, projects, project) = configured();
+    let runner = crate::github_issue::tests::SameBinaryRunner::new("valid");
+    let preview = state
+        .preview_github_issue_with_runner("octocat/hello-world#42", &runner)
+        .unwrap();
+    assert!(crate::task_document::is_sourced_plan_task_id(
+        &preview.task_id
+    ));
+    assert!(crate::task_document::is_sourced_plan_task_id(
+        &crate::task_document::github_issue_plan_task_id("I_kwDOExample_42")
+    ));
+    assert!(
+        state
+            .claim(&projects, &preview.task_id, &project)
+            .unwrap_err()
+            .contains("专用入口")
+    );
+    assert!(
+        state
+            .enqueue(
+                &projects,
+                &preview.task_id,
+                &project,
+                "github-request",
+                "cannot queue a sourced identity",
+            )
+            .unwrap_err()
+            .contains("专用入口")
+    );
+    assert!(state.workbench().unwrap().ledger.active.is_none());
+}
+
+#[test]
+fn github_document_failure_rolls_back_only_the_exact_new_reservation() {
+    let (_fixture, state, projects, project) = configured();
+    let runner = crate::github_issue::tests::SameBinaryRunner::new("valid");
+    let preview = state
+        .preview_github_issue_with_runner("octocat/hello-world#42", &runner)
+        .unwrap();
+    state.fail_next_source_document_create_for_test();
+    let error = state
+        .reserve_github_issue_plan_with_runner(
+            &projects,
+            "octocat/hello-world#42",
+            &runner,
+            &preview.content_sha256,
+            0,
+            input(project),
+        )
+        .unwrap_err();
+    assert!(error.contains("精确回滚"), "{error}");
+    let current = state.workbench().unwrap();
+    assert!(current.ledger.active.is_none());
+    assert_eq!(current.ledger.revision, 2);
+    assert!(!state.document_store(&preview.task_id, 1).unwrap().exists());
+}
+
+#[test]
+fn github_rollback_failure_keeps_a_discoverable_cancellable_reservation() {
+    let (_fixture, state, projects, project) = configured();
+    let runner = crate::github_issue::tests::SameBinaryRunner::new("valid");
+    let preview = state
+        .preview_github_issue_with_runner("octocat/hello-world#42", &runner)
+        .unwrap();
+    state.fail_next_source_document_create_for_test();
+    state.fail_next_source_rollback_for_test();
+    let error = state
+        .reserve_github_issue_plan_with_runner(
+            &projects,
+            "octocat/hello-world#42",
+            &runner,
+            &preview.content_sha256,
+            0,
+            input(project),
+        )
+        .unwrap_err();
+    assert!(error.contains("自动回滚未完成"), "{error}");
+    assert!(error.contains("占用已保留"), "{error}");
+    let current = state.workbench().unwrap();
+    let active = current.ledger.active.as_ref().unwrap();
+    assert_eq!(active.task_id, preview.task_id);
+    assert_eq!(active.phase, "reserved");
+    let cancelled = state
+        .cancel_reservation(&preview.task_id, active.generation, current.ledger.revision)
+        .unwrap();
+    assert!(cancelled.active.is_none());
+}
+
+#[test]
+fn github_import_never_overwrites_an_existing_document_or_releases_it_on_rollback_failure() {
+    let (fixture, state, projects, project) = configured();
+    let runner = crate::github_issue::tests::SameBinaryRunner::new("valid");
+    let preview = state
+        .preview_github_issue_with_runner("octocat/hello-world#42", &runner)
+        .unwrap();
+    let before = state.workbench().unwrap();
+    let old_document = DocumentStore::at(&fixture.0, &preview.task_id, 1).unwrap();
+    std::fs::write(old_document.path_for_test(), b"old document must survive").unwrap();
+    let error = state
+        .reserve_github_issue_plan_with_runner(
+            &projects,
+            "octocat/hello-world#42",
+            &runner,
+            &preview.content_sha256,
+            0,
+            input(project),
+        )
+        .unwrap_err();
+    assert!(error.contains("已经存在"), "{error}");
+    assert!(error.contains("旧文档未修改"), "{error}");
+    assert_eq!(
+        std::fs::read(old_document.path_for_test()).unwrap(),
+        b"old document must survive"
+    );
+    let current = state.workbench().unwrap();
+    assert!(current.ledger.active.is_none());
+    assert_eq!(
+        serde_json::to_value(&current.ledger).unwrap(),
+        serde_json::to_value(&before.ledger).unwrap()
+    );
+}
+
+#[test]
+fn github_preview_rejects_non_canonical_input_without_invoking_the_process() {
+    let (_fixture, state, _projects, _project) = configured();
+    let runner = crate::github_issue::tests::SameBinaryRunner::new("valid");
+    let error = state
+        .preview_github_issue_with_runner(
+            "https://github.com/octocat/hello-world/issues/42?redirect=x",
+            &runner,
+        )
+        .unwrap_err();
+    assert!(error.contains("owner/repo#number"), "{error}");
 }
 
 #[test]

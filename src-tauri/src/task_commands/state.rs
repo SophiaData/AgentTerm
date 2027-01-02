@@ -1,7 +1,7 @@
 use super::{
     ActiveTaskView, ExternalOperationInput, ExternalReceiptInput,
-    ExternalReceiptReconciliationInput, ExternalReceiptReconciliationView, PlanInput,
-    QueueItemView, RecoveryAttemptView, RecoveryView, TaskHistoryArtifactState,
+    ExternalReceiptReconciliationInput, ExternalReceiptReconciliationView, GitHubIssuePreview,
+    PlanInput, QueueItemView, RecoveryAttemptView, RecoveryView, TaskHistoryArtifactState,
     TaskHistoryArtifactView, TaskHistoryCursor, TaskHistoryDetailView, TaskHistoryEvidenceState,
     TaskHistoryItemView, TaskHistoryManualDecisionState, TaskHistoryManualDecisionView,
     TaskHistoryPageView, TaskLedgerView, WorkbenchView,
@@ -45,6 +45,10 @@ pub struct TaskLedgerState {
     #[cfg(test)]
     test_fail_next_release_append: std::sync::atomic::AtomicBool,
     #[cfg(test)]
+    test_fail_next_source_document_create: std::sync::atomic::AtomicBool,
+    #[cfg(test)]
+    test_fail_next_source_rollback: std::sync::atomic::AtomicBool,
+    #[cfg(test)]
     after_workbench_queue_read: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
@@ -78,6 +82,10 @@ impl Default for TaskLedgerState {
             #[cfg(test)]
             test_fail_next_release_append: std::sync::atomic::AtomicBool::new(false),
             #[cfg(test)]
+            test_fail_next_source_document_create: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(test)]
+            test_fail_next_source_rollback: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(test)]
             after_workbench_queue_read: Mutex::new(None),
         }
     }
@@ -105,6 +113,18 @@ impl TaskLedgerState {
     #[cfg(test)]
     pub(crate) fn fail_next_release_append_for_test(&self) {
         self.test_fail_next_release_append
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fail_next_source_document_create_for_test(&self) {
+        self.test_fail_next_source_document_create
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fail_next_source_rollback_for_test(&self) {
+        self.test_fail_next_source_rollback
             .store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
@@ -350,7 +370,7 @@ impl TaskLedgerState {
         task_id: &str,
         project_id: &str,
     ) -> Result<TaskLedgerView, String> {
-        if crate::task_document::is_teambition_plan_task_id(task_id) {
+        if crate::task_document::is_sourced_plan_task_id(task_id) {
             return Err("来源任务标识由排障计划专用入口管理，不能普通占用".into());
         }
         if !projects
@@ -1208,6 +1228,202 @@ impl TaskLedgerState {
         self.workbench_selected(Some(&task_id))
     }
 
+    pub(super) fn preview_github_issue(
+        &self,
+        reference: &str,
+    ) -> Result<GitHubIssuePreview, String> {
+        let snapshot = crate::github_issue::read_github_issue(reference)
+            .map_err(|error| error.user_message().to_string())?;
+        Ok(github_issue_preview(snapshot))
+    }
+
+    #[cfg(test)]
+    pub(super) fn preview_github_issue_with_runner(
+        &self,
+        reference: &str,
+        runner: &dyn crate::github_issue::GitHubIssueRunner,
+    ) -> Result<GitHubIssuePreview, String> {
+        let snapshot = crate::github_issue::read_github_issue_with_runner(reference, runner)
+            .map_err(|error| error.user_message().to_string())?;
+        Ok(github_issue_preview(snapshot))
+    }
+
+    pub(super) fn reserve_github_issue_plan(
+        &self,
+        projects: &ProjectStore,
+        reference: &str,
+        expected_content_sha256: &str,
+        expected_ledger_revision: u64,
+        input: PlanInput,
+    ) -> Result<WorkbenchView, String> {
+        let snapshot = crate::github_issue::read_github_issue(reference)
+            .map_err(|error| error.user_message().to_string())?;
+        self.reserve_github_issue_plan_snapshot(
+            projects,
+            snapshot,
+            expected_content_sha256,
+            expected_ledger_revision,
+            input,
+        )
+    }
+
+    #[cfg(test)]
+    pub(super) fn reserve_github_issue_plan_with_runner(
+        &self,
+        projects: &ProjectStore,
+        reference: &str,
+        runner: &dyn crate::github_issue::GitHubIssueRunner,
+        expected_content_sha256: &str,
+        expected_ledger_revision: u64,
+        input: PlanInput,
+    ) -> Result<WorkbenchView, String> {
+        let snapshot = crate::github_issue::read_github_issue_with_runner(reference, runner)
+            .map_err(|error| error.user_message().to_string())?;
+        self.reserve_github_issue_plan_snapshot(
+            projects,
+            snapshot,
+            expected_content_sha256,
+            expected_ledger_revision,
+            input,
+        )
+    }
+
+    fn reserve_github_issue_plan_snapshot(
+        &self,
+        projects: &ProjectStore,
+        snapshot: crate::github_issue::GitHubIssueSnapshot,
+        expected_content_sha256: &str,
+        expected_ledger_revision: u64,
+        input: PlanInput,
+    ) -> Result<WorkbenchView, String> {
+        if snapshot.issue.content_sha256 != expected_content_sha256 {
+            return Err("GitHub Issue 内容已变化，请重新预览并确认后再导入。".into());
+        }
+        let task_id = snapshot.task_id;
+        let source = TaskSourceIdentity::GitHub(snapshot.issue);
+        crate::task_document::validate_source_identity(&source)?;
+        let mut plan = self.plan_input(projects, input, task_id.clone(), 1)?;
+        let project_id = plan.project_id.clone();
+        let runtime = self
+            .runtime
+            .active
+            .lock()
+            .map_err(|_| "受控派发状态不可用".to_string())?;
+        if runtime.contains_key(&task_id) {
+            return Err("受控执行正在运行，不能预留新任务".into());
+        }
+        let ledger = self.ledger_without_notification()?;
+        let before_claim = ledger.queue_snapshot().map_err(|error| error.to_string())?;
+        if before_claim.revision != expected_ledger_revision {
+            return Err(LedgerError::Stale.to_string());
+        }
+        let planned_generation = before_claim
+            .generation
+            .checked_add(1)
+            .ok_or_else(|| "任务代次已到上限，不能创建新的来源计划".to_string())?;
+        let store = self.document_store(&task_id, planned_generation)?;
+        let mut claim_failure = None;
+        let claimed = ledger
+            .claim_checked_at_revision(
+                &task_id,
+                &project_id,
+                &self.owner_id,
+                expected_ledger_revision,
+                || {
+                    if store.exists() {
+                        claim_failure =
+                            Some("目标任务文档已经存在，不能覆盖或导入；旧文档未修改。".into());
+                        return Err(LedgerError::DocumentGate);
+                    }
+                    Ok(())
+                },
+            )
+            .map_err(|error| claim_failure.unwrap_or_else(|| error.to_string()))?;
+        plan.generation = claimed.generation;
+        if store.exists() {
+            let rollback = ledger.cancel_reservation_checked_exact(
+                &project_id,
+                &self.owner_id,
+                &task_id,
+                claimed.generation,
+                claimed.revision,
+                |active| {
+                    if runtime.contains_key(&task_id) || active.phase != Phase::Reserved {
+                        Err(LedgerError::DocumentGate)
+                    } else {
+                        Ok(())
+                    }
+                },
+            );
+            drop(runtime);
+            self.notify_workbench_change_if(true);
+            return Err(match rollback {
+                Ok(_) => {
+                    "目标任务文档已存在，未覆盖旧文件；本次新建且未派发的占用已精确回滚。"
+                        .into()
+                }
+                Err(_) => {
+                    "目标任务文档已存在，未覆盖旧文件；自动回滚未完成，占用已保留并可在工作台取消对应预留后重试。"
+                        .into()
+                }
+            });
+        }
+        #[cfg(test)]
+        let injected_failure = self
+            .test_fail_next_source_document_create
+            .swap(false, std::sync::atomic::Ordering::SeqCst);
+        #[cfg(not(test))]
+        let injected_failure = false;
+        let persisted = if injected_failure {
+            Err("注入的文档落盘失败".to_string())
+        } else {
+            store
+                .create_with_source_without_notification(plan, Some(source))
+                .map(|(_, changed)| changed)
+        };
+        if persisted.is_err() {
+            #[cfg(test)]
+            let fail_rollback = self
+                .test_fail_next_source_rollback
+                .swap(false, std::sync::atomic::Ordering::SeqCst);
+            #[cfg(not(test))]
+            let fail_rollback = false;
+            let rollback = ledger.cancel_reservation_checked_exact(
+                &project_id,
+                &self.owner_id,
+                &task_id,
+                claimed.generation,
+                claimed.revision,
+                |active| {
+                    if fail_rollback
+                        || runtime.contains_key(&task_id)
+                        || store.exists()
+                        || active.phase != Phase::Reserved
+                    {
+                        Err(LedgerError::DocumentGate)
+                    } else {
+                        Ok(())
+                    }
+                },
+            );
+            drop(runtime);
+            self.notify_workbench_change_if(true);
+            return Err(match rollback {
+                Ok(_) => {
+                    "GitHub Issue 来源计划落盘失败；本次新建且未派发的占用已精确回滚，请重新预览后再试。"
+                        .into()
+                }
+                Err(_) => {
+                    "GitHub Issue 来源计划落盘失败；自动回滚未完成，占用已保留并可在工作台取消对应预留后重试。"
+                        .into()
+                }
+            });
+        }
+        drop(runtime);
+        self.notify_workbench_change_if(true);
+        self.workbench_selected(Some(&task_id))
+    }
+
     pub(super) fn attach_plan(
         &self,
         projects: &ProjectStore,
@@ -1227,7 +1443,7 @@ impl TaskLedgerState {
         let plan = self.plan_input(projects, input, task_id.to_owned(), generation)?;
         let source = if store.exists() {
             store.snapshot()?.source
-        } else if crate::task_document::is_teambition_plan_task_id(task_id) {
+        } else if crate::task_document::is_sourced_plan_task_id(task_id) {
             return Err("来源任务计划尚未落档，请取消当前预留后从看板重新进入".into());
         } else {
             None
@@ -1870,7 +2086,7 @@ impl TaskLedgerState {
 fn task_source_identity(
     source: agentterm_core::repository::TeambitionPlanSource,
 ) -> TaskSourceIdentity {
-    TaskSourceIdentity {
+    TaskSourceIdentity::Teambition(crate::task_document::TeambitionSourceIdentity {
         board_task_id: source.board_task_id,
         source_system: "teambition".into(),
         source_organization_id: source.source_organization_id,
@@ -1878,6 +2094,15 @@ fn task_source_identity(
         source_task_id: source.source_task_id,
         title: source.title,
         description: source.description,
+    })
+}
+
+fn github_issue_preview(snapshot: crate::github_issue::GitHubIssueSnapshot) -> GitHubIssuePreview {
+    GitHubIssuePreview {
+        reference: snapshot.reference.canonical(),
+        task_id: snapshot.task_id,
+        content_sha256: snapshot.issue.content_sha256.clone(),
+        source: TaskSourceIdentity::GitHub(snapshot.issue),
     }
 }
 

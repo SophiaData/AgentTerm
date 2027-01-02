@@ -427,25 +427,34 @@ pub fn validate_new_plan(plan: &TaskPlan) -> Result<(), String> {
 }
 
 pub(crate) fn validate_source_identity(source: &TaskSourceIdentity) -> Result<(), String> {
-    let valid_segment = |value: &str| {
-        !value.is_empty()
-            && value.len() <= 80
-            && value.bytes().all(|byte| byte.is_ascii_alphanumeric())
-    };
-    if !text(&source.board_task_id, 1024)
-        || source.source_system != "teambition"
-        || !valid_segment(&source.source_organization_id)
-        || !valid_segment(&source.source_project_id)
-        || !valid_segment(&source.source_task_id)
-        || !text(&source.title, 8192)
-        || source.description.as_ref().is_some_and(|description| {
-            description.is_empty() || description.len() > 64 * 1024 || description.contains('\0')
-        })
-    {
-        return Err("来源任务身份无效或超出范围".into());
-    }
-    if serde_json::to_vec(source).map_err(|_| invalid())?.len() > 128 * 1024 {
-        return Err("来源任务资料序列化后超出 128 KiB 上限".into());
+    match source {
+        TaskSourceIdentity::Teambition(source) => {
+            let valid_segment = |value: &str| {
+                !value.is_empty()
+                    && value.len() <= 80
+                    && value.bytes().all(|byte| byte.is_ascii_alphanumeric())
+            };
+            if !text(&source.board_task_id, 1024)
+                || source.source_system != "teambition"
+                || !valid_segment(&source.source_organization_id)
+                || !valid_segment(&source.source_project_id)
+                || !valid_segment(&source.source_task_id)
+                || !text(&source.title, 8192)
+                || source.description.as_ref().is_some_and(|description| {
+                    description.is_empty()
+                        || description.len() > 64 * 1024
+                        || description.contains('\0')
+                })
+            {
+                return Err("来源任务身份无效或超出范围".into());
+            }
+            if serde_json::to_vec(source).map_err(|_| invalid())?.len() > 128 * 1024 {
+                return Err("来源任务资料序列化后超出 128 KiB 上限".into());
+            }
+        }
+        TaskSourceIdentity::GitHub(source) => {
+            crate::github_issue::validate_issue_source(source)?;
+        }
     }
     Ok(())
 }
@@ -862,7 +871,7 @@ pub(super) fn validate_document(document: &Document) -> Result<(), String> {
     validate_plan(&document.plan)?;
     if let Some(source) = &document.source {
         validate_source_identity(source)?;
-        if document.plan.task_id != super::teambition_plan_task_id(&source.board_task_id) {
+        if document.plan.task_id != source.plan_task_id() {
             return Err(invalid());
         }
     }

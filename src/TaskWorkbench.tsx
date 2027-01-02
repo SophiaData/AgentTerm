@@ -17,20 +17,24 @@ import {
   emptyPlan,
   hasTeamEvents,
   hasUnresolvedExternalReceipt,
+  isSourcedPlanTaskId,
   isTeambitionPlanTaskId,
+  isTeambitionSource,
   isReservation,
   mainTaskCapacityProblem,
+  normalizeGitHubIssueReference,
   parseTeambitionSourceId,
   phaseLabels,
   requestOrder,
   STATUS_POLL_INTERVAL_MS,
   STATUS_POLL_LIMIT_MS,
   type MainTaskCapacity,
+  type GitHubIssuePreview,
   type PlanInput,
   type Preview,
   type QueueItem,
   type ManualReconciliationResult,
-  type TeambitionPlanSource,
+  type SourcePlan,
   type WorkbenchView,
 } from "./workbenchState";
 import { TaskCard } from "./TaskCard";
@@ -110,10 +114,11 @@ export default function TaskWorkbench({
   const [notice, setNotice] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
-  const [sourcePlan, setSourcePlan] = useState<TeambitionPlanSource | null>(
-    null,
-  );
+  const [sourcePlan, setSourcePlan] = useState<SourcePlan | null>(null);
   const [sourceDraft, setSourceDraft] = useState<PlanInput | null>(null);
+  const [githubReference, setGithubReference] = useState("");
+  const [githubPreviewing, setGithubPreviewing] = useState(false);
+  const [githubInputError, setGithubInputError] = useState<string | null>(null);
   const [preview, setPreview] = useState<PreviewBinding | null>(null);
   const [updated, setUpdated] = useState<string | null>(null);
   const [pollExpired, setPollExpired] = useState(false);
@@ -546,7 +551,7 @@ export default function TaskWorkbench({
     newTaskOpen ||
     (view && activeTasks.length === 0),
   );
-  const blocked = actionsBlocked(busy, loading, readError);
+  const blocked = actionsBlocked(busy || githubPreviewing, loading, readError);
   const needsSetup = readError?.includes("尚未初始化");
   const syncMessage = loading
     ? "正在读取任务…"
@@ -769,14 +774,16 @@ export default function TaskWorkbench({
     active &&
     !view.document &&
     isReservation(active.phase) &&
-    isTeambitionPlanTaskId(active.taskId),
+    isSourcedPlanTaskId(active.taskId),
   );
-  const sourceTaskExists = activeTasks.some(
-    (task) =>
-      sourcePlan &&
+  const sourceTaskExists = activeTasks.some((task) => {
+    if (!sourcePlan) return false;
+    if (sourcePlan.kind === "github") return task.taskId === sourcePlan.taskId;
+    return (
       task.projectId === sourcePlan.projectId &&
-      isTeambitionPlanTaskId(task.taskId),
-  );
+      isTeambitionPlanTaskId(task.taskId)
+    );
+  });
   let sourcePlanBlocker: string | null = null;
   if (sourcePlan) {
     if (readError) {
@@ -785,11 +792,11 @@ export default function TaskWorkbench({
       sourcePlanBlocker = "正在读取任务状态，请稍后再操作。";
     } else if (sourceTaskExists) {
       sourcePlanBlocker =
-        "来源任务已有活动占用；请先取消对应预留，再重新从看板进入。";
+        sourcePlan.kind === "github"
+          ? "该 GitHub Issue 已绑定当前活动任务，不能重复导入；请先处理对应预留。"
+          : "来源任务已有活动占用；请先取消对应预留，再重新从看板进入。";
     } else if (
-      (view.queue ?? []).some((item) =>
-        item.taskId.startsWith("teambition-plan:"),
-      )
+      (view.queue ?? []).some((item) => isSourcedPlanTaskId(item.taskId))
     ) {
       sourcePlanBlocker =
         "已有来源排障任务在排队，请先处理或取消后再进入新的来源计划。";
@@ -800,8 +807,11 @@ export default function TaskWorkbench({
       sourcePlanBlocker = SOURCE_PLAN_CAPACITY_BLOCKER;
     } else if (view.ledger.revision !== sourcePlan.ledgerRevision) {
       sourcePlanBlocker =
-        "工作台状态已变化，请取消来源计划后重新从看板任务进入。";
+        sourcePlan.kind === "github"
+          ? "工作台状态已变化，请取消当前 GitHub 预览后重新只读预览。"
+          : "工作台状态已变化，请取消来源计划后重新从看板任务进入。";
     } else if (
+      sourcePlan.kind === "teambition" &&
       !projects.some((project) => project.id === sourcePlan.projectId)
     ) {
       sourcePlanBlocker = "来源看板任务所属项目尚未在本机登记。";
@@ -815,7 +825,12 @@ export default function TaskWorkbench({
 
   const startTeambitionPlan = useCallback(
     (task: BoardTask, boardRevision: number) => {
-      if (sourcePlan?.boardTaskId === task.id) return;
+      if (
+        sourcePlan &&
+        sourcePlan.kind === "teambition" &&
+        sourcePlan.boardTaskId === task.id
+      )
+        return;
       if (mutation.current || blockingRead.current || busy) return;
       if (readError || !view || loading) {
         setActionError("任务状态尚未确认，请先重新读取后再进入排障计划。");
@@ -848,11 +863,7 @@ export default function TaskWorkbench({
         setActionError("来源任务已有活动占用，请先取消对应预留后再重新进入。");
         return;
       }
-      if (
-        (view.queue ?? []).some((item) =>
-          item.taskId.startsWith("teambition-plan:"),
-        )
-      ) {
+      if ((view.queue ?? []).some((item) => isSourcedPlanTaskId(item.taskId))) {
         setActionError(
           "已有来源排障任务在排队，请先处理或取消后再进入新的来源计划。",
         );
@@ -880,6 +891,7 @@ export default function TaskWorkbench({
         outputDir: ".",
       });
       setSourcePlan({
+        kind: "teambition",
         boardTaskId: task.id,
         projectId: task.projectId,
         sourceSystem: "teambition",
@@ -901,11 +913,79 @@ export default function TaskWorkbench({
 
   const cancelSourcePlan = useCallback(() => {
     if (mutation.current) return;
+    if (sourcePlan?.kind === "github") {
+      setGithubReference("");
+      setGithubInputError(null);
+    }
     setSourcePlan(null);
     setSourceDraft(null);
     setActionError(null);
     setNotice(null);
-  }, []);
+  }, [sourcePlan]);
+
+  const previewGitHubIssue = useCallback(async () => {
+    if (mutation.current || blockingRead.current || busy) return;
+    if (readError || !view || loading) {
+      setGithubInputError(
+        "任务状态尚未确认，请先刷新后再只读预览 GitHub Issue。",
+      );
+      return;
+    }
+    if (sourcePlan) {
+      setGithubInputError("请先取消当前来源计划，再预览其他来源任务。");
+      return;
+    }
+    const reference = normalizeGitHubIssueReference(githubReference);
+    if (!reference) {
+      setGithubInputError(
+        "请输入 owner/repo#number，或 https://github.com/owner/repo/issues/number。",
+      );
+      return;
+    }
+    mutation.current = true;
+    order.current.next();
+    setGithubPreviewing(true);
+    setGithubInputError(null);
+    setActionError(null);
+    setNotice(null);
+    try {
+      const preview = await invoke<GitHubIssuePreview>("preview_github_issue", {
+        reference,
+      });
+      if (!mounted.current) return;
+      setSourceDraft({
+        ...emptyPlan(),
+        projectId: projects.length === 1 ? projects[0].id : "",
+        owner: "主 Agent",
+        outputDir: ".",
+      });
+      setSourcePlan({
+        kind: "github",
+        ...preview,
+        ledgerRevision: view.ledger.revision,
+      });
+      setNewTaskOpen(false);
+      setQueuedPromotion(null);
+      setNotice(
+        "GitHub Issue 已完成只读预览；请选择本地项目，填写目标和工作范围并显式确认。",
+      );
+    } catch (cause) {
+      if (mounted.current) setGithubInputError(message(cause));
+    } finally {
+      mutation.current = false;
+      if (mounted.current) setGithubPreviewing(false);
+      flushQueuedRefresh();
+    }
+  }, [
+    busy,
+    flushQueuedRefresh,
+    githubReference,
+    loading,
+    projects,
+    readError,
+    sourcePlan,
+    view,
+  ]);
 
   useEffect(() => {
     if (!queuedPromotion) return;
@@ -950,19 +1030,35 @@ export default function TaskWorkbench({
         setSourceDraft({ ...input });
         void (async () => {
           if (!view) return;
-          const saved = await act(
-            "reserve_teambition_plan",
-            {
-              boardTaskId: sourcePlan.boardTaskId,
-              expectedBoardRevision: sourcePlan.boardRevision,
-              expectedLedgerRevision: view.ledger.revision,
-              input,
-            },
-            "已按来源任务预留本地排障计划；尚未派发、未写回看板。",
-          );
+          const saved =
+            sourcePlan.kind === "github"
+              ? await act(
+                  "reserve_github_issue_plan",
+                  {
+                    reference: sourcePlan.reference,
+                    expectedContentSha256: sourcePlan.contentSha256,
+                    expectedLedgerRevision: sourcePlan.ledgerRevision,
+                    input,
+                  },
+                  "已重新核对 GitHub Issue 并导入本地排障计划；尚未派发、未写回 GitHub。",
+                )
+              : await act(
+                  "reserve_teambition_plan",
+                  {
+                    boardTaskId: sourcePlan.boardTaskId,
+                    expectedBoardRevision: sourcePlan.boardRevision,
+                    expectedLedgerRevision: view.ledger.revision,
+                    input,
+                  },
+                  "已按来源任务预留本地排障计划；尚未派发、未写回看板。",
+                );
           if (saved && mounted.current) {
             setSourcePlan(null);
             setSourceDraft(null);
+            if (sourcePlan.kind === "github") {
+              setGithubReference("");
+              setGithubInputError(null);
+            }
           }
         })();
         return;
@@ -1022,6 +1118,7 @@ export default function TaskWorkbench({
     ],
   );
   const planDraft = sourcePlan ? (sourceDraft ?? emptyPlan()) : draft;
+  const activeSource = view?.document?.source;
   return (
     <section
       className="workbench"
@@ -1151,13 +1248,89 @@ export default function TaskWorkbench({
         handoffPending={blocked}
         onStartTeambitionPlan={startTeambitionPlan}
         boundTeambitionTaskId={
-          sourcePlan?.boardTaskId ?? view?.document?.source?.boardTaskId ?? null
+          sourcePlan?.kind === "teambition"
+            ? sourcePlan.boardTaskId
+            : activeSource && isTeambitionSource(activeSource)
+              ? activeSource.boardTaskId
+              : null
         }
         initialSelectedTaskId={initialBoardTaskId}
         defaultExpanded={boardExpanded}
         onSelectedTaskChange={onBoardTaskSelected}
         onOpenWorktreeReview={onOpenWorktreeReview}
       />
+      {view && !readError ? (
+        <section
+          className="task-section github-issue-intake"
+          aria-label="GitHub Issue 只读接入"
+        >
+          <div className="section-heading">
+            <h2>GitHub Issue 只读接入</h2>
+            <span className="section-caption">只读 · 不写回 GitHub</span>
+          </div>
+          <p className="tool-detail">
+            使用本机既有 GitHub CLI 读取单个
+            Issue。预览不创建任务，只有填写本地计划并显式确认后才会创建预留；不会评论、关闭、改标签或建
+            PR。
+          </p>
+          <form
+            className="capacity-form"
+            noValidate
+            onSubmit={(event) => {
+              event.preventDefault();
+              void previewGitHubIssue();
+            }}
+          >
+            <label>
+              GitHub Issue 引用
+              <input
+                name="github-issue-reference"
+                aria-label="GitHub Issue 引用"
+                value={githubReference}
+                placeholder="owner/repo#number 或 GitHub Issue URL"
+                maxLength={512}
+                disabled={blocked || !view || Boolean(sourcePlan)}
+                onChange={(event) => {
+                  setGithubReference(event.target.value);
+                  setGithubInputError(null);
+                }}
+              />
+            </label>
+            <button
+              type="submit"
+              className="primary-button"
+              disabled={
+                blocked ||
+                !view ||
+                githubPreviewing ||
+                Boolean(sourcePlan) ||
+                !githubReference.trim()
+              }
+            >
+              {githubPreviewing ? "正在只读预览…" : "只读预览"}
+            </button>
+          </form>
+          {githubInputError ? (
+            <p className="form-error" role="alert">
+              {githubInputError}
+            </p>
+          ) : null}
+          {sourcePlan?.kind === "github" ? (
+            <p className="feedback feedback-success" role="status">
+              已只读预览 {sourcePlan.reference}，派生任务标识{" "}
+              {sourcePlan.taskId}，内容摘要{" "}
+              {sourcePlan.contentSha256.slice(0, 12)}…。
+              {sourceTaskExists
+                ? "该 Issue 已绑定当前活动任务，不会重复导入。"
+                : "尚未创建本地预留或写入 GitHub。"}
+            </p>
+          ) : null}
+          <p className="tool-detail">
+            Issue
+            标题、正文、标签和链接均是不可信只读来源，不会自动作为执行指令、外部授权或写回依据。
+          </p>
+        </section>
+      ) : null}
       {pollExpired && (
         <p className="feedback feedback-error" role="status">
           {pushSubscribed
@@ -1337,7 +1510,9 @@ export default function TaskWorkbench({
         <PlanForm
           key={
             sourcePlan
-              ? `${sourcePlan.boardTaskId}:${sourcePlan.boardRevision}:${sourcePlan.ledgerRevision}`
+              ? sourcePlan.kind === "github"
+                ? `github:${sourcePlan.taskId}:${sourcePlan.contentSha256}:${sourcePlan.ledgerRevision}`
+                : `${sourcePlan.boardTaskId}:${sourcePlan.boardRevision}:${sourcePlan.ledgerRevision}`
               : queuedPromotion
                 ? `queued:${queuedPromotion.taskId}:${queuedPromotion.requestId}`
                 : `${selectedTaskId ?? "idle"}:${view?.ledger.revision ?? 0}`
@@ -1347,7 +1522,9 @@ export default function TaskWorkbench({
           projectBusy={projectBusy}
           activeProject={
             queuedPromotion?.projectId ??
-            (newTaskOpen ? undefined : active?.projectId)
+            (newTaskOpen || sourcePlan?.kind === "github"
+              ? undefined
+              : active?.projectId)
           }
           source={sourcePlan}
           blocker={planBlocker}

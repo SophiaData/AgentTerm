@@ -1152,13 +1152,29 @@ fn validate_report_input(input: &DiagnosticReportInput) -> Result<(), String> {
 }
 
 fn source_identity_view(source: &TaskSourceIdentity) -> DiagnosticSourceIdentityView {
-    DiagnosticSourceIdentityView {
-        board_task_id: source.board_task_id.clone(),
-        source_system: source.source_system.clone(),
-        source_organization_id: source.source_organization_id.clone(),
-        source_project_id: source.source_project_id.clone(),
-        source_task_id: source.source_task_id.clone(),
-        title: source.title.clone(),
+    match source {
+        TaskSourceIdentity::Teambition(source) => DiagnosticSourceIdentityView {
+            board_task_id: source.board_task_id.clone(),
+            source_system: source.source_system.clone(),
+            source_organization_id: source.source_organization_id.clone(),
+            source_project_id: source.source_project_id.clone(),
+            source_task_id: source.source_task_id.clone(),
+            title: source.title.clone(),
+        },
+        TaskSourceIdentity::GitHub(source) => {
+            let (owner, repository) = source
+                .repository
+                .split_once('/')
+                .unwrap_or(("", source.repository.as_str()));
+            DiagnosticSourceIdentityView {
+                board_task_id: format!("{}#{}", source.repository, source.issue_number),
+                source_system: source.source_system.clone(),
+                source_organization_id: owner.to_string(),
+                source_project_id: repository.to_string(),
+                source_task_id: source.issue_number.to_string(),
+                title: source.title.clone(),
+            }
+        }
     }
 }
 
@@ -1404,13 +1420,27 @@ fn report_markdown(
 
     output.push_str("## 来源任务身份\n\n");
     if let Some(source) = &document.source {
-        output.push_str(&format!("- 看板任务：`{}`\n", source.board_task_id));
-        output.push_str(&format!("- 来源系统：{}\n", source.source_system));
-        output.push_str(&format!(
-            "- 结构化来源身份：`{}/{}/{}`\n",
-            source.source_organization_id, source.source_project_id, source.source_task_id
-        ));
-        output.push_str(&format!("- 原标题：{}\n", inline_text(&source.title)));
+        match source {
+            TaskSourceIdentity::Teambition(source) => {
+                output.push_str(&format!("- 看板任务：`{}`\n", source.board_task_id));
+                output.push_str(&format!("- 来源系统：{}\n", source.source_system));
+                output.push_str(&format!(
+                    "- 结构化来源身份：`{}/{}/{}`\n",
+                    source.source_organization_id, source.source_project_id, source.source_task_id
+                ));
+                output.push_str(&format!("- 原标题：{}\n", inline_text(&source.title)));
+            }
+            TaskSourceIdentity::GitHub(source) => {
+                output.push_str(&format!(
+                    "- GitHub Issue：`{}#{}`\n",
+                    source.repository, source.issue_number
+                ));
+                output.push_str(&format!("- 来源系统：{}\n", source.source_system));
+                output.push_str(&format!("- 规范地址：`{}`\n", source.html_url));
+                output.push_str(&format!("- 节点标识：`{}`\n", source.node_id));
+                output.push_str(&format!("- 内容摘要：`{}`\n", source.content_sha256));
+            }
+        }
         output.push_str("- 来源原文：未复制到本报告\n\n");
     } else {
         output.push_str("- 无外部来源任务身份\n\n");

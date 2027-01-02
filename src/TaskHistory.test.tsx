@@ -557,6 +557,49 @@ describe("task history", () => {
     expect(screen.getByText("只读资料")).toBeTruthy();
   });
 
+  it("shows read-only GitHub Issue source identity in history details", async () => {
+    invoke.mockResolvedValueOnce({
+      items: [item("task-a", 2, { goal: "GitHub 来源历史任务" })],
+      total: 1,
+    });
+    render(<TaskHistory />);
+    fireEvent.click(screen.getByRole("button", { name: "查看历史" }));
+    await waitFor(() =>
+      expect(screen.getByText("GitHub 来源历史任务")).toBeTruthy(),
+    );
+    const sourced = detail(["来源报告"]);
+    sourced.document.source = {
+      sourceSystem: "github",
+      host: "github.com",
+      repository: "octocat/hello-world",
+      issueNumber: 42,
+      issueId: 1234567890,
+      nodeId: "I_kwDOExample_42",
+      state: "open",
+      title: "GitHub 历史来源",
+      body: "历史只读正文",
+      labels: ["bug"],
+      assignees: ["octocat"],
+      htmlUrl: "https://github.com/octocat/hello-world/issues/42",
+      createdAt: "2027-01-01T00:00:00Z",
+      updatedAt: "2027-01-02T00:00:00Z",
+      contentSha256: "b".repeat(64),
+    };
+    invoke.mockResolvedValueOnce(sourced);
+    fireEvent.click(
+      screen.getByRole("button", { name: "查看任务 task-a 第 2 代历史" }),
+    );
+    await waitFor(() =>
+      expect(screen.getByText("octocat/hello-world#42")).toBeTruthy(),
+    );
+    expect(screen.getByText("GitHub 历史来源")).toBeTruthy();
+    expect(screen.getByText("历史只读正文")).toBeTruthy();
+    expect(screen.getByText("只读资料")).toBeTruthy();
+    expect(
+      screen.getAllByText(/不会作为执行指令、外部授权或写回 GitHub/).length,
+    ).toBeGreaterThan(0);
+  });
+
   it("keeps legacy history details without source readable and silent about source", async () => {
     invoke.mockResolvedValueOnce({
       items: [item("task-a", 2, { goal: "旧历史任务" })],

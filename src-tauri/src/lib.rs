@@ -5,6 +5,7 @@ mod daemon_client;
 mod data_mcp;
 mod document_preview;
 mod external_links;
+mod github_issue;
 use agentterm_core::journal;
 mod project_files;
 mod projects;
@@ -183,6 +184,8 @@ pub fn run() {
             task_commands::preview_task_history_artifact,
             task_commands::create_workbench_task,
             task_commands::reserve_teambition_plan,
+            task_commands::preview_github_issue,
+            task_commands::reserve_github_issue_plan,
             task_commands::enqueue_workbench_task,
             task_commands::attach_queued_task_plan,
             task_commands::prepare_and_promote_next_queued_workbench_task,

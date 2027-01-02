@@ -2028,9 +2028,9 @@ function Test-DataWorkbench($window) {
   Wait-WorkbenchTextContaining $window '当前 1/2 占用 · 2 项排队' 30
   Select-ActiveSlot $window $secondTaskId 'Verify second project active task'
   [void] (Wait-Button $window '人工结束并释放任务' 180)
-  Invoke-DataButton $window '人工结束并释放任务'
+  Click-DataButtonOnce $window '人工结束并释放任务'
   [void] (Wait-Button $window '确认人工结束并释放' 20)
-  Invoke-DataButton $window '确认人工结束并释放'
+  Click-DataButtonOnce $window '确认人工结束并释放'
   Wait-TextContaining $window '已人工结束并释放任务；这不代表步骤或任务验收通过' 30
   Wait-WorkbenchTextContaining $window '当前 0/2 占用 · 2 项排队' 30
   Start-Sleep -Milliseconds 1500
@@ -2718,7 +2718,7 @@ try {
   $coldStartMs = [int64]$launchWatch.ElapsedMilliseconds
   $launcher = if ($CodexOnly -or $CodexApprovalOnly -or $CodexRecoveryOnly -or ($DataOnly -and $CliTool -eq 'codex')) { 'Codex' } else { 'Claude Code' }
   try {
-    [void] (Wait-Button $window $launcher 45 $true)
+    [void] (Wait-Button $window $launcher 90 $true)
   } catch {
     $buttonType = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)
     if ($window.FindAll([System.Windows.Automation.TreeScope]::Descendants, $buttonType).Count -ne 0) { throw }
@@ -2733,7 +2733,7 @@ try {
     $desktop = Start-Process -FilePath $exe -WorkingDirectory (Split-Path $exe) -WindowStyle Normal -PassThru
     $window = Wait-DesktopWindow $desktop
     $coldStartMs = [int64]$launchWatch.ElapsedMilliseconds
-    [void] (Wait-Button $window $launcher 45 $true)
+    [void] (Wait-Button $window $launcher 90 $true)
   }
   if ($script:ResourceArtifact) {
     Invoke-ResourceRecorder @(
@@ -2860,7 +2860,8 @@ try {
     [void] (Wait-SessionTabs $window 1)
     Wait-CodexResumeCommand $desktop $resumeId
     New-Item -ItemType File -Path (Join-Path $data 'recovery-native-resume') | Out-Null
-    Send-CodexReference $desktop $window 'codex-recovery-after' 'recovery-after'
+    Send-CodexReference $desktop $window 'codex-recovery-after' 'recovery-after' -NoCompletionWait
+    Wait-CodexMarker 'recovery-after' 120
     Write-Output 'Windows installed desktop confirmed one explicit Codex recovery after forced termination'
     Close-Desktop $desktop
     return

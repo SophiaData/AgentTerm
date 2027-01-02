@@ -27,6 +27,22 @@ pub(crate) struct CapturedProcessOutput {
     pub output: Vec<u8>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct BoundedCaptureOutput {
+    pub exit_code: i32,
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+}
+
+pub(crate) struct BoundedCaptureSpec {
+    pub binary: PathBuf,
+    pub args: Vec<String>,
+    pub cwd: PathBuf,
+    pub stdout_limit: usize,
+    pub stderr_limit: usize,
+    pub env: Vec<(String, String)>,
+}
+
 #[derive(Clone)]
 pub(crate) struct ProcessControl(Arc<AtomicBool>);
 
@@ -95,6 +111,150 @@ pub(crate) fn observe_process(identity: &ProcessIdentity) -> ProcessObservation 
 
 pub(crate) fn run(spec: ProcessSpec, timeout: Duration) -> Result<Vec<u8>, ProcessError> {
     run_with_start(spec, timeout, |_| true)
+}
+
+/// Capture separate bounded stdout/stderr streams from a non-interactive
+/// executable. Non-zero exits are returned to the caller for fixed error
+/// classification; spawn, timeout, output overflow and containment failures
+/// remain typed errors and never include child output.
+pub(crate) fn capture_bounded(
+    spec: BoundedCaptureSpec,
+    timeout: Duration,
+) -> Result<BoundedCaptureOutput, ProcessError> {
+    if timeout.is_zero()
+        || timeout > Duration::from_secs(300)
+        || spec.stdout_limit == 0
+        || spec.stderr_limit == 0
+    {
+        return Err(ProcessError::Start);
+    }
+    #[cfg(windows)]
+    if !spec
+        .binary
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+    {
+        return Err(ProcessError::Start);
+    }
+    let started = Instant::now();
+    let mut command = Command::new(&spec.binary);
+    command
+        .args(&spec.args)
+        .current_dir(&spec.cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    for (key, value) in &spec.env {
+        command.env(key, value);
+    }
+    for key in [
+        "ELECTRON_RUN_AS_NODE",
+        "ELECTRON_RENDERER_PORT",
+        "TMUX",
+        "TMUX_PANE",
+        "STY",
+    ] {
+        command.env_remove(key);
+    }
+    let mut scope = ProcessScope::new().map_err(|_| ProcessError::Start)?;
+    scope.configure(&mut command);
+    let mut child = command.spawn().map_err(|_| ProcessError::Start)?;
+    if scope.attach(&child).is_err() {
+        let _ = child.kill();
+        return Err(if reap(&mut child) {
+            ProcessError::Start
+        } else {
+            ProcessError::StopUnconfirmed
+        });
+    }
+    let _resource = crate::resource_usage::TransientProcess::register(child.id(), "只读来源查询");
+    let stdout = child.stdout.take().ok_or(ProcessError::OutputRead)?;
+    let stderr = child.stderr.take().ok_or(ProcessError::OutputRead)?;
+    let oversized = Arc::new(AtomicBool::new(false));
+    let stdout = spawn_read_bounded_prefix(stdout, spec.stdout_limit, Arc::clone(&oversized));
+    let stderr = spawn_read_bounded_prefix(stderr, spec.stderr_limit, Arc::clone(&oversized));
+    let mut failure = None;
+    let status = loop {
+        if oversized.load(Ordering::Acquire) {
+            failure = Some(ProcessError::OutputLimit);
+            break None;
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => break Some(status),
+            Err(_) => {
+                failure = Some(ProcessError::StopUnconfirmed);
+                break None;
+            }
+            Ok(None) if started.elapsed() >= timeout => {
+                failure = Some(ProcessError::Timeout);
+                break None;
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(10)),
+        }
+    };
+    let settle = Instant::now();
+    while failure.is_none()
+        && scope.has_processes()
+        && settle.elapsed() < Duration::from_millis(100)
+    {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let had_descendants = failure.is_none() && scope.has_processes();
+    if !scope.stop(&mut child) {
+        return Err(ProcessError::StopUnconfirmed);
+    }
+    let deadline = Instant::now() + STOP_LIMIT;
+    let stdout = receive_tail(&stdout, deadline).ok_or(ProcessError::StopUnconfirmed)?;
+    let stderr = receive_tail(&stderr, deadline).ok_or(ProcessError::StopUnconfirmed)?;
+    if let Some(error) = failure {
+        return Err(error);
+    }
+    if oversized.load(Ordering::Acquire) {
+        return Err(ProcessError::OutputLimit);
+    }
+    if had_descendants {
+        return Err(ProcessError::Descendants);
+    }
+    Ok(BoundedCaptureOutput {
+        exit_code: status.and_then(|status| status.code()).unwrap_or(-1),
+        stdout: stdout.map_err(|_| ProcessError::OutputRead)?,
+        stderr: stderr.map_err(|_| ProcessError::OutputRead)?,
+    })
+}
+
+fn spawn_read_bounded_prefix(
+    reader: impl Read + Send + 'static,
+    limit: usize,
+    oversized: Arc<AtomicBool>,
+) -> std::sync::mpsc::Receiver<std::io::Result<Vec<u8>>> {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = sender.send(read_bounded_prefix(reader, limit, &oversized));
+    });
+    receiver
+}
+
+fn read_bounded_prefix(
+    mut reader: impl Read,
+    limit: usize,
+    oversized: &AtomicBool,
+) -> std::io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    let mut chunk = [0_u8; 8192];
+    loop {
+        match reader.read(&mut chunk) {
+            Ok(0) => return Ok(bytes),
+            Ok(count) => {
+                if bytes.len().saturating_add(count) <= limit {
+                    bytes.extend_from_slice(&chunk[..count]);
+                } else {
+                    oversized.store(true, Ordering::Release);
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        }
+    }
 }
 
 /// Run a scheduled Agent CLI without a shell, drain stdout/stderr concurrently,

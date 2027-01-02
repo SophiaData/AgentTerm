@@ -1,5 +1,6 @@
 use crate::task_document::{
     AttemptState, Document, EvidenceGate, ManualDecisionArtifact, ManualDecisionKind,
+    TaskSourceIdentity,
 };
 use serde::{Deserialize, Serialize};
 
@@ -179,6 +180,15 @@ pub struct PlanInput {
     pub scope: String,
     /// Existing directory relative to the registered project, "." allowed.
     pub output_dir: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitHubIssuePreview {
+    pub reference: String,
+    pub task_id: String,
+    pub content_sha256: String,
+    pub source: TaskSourceIdentity,
 }
 
 #[derive(Debug, Deserialize)]
