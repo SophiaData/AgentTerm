@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import ExternalSessionHistory, {
   EXTERNAL_HISTORY_RESUME_NOTICE,
   externalHistoryRecordKey,
@@ -398,23 +398,6 @@ export default function ExternalSessionsDialog({
       if (historyRequestRef.current === request) setHistoryLoading(false);
     }
   }, [invalidateHistoryAction]);
-
-  const historyRevisions = useMemo(
-    () =>
-      history
-        ? history.snapshots
-            .map(
-              (item) =>
-                `${item.provider}:${item.available ? "1" : "0"}:${item.revision}`,
-            )
-            .join("|")
-        : "none",
-    [history],
-  );
-
-  useEffect(() => {
-    invalidateHistoryAction();
-  }, [historyRevisions, invalidateHistoryAction]);
 
   useEffect(() => {
     void loadLive();
