@@ -4500,7 +4500,9 @@ describe("task workbench", () => {
       target: { value: "本地范围" },
     });
     fireEvent.click(screen.getByRole("checkbox"));
-    fireEvent.click(screen.getByRole("button", { name: "确认并导入排障计划" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "确认并导入排障计划" }),
+    );
     expect(
       await screen.findByText(
         "GitHub Issue 内容已变化，请重新预览并确认后再导入。",
