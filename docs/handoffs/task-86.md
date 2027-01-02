@@ -3,10 +3,10 @@
 - 负责人 高廷凯 / 任务 86 执行代理
 - 分支 `feat/task86-external-session-resume-20270102`
 - 基线 `origin/main` `b9565324edeb0d74ee9b6d7c451d3aef322a1090`（任务 85 / PR #269 合入后）
-- 状态 上一精确绿 head `4b6f7ac8fa91dc8782e17b5e47257640d1a7b2c9` 的 Project quality run `53276557883` 已通过；后续 head `54dedfc91a8377084028c101a56d532f32c29329` 的 run `53279184235` 在 `rust-windows` 与 macOS 的 `cargo fmt` 检查失败，日志仅报告 3 处格式差异，Clippy 与测试尚未执行。当前已按主审阻断项修正 preflight 的 history→项目→受管/外部进程顺序、缺失 CLI session ID 的受管占用处理和注入式装配回归测试，并按日志修正格式，待新精确 head CI；UI 确认、执行编排、失败清理、`start_session` 外部恢复与接管仍未实现。README 继续只宣称只读发现与历史，不宣称已可恢复。测试仅在设计/CI 层验证，未运行本地测试、构建、lint、格式、类型检查或 `git diff --check`，未发布。Windows reparse 分支已实现，但当前测试只实际覆盖 Unix symlink；真实 Windows junction/reparse 夹具仍待后续原生验证。
+- 状态 上一精确绿 head `aa7f0916fefe08079647f22b9c37d9b2f320c752` 的 Project quality run `53280955358` 已通过（macOS 首次 queued 取消后仅重跑同 head macOS job 后全绿）。当前已实现 `start_session` 外部历史受控恢复入口与 external-verified reservation：外部模式参数组合校验、本次只读 preflight、共享预占核心、受管状态重核和原恢复门禁复用均已接入，待新精确 head CI；前端确认与错误重置、真实平台恢复验收、发布仍未完成。README 继续只宣称只读发现、历史与 preflight，不宣称 UI 已可恢复。测试仅在设计/CI 层验证，未运行本地测试、构建、lint、格式、类型检查或 `git diff --check`，未发布。Windows reparse 分支已实现，但当前测试只实际覆盖 Unix symlink；真实 Windows junction/reparse 夹具仍待后续原生验证。
 - Claude 只读边界 仅读取受信任根与已登记项目映射目录的直接目录项和 stat 元数据，即只读文件系统元数据；未打开或解析 transcript、sessions-index.json 或 history.jsonl；已登记项目对应的 Claude 映射目录不存在时按该项目无历史跳过并继续其余映射，权限拒绝、其他访问错误、非预期类型或 symlink/reparse 仍使 Claude provider 整体失败关闭；Claude 记录无可靠 `startedAtMs`/`updatedAtMs`；编码项目目录名超过 200 字符固定返回 `projectPathUnsupported`；Claude JSONL 内部格式未来变化仍待真实 Claude Code 2.1.358 验证，当前未宣称真实 CLI 已验证。
 - 前端只读边界 打开与刷新分别无参数调用 `list_external_sessions` 和 `list_external_session_history`；两路 loading、error 与数据独立，任一路失败不清空另一路，固定中文提示不展示原始异常；请求代次忽略关闭、卸载和重读后的迟到响应，任一读取在途时禁用刷新。面板只展示外部存活与 CLI 历史两个区域，历史不进入 externalAlive 计数，且按钮集合仍只有刷新与关闭。
-- 当前实现范围 后端双 provider 只读发现、无参数 Tauri command、独立前端历史只读区、仅只读的 resume preflight 后端 command 与隔离测试、README 与本任务交接/状态文档；UI 确认、执行编排、失败清理、恢复与接管未实现。
+- 当前实现范围 后端双 provider 只读发现、无参数 Tauri command、独立前端历史只读区、仅只读的 resume preflight 后端 command、`start_session` 外部历史受控恢复入口、external-verified reservation 与隔离测试、本任务交接/状态文档；前端确认与错误重置、真实平台恢复验收和接管仍未实现。
 - 共享资源 无生产数据、真实 CLI 账号、凭据、外部终端或发布资源占用。未经用户显式确认，不写任何外部状态，不启动恢复进程。
 
 ## 产品目标
@@ -104,7 +104,7 @@
 - 每次调用先只用后端刚重算的历史 collection 完成 provider 唯一可用、snapshot revision 精确、目标 provider/path/session 唯一匹配与 session ID 格式校验。无效或过期输入在触碰前端传入路径对应的项目校验、受管状态和 OS 进程前返回固定拒绝，不回显输入或原始错误。
 - 只有历史选择通过后，才把后端记录中的 `canonicalProjectPath` 交给 `ProjectStore` 做登记与规范化校验；项目通过后才读取受管 `list_live`、`starting` pending、未结束 AgentTerm 历史与 OS 外部进程快照。受管 live 与未结束历史保留 `cliSessionId=None` 项，不允许通过过滤未知项放行；pending 只对已有 CLI ID 精确阻断，`None` pending 不猜测。全程不读缓存，不写 reservation、会话记录或文件，不调用外部 CLI，不启动进程，不自动重试。
 - 成功响应只回填后端本次重算的 `provider`、`canonicalProjectPath`、`sessionId` 与 `historyRevision`，其中 `provider` 保持历史接口的 `claude` 或 `codex` 字符串。失败响应固定 `canResume=false`，不回显任何输入路径、session ID、revision 或原始错误。
-- 只读 preflight 是时间点检查，不代表跨应用排他保证；后续执行编排仍必须在 `start_session` 创建 reservation 前后重做全部核对。
+- 只读 preflight 是时间点检查，不代表跨应用排他保证；当前 `start_session` 执行入口已在创建 reservation 时重核 AgentTerm 受管状态，外部 OS 与 CLI 并发竞态仍在。
 
 固定拒绝原因：
 
@@ -120,6 +120,16 @@
 
 已添加同文件隔离测试，覆盖双 provider 成功、错误 revision、provider 不可用、记录不存在或重复、项目未登记或路径变化、受管 live/pending/未结束历史冲突、缺失 CLI session ID 的 live 与同项目未结束历史阻断、可证明不同有效 CLI ID 的 live 不冲突、`None` pending 不猜测、外部精确冲突与可验证的不同 session ID、未知或无效外部身份、异项目未知身份保守拒绝、跨 provider 不冲突、外部发现不可用、失败不回显输入 sentinel，以及 preflight 不修改输入或 `SessionManager` 状态且不创建历史文件。装配边界测试使用局部 `Cell` 闭包断言无效 provider/revision/selection 不调用项目校验、受管读取和外部发现；有效选择时确认项目访问只收到后端记录中的规范路径。测试不使用线程全局注入，不触碰真实 OS 进程或 CLI。
 
+## 后端受控恢复执行入口（已实现，待新精确 head CI）
+
+- `start_session` 在现有参数末尾新增可选 `external_history_revision`，前端未来以 `externalHistoryRevision` 传入。省略时继续走原普通启动与 `reserve_start` 路径；只有该参数存在才进入外部历史恢复模式。
+- 外部模式先要求 `resume=true`、明确 `cli_session_id`、provider 由受控 `tool_id` 仅取 `claude`/`codex`，并拒绝 `recovery_source_id`、`worktree_id` 与 `model_override`。参数组合校验和本次只读 preflight 均完成后，才进入原有 `with_registered_project` 授权及启动流程；preflight 不是可信任标记，历史身份、revision、项目与运行状态全部由本次 preflight 重算。
+- preflight `canResume` 不为 true 时返回固定拒绝，不创建 reservation、不签发启动能力、不启动 CLI。预占阶段新增仅供本模块调用的 external-verified 路径，由 `start_session` 外部模式使用；普通模式绝不调用该路径。
+- 普通与外部验证预占复用同一核心检查：重新检查 `starting` pending、Local PTY/ACP/daemon 存活会话、同 provider 与 CLI session ID 的未结束 AgentTerm 历史；pending 无 provider 元数据时仍按相同 CLI ID 保守阻断。外部历史没有匹配 AgentTerm 历史时才可签发 reservation；已有已完成 AgentTerm 历史继续调用原 `session_recovery_gate`，任一未结束记录继续拒绝。
+- reservation 成功后完全复用现有 daemon/local 启动、参数构造、工具安全选项、MCP/调度 bridge、`SessionRecord` 登记、事件和失败清理；外部模式实际启动目录固定为项目自身目录。Claude/Codex 仍分别只生成 `--resume <精确 id>` / `resume <精确 id>`，不新增 `--last`、任意用户参数或模型覆盖。失败只依赖现有新建受管子进程/daemon 清理，不触碰原外部终端或进程。
+- 已添加隔离单元测试，覆盖普通 resume 缺少 AgentTerm 历史仍拒绝、外部验证预占在无历史时允许、pending/精确 live/未结束历史阻断、已完成历史复走原门禁、其他 provider 与不同 session 不误伤、外部模式全部非法参数组合，以及 preflight 拒绝时不进入 reservation/CLI 启动后续闭包。测试不读取真实 CLI 历史、不调用外部进程、不真实 spawn。
+- 预占只在 AgentTerm 进程内提供基于当前快照的排他约束；外部 OS 发现与 preflight 是时间点检查，外部 CLI 或另一应用仍可能在重核后并发恢复同一 session。本实现不宣称跨应用原子排他，保持 TOCTOU 说明。
+
 ## 显式确认与受控原生恢复流程
 
 1. 用户打开外部会话面板，历史区只读列出通过全部校验的 CLI 历史记录。打开、刷新或发现成功都不调用 `start_session`。
@@ -130,7 +140,7 @@
 6. 启动成功后，`SessionRecord` 记录新的 AgentTerm session ID、provider、规范项目路径、目标 CLI session ID、OS PID 与启动身份。之后该新进程由既有 `managed_process_identities` 路径识别并从外部存活列表中排除。
 7. 新受管会话显示为正常 AgentTerm 终端标签。旧外部终端、外部进程和 CLI 历史文件保持不变。
 
-外部历史恢复模式必须与 AgentTerm `recovery_source_id` 语义分离。若为 `start_session` 增加外部历史来源字段，应由后端重新验证全部身份与当前快照，不能接受前端伪造的“已验证”标记，也不能让外部历史复用 AgentTerm 未结束记录的确认路径。
+外部历史恢复模式必须与 AgentTerm `recovery_source_id` 语义分离。当前 `start_session` 以可选 `externalHistoryRevision` 标识外部历史恢复请求，后端重新验证全部身份与当前快照，不接受前端伪造的“已验证”标记，也不让外部历史复用 AgentTerm 未结束记录的确认路径。
 
 ## 失败清理与无副作用
 
@@ -215,4 +225,4 @@
 - 新建本机 PTY、ACP 与 daemon 会话的进程身份登记和失败清理路径不同。能否在所有路径上保证 spawn 与登记原子一致、清理可证明完成，仍需实现前设计评审。
 - `is_valid_cli_session_id` 当前规则是否覆盖目标 CLI 版本的全部合法 session ID 尚未核实。扩大格式前必须有版本化契约与负向测试，不能放宽到任意字符串。
 - 真实 CLI 账号、真实仓库和真实安装态历史数据不在本设计验证范围内。合成夹具通过不能替代真实版本和平台可用性验收。
-- 当前已完成双 provider 只读发现、前端 CLI 历史只读区与只读 resume preflight 后端，但 UI 确认、执行编排、失败清理、`start_session` 受控恢复与接管尚未实现。本轮未在本地运行测试、构建、lint、格式或类型检查，结果待新精确 head CI 与发布验证；上述待核实项均不能写成已经解决。
+- 当前已完成双 provider 只读发现、前端 CLI 历史只读区、只读 resume preflight 后端与 `start_session` 后端受控恢复执行入口。前端确认与错误重置、真实 Windows/macOS 平台恢复验收、真实外部 CLI 并发竞态及接管仍未实现；README 暂不宣称 UI 已完成。本轮未在本地运行测试、构建、lint、格式或类型检查，结果待新精确 head CI 与发布验证；上述待核实项均不能写成已经解决。

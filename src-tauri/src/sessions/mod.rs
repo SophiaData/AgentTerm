@@ -868,6 +868,12 @@ pub struct SessionHistoryView {
     pub recovery_reason: Option<&'static str>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StartReservationPolicy {
+    AgentTermHistory,
+    VerifiedExternalHistory,
+}
+
 impl Default for SessionManager {
     fn default() -> Self {
         Self {
@@ -1095,6 +1101,42 @@ impl SessionManager {
         resume_id: Option<&str>,
         recovery_source_id: Option<&str>,
     ) -> Result<SessionReservation, String> {
+        self.reserve_start_with_policy(
+            id,
+            tool_id,
+            project_path,
+            resume_id,
+            recovery_source_id,
+            StartReservationPolicy::AgentTermHistory,
+        )
+    }
+
+    fn reserve_external_verified_start(
+        &self,
+        id: &str,
+        tool_id: &str,
+        project_path: &str,
+        cli_session_id: &str,
+    ) -> Result<SessionReservation, String> {
+        self.reserve_start_with_policy(
+            id,
+            tool_id,
+            project_path,
+            Some(cli_session_id),
+            None,
+            StartReservationPolicy::VerifiedExternalHistory,
+        )
+    }
+
+    fn reserve_start_with_policy(
+        &self,
+        id: &str,
+        tool_id: &str,
+        project_path: &str,
+        resume_id: Option<&str>,
+        recovery_source_id: Option<&str>,
+        policy: StartReservationPolicy,
+    ) -> Result<SessionReservation, String> {
         if let Some(source_id) = recovery_source_id
             && source_id.trim().is_empty()
         {
@@ -1102,6 +1144,16 @@ impl SessionManager {
         }
         if recovery_source_id.is_some() && resume_id.is_none() {
             return Err("确认接续必须绑定明确的 CLI 会话".into());
+        }
+        if policy == StartReservationPolicy::VerifiedExternalHistory
+            && (resume_id.is_none() || recovery_source_id.is_some())
+        {
+            return Err(EXTERNAL_HISTORY_START_INVALID.into());
+        }
+        if let Some(cli_id) = resume_id
+            && !is_valid_cli_session_id(tool_id, cli_id)
+        {
+            return Err("无效的 CLI 会话恢复标识".into());
         }
         let mut pending = self
             .starting
@@ -1114,59 +1166,28 @@ impl SessionManager {
         {
             return Err("会话已存在，请换一个会话再启动".into());
         }
-        let mut confirmed_recovery_source = None;
-        if let Some(cli_id) = resume_id {
-            if !is_valid_cli_session_id(tool_id, cli_id) {
-                return Err("无效的 CLI 会话恢复标识".into());
-            }
-            let live = self.list_live()?;
-            if pending
-                .values()
-                .any(|other| other.as_deref() == Some(cli_id))
-                || live.iter().any(|session| {
-                    session.tool_id == tool_id && session.cli_session_id.as_deref() == Some(cli_id)
-                })
-            {
-                return Err("此对话仍在运行，请切换至原会话".into());
-            }
-            let records = self.list_history()?;
-            let matching = records
-                .iter()
-                .filter(|record| {
-                    record.tool_id == tool_id
-                        && equivalent_project_path(&record.project_path, project_path)
-                        && record.cli_session_id.as_deref() == Some(cli_id)
-                })
-                .collect::<Vec<_>>();
-            let latest_unfinished = matching
-                .iter()
-                .copied()
-                .find(|record| record.ended_at_ms.is_none());
-            if let Some(record) = latest_unfinished {
-                if recovery_source_id != Some(record.id.as_str()) {
-                    let message = if recovery_source_id.is_none() {
-                        "该对话存在待核实记录，必须在对应历史记录中明确确认接续"
-                    } else {
-                        "确认接续来源与当前待核实记录不一致，请刷新历史后重试"
-                    };
-                    return Err(message.into());
-                }
-            } else if recovery_source_id.is_some() {
-                return Err("该历史记录当前不需要确认接续，请刷新历史后重试".into());
-            }
-            let Some(record) = latest_unfinished.or_else(|| matching.first().copied()) else {
-                return Err("无法确认此项目的原对话，请核对历史记录或新开终端".into());
-            };
-            let (allowed, reason) = session_recovery_gate(record, &live);
-            if !allowed {
-                return Err(reason
-                    .unwrap_or("无法证明旧会话已退出，暂不允许接续")
-                    .into());
-            }
-            if latest_unfinished.is_some() {
-                confirmed_recovery_source = Some(record.id.clone());
-            }
-        }
+        let live = if resume_id.is_some() {
+            self.list_live()?
+        } else {
+            Vec::new()
+        };
+        let records = if resume_id.is_some() {
+            self.list_history()?
+        } else {
+            Vec::new()
+        };
+        let confirmed_recovery_source = check_resume_start_conflicts(
+            ResumeStartConflictContext {
+                pending: &pending,
+                live: &live,
+                records: &records,
+                tool_id,
+                project_path,
+                policy,
+            },
+            resume_id,
+            recovery_source_id,
+        )?;
         pending.insert(id.to_owned(), resume_id.map(str::to_owned));
         Ok(SessionReservation {
             pending: Arc::clone(&self.starting),
@@ -2248,12 +2269,163 @@ impl SessionManager {
     }
 }
 
+/// Shared reservation checks for AgentTerm history and preflight-verified
+/// external history. The external policy rechecks every AgentTerm-managed
+/// source instead of trusting the earlier preflight. External OS discovery is
+/// still a point-in-time check and does not provide cross-application atomic
+/// exclusion.
+struct ResumeStartConflictContext<'a> {
+    pending: &'a HashMap<String, Option<String>>,
+    live: &'a [SessionInfo],
+    records: &'a [SessionRecord],
+    tool_id: &'a str,
+    project_path: &'a str,
+    policy: StartReservationPolicy,
+}
+
+fn check_resume_start_conflicts(
+    context: ResumeStartConflictContext<'_>,
+    resume_id: Option<&str>,
+    recovery_source_id: Option<&str>,
+) -> Result<Option<String>, String> {
+    let ResumeStartConflictContext {
+        pending,
+        live,
+        records,
+        tool_id,
+        project_path,
+        policy,
+    } = context;
+    let Some(cli_id) = resume_id else {
+        return Ok(None);
+    };
+    if !is_valid_cli_session_id(tool_id, cli_id) {
+        return Err("无效的 CLI 会话恢复标识".into());
+    }
+    if pending
+        .values()
+        .flatten()
+        .any(|other| other == cli_id)
+        || live.iter().any(|session| {
+            session.tool_id == tool_id && session.cli_session_id.as_deref() == Some(cli_id)
+        })
+    {
+        return Err("此对话仍在运行，请切换至原会话".into());
+    }
+    if policy == StartReservationPolicy::VerifiedExternalHistory
+        && records.iter().any(|record| {
+            record.tool_id == tool_id
+                && record.cli_session_id.as_deref() == Some(cli_id)
+                && record.ended_at_ms.is_none()
+        })
+    {
+        return Err("该对话存在待核实记录，必须在对应历史记录中明确确认接续".into());
+    }
+
+    let matching = records
+        .iter()
+        .filter(|record| {
+            record.tool_id == tool_id
+                && equivalent_project_path(&record.project_path, project_path)
+                && record.cli_session_id.as_deref() == Some(cli_id)
+        })
+        .collect::<Vec<_>>();
+    let latest_unfinished = matching
+        .iter()
+        .copied()
+        .find(|record| record.ended_at_ms.is_none());
+    if let Some(record) = latest_unfinished {
+        if recovery_source_id != Some(record.id.as_str()) {
+            let message = if recovery_source_id.is_none() {
+                "该对话存在待核实记录，必须在对应历史记录中明确确认接续"
+            } else {
+                "确认接续来源与当前待核实记录不一致，请刷新历史后重试"
+            };
+            return Err(message.into());
+        }
+    } else if recovery_source_id.is_some() {
+        return Err("该历史记录当前不需要确认接续，请刷新历史后重试".into());
+    }
+    if matching.is_empty() {
+        let has_agentterm_history = records.iter().any(|record| {
+            record.tool_id == tool_id && record.cli_session_id.as_deref() == Some(cli_id)
+        });
+        if policy == StartReservationPolicy::AgentTermHistory || has_agentterm_history {
+            return Err("无法确认此项目的原对话，请核对历史记录或新开终端".into());
+        }
+        return Ok(None);
+    }
+
+    let record = latest_unfinished
+        .or_else(|| matching.first().copied())
+        .expect("matching AgentTerm history is non-empty");
+    let (allowed, reason) = session_recovery_gate(record, live);
+    if !allowed {
+        return Err(reason
+            .unwrap_or("无法证明旧会话已退出，暂不允许接续")
+            .into());
+    }
+    Ok(latest_unfinished.map(|record| record.id.clone()))
+}
+
 fn runtime_sort_key(runtime: ManagedRuntimeKind) -> u8 {
     match runtime {
         ManagedRuntimeKind::LocalPty => 0,
         ManagedRuntimeKind::Acp => 1,
         ManagedRuntimeKind::Daemon => 2,
     }
+}
+
+const EXTERNAL_HISTORY_START_INVALID: &str = "外部历史恢复参数组合不合法，请刷新后重试";
+const EXTERNAL_HISTORY_START_REJECTED: &str = "外部历史恢复校验未通过，请刷新后重试";
+
+struct SessionStartRequest {
+    session_id: String,
+    tool_id: String,
+    project_path: String,
+    rows: u16,
+    cols: u16,
+    worktree_id: Option<String>,
+    resume: Option<bool>,
+    cli_session_id: Option<String>,
+    recovery_source_id: Option<String>,
+    title: Option<String>,
+    model_override: Option<String>,
+}
+
+struct ExternalHistoryStartRequest<'a> {
+    tool_id: &'a str,
+    project_path: &'a str,
+    resume: Option<bool>,
+    cli_session_id: Option<&'a str>,
+    recovery_source_id: Option<&'a str>,
+    worktree_id: Option<&'a str>,
+    model_override: Option<&'a str>,
+    expected_history_revision: &'a str,
+}
+
+fn execute_external_history_start<Value, Preflight, ContinueStart>(
+    request: &ExternalHistoryStartRequest<'_>,
+    preflight: Preflight,
+    continue_start: ContinueStart,
+) -> Result<Value, String>
+where
+    Preflight: FnOnce(&str) -> ExternalSessionResumePreflight,
+    ContinueStart: FnOnce() -> Result<Value, String>,
+{
+    if request.resume != Some(true)
+        || request.cli_session_id.is_none_or(|session_id| session_id.trim().is_empty())
+        || request.recovery_source_id.is_some()
+        || request.worktree_id.is_some()
+        || request.model_override.is_some()
+        || !matches!(request.tool_id, "claude" | "codex")
+    {
+        return Err(EXTERNAL_HISTORY_START_INVALID.into());
+    }
+    if !preflight(request.expected_history_revision).can_resume {
+        return Err(EXTERNAL_HISTORY_START_REJECTED.into());
+    }
+    continue_start()
 }
 
 #[tauri::command(async)]
@@ -2275,40 +2447,130 @@ pub fn start_session(
     recovery_source_id: Option<String>,
     title: Option<String>,
     model_override: Option<String>,
+    external_history_revision: Option<String>,
 ) -> Result<SessionInfo, String> {
-    projects.with_registered_project(&project_path, |project_dir, project_path| {
-        let resume = resume.unwrap_or(false);
-        let model_override = normalize_model_override(&tool_id, model_override.as_deref(), resume)?;
+    let request = SessionStartRequest {
+        session_id,
+        tool_id,
+        project_path,
+        rows,
+        cols,
+        worktree_id,
+        resume,
+        cli_session_id,
+        recovery_source_id,
+        title,
+        model_override,
+    };
+    if let Some(expected_history_revision) = external_history_revision {
+        let external_request = ExternalHistoryStartRequest {
+            tool_id: &request.tool_id,
+            project_path: &request.project_path,
+            resume: request.resume,
+            cli_session_id: request.cli_session_id.as_deref(),
+            recovery_source_id: request.recovery_source_id.as_deref(),
+            worktree_id: request.worktree_id.as_deref(),
+            model_override: request.model_override.as_deref(),
+            expected_history_revision: &expected_history_revision,
+        };
+        return execute_external_history_start(
+            &external_request,
+            |expected_history_revision| {
+                external_resume_preflight::run_external_session_resume_preflight(
+                    state.inner(),
+                    projects.inner(),
+                    request.tool_id.clone(),
+                    request.project_path.clone(),
+                    request.cli_session_id.clone().unwrap_or_default(),
+                    expected_history_revision.to_string(),
+                )
+            },
+            || {
+                start_session_authorized(
+                    state.inner(),
+                    projects.inner(),
+                    worktrees.inner(),
+                    schedule_mcp.inner(),
+                    app,
+                    &request,
+                    true,
+                )
+            },
+        );
+    }
+    start_session_authorized(
+        state.inner(),
+        projects.inner(),
+        worktrees.inner(),
+        schedule_mcp.inner(),
+        app,
+        &request,
+        false,
+    )
+}
+
+fn start_session_authorized(
+    state: &SessionManager,
+    projects: &ProjectStore,
+    worktrees: &crate::worktree::WorktreeManager,
+    schedule_mcp: &ScheduleMcp,
+    app: AppHandle,
+    request: &SessionStartRequest,
+    external_history_mode: bool,
+) -> Result<SessionInfo, String> {
+    let session_id = request.session_id.as_str();
+    let tool_id = request.tool_id.as_str();
+    projects.with_registered_project(&request.project_path, |project_dir, project_path| {
+        let resume = request.resume.unwrap_or(false);
+        let model_override =
+            normalize_model_override(tool_id, request.model_override.as_deref(), resume)?;
         let checkpoint_project_path = strip_windows_verbatim(&project_dir).display().to_string();
-        let launch_dir = worktree_id
+        let launch_dir = request
+            .worktree_id
             .as_deref()
             .map(|id| worktrees.launch_path(id, &project_path))
             .transpose()?
             .unwrap_or(project_dir);
-        if route_through_daemon(&tool_id)? {
-            let reservation = state.reserve_start(
-                &session_id,
-                &tool_id,
+        let use_daemon = route_through_daemon(tool_id)?;
+        let reservation = if external_history_mode {
+            let cli_session_id = request
+                .cli_session_id
+                .as_deref()
+                .filter(|session_id| !session_id.trim().is_empty())
+                .ok_or(EXTERNAL_HISTORY_START_INVALID)?;
+            state.reserve_external_verified_start(
+                session_id,
+                tool_id,
                 &launch_dir.to_string_lossy(),
-                resume.then_some(cli_session_id.as_deref()).flatten(),
-                recovery_source_id.as_deref(),
+                cli_session_id,
             )?;
+        } else {
+            state.reserve_start(
+                session_id,
+                tool_id,
+                &launch_dir.to_string_lossy(),
+                resume.then_some(request.cli_session_id.as_deref()).flatten(),
+                request.recovery_source_id.as_deref(),
+            )?
+        };
+        if use_daemon {
             let confirmed_recovery_source_id = reservation.recovery_source_id.clone();
-            let (tool, binary) = resolve_tool_binary(&tool_id)?;
-            let normalized_title = title
+            let (tool, binary) = resolve_tool_binary(tool_id)?;
+            let normalized_title = request
+                .title
                 .as_deref()
                 .filter(|value| !value.trim().is_empty())
                 .map(normalize_session_title)
                 .transpose()?;
-            let bridge = schedule_mcp.issue_session(&session_id, &project_path, &tool_id, None)?;
+            let bridge = schedule_mcp.issue_session(session_id, &project_path, tool_id, None)?;
             let schedule_guard =
-                crate::schedule_mcp::ScheduleSessionGuard::new(schedule_mcp.handle(), &session_id);
+                crate::schedule_mcp::ScheduleSessionGuard::new(schedule_mcp.handle(), session_id);
             let schedule = DaemonScheduleBinding::new(bridge.token().to_string(), schedule_guard);
-            let (resolved_cli_id, tool_args) = bridge.command_args(&tool_id).and_then(|args| {
+            let (resolved_cli_id, tool_args) = bridge.command_args(tool_id).and_then(|args| {
                 build_tool_launch_args(
-                    &tool_id,
+                    tool_id,
                     args,
-                    cli_session_id.as_deref(),
+                    request.cli_session_id.as_deref(),
                     resume,
                     model_override.as_deref(),
                 )
@@ -2316,8 +2578,8 @@ pub fn start_session(
             let session_project_path = launch_dir.to_string_lossy().into_owned();
             state.configure_daemon_event_sink(app.clone())?;
             let info = state.daemon_pty.start(DaemonPtyStartRequest {
-                session_id: session_id.clone(),
-                tool_id: tool_id.clone(),
+                session_id: session_id.to_string(),
+                tool_id: tool_id.to_string(),
                 tool_name: tool.name.to_string(),
                 checkpoint_project_path,
                 project_path: session_project_path,
@@ -2328,7 +2590,7 @@ pub fn start_session(
                 cols,
                 cli_session_id: resolved_cli_id,
                 title: normalized_title,
-                worktree_id,
+                worktree_id: request.worktree_id.clone(),
                 daemon_id: None,
                 schedule: Some(schedule),
             })?;
@@ -2340,38 +2602,30 @@ pub fn start_session(
         }
         // Reserve only after project authorization; unregistered paths must not
         // receive an MCP token or mutate the shared Agy configuration.
-        let resume_cli_session_id = resume.then_some(cli_session_id.as_deref()).flatten();
-        let reservation = state.reserve_start(
-            &session_id,
-            &tool_id,
-            &launch_dir.to_string_lossy(),
-            resume_cli_session_id,
-            recovery_source_id.as_deref(),
-        )?;
         let confirmed_recovery_source_id = reservation.recovery_source_id.clone();
         let reservation = Arc::new(reservation);
-        let bridge = schedule_mcp.issue_session(&session_id, &project_path, &tool_id, None)?;
+        let bridge = schedule_mcp.issue_session(session_id, &project_path, tool_id, None)?;
         let tool_env = bridge.environment();
-        let (resolved_cli_id, tool_args) = match bridge.command_args(&tool_id).and_then(|args| {
+        let (resolved_cli_id, tool_args) = match bridge.command_args(tool_id).and_then(|args| {
             build_tool_launch_args(
-                &tool_id,
+                tool_id,
                 args,
-                cli_session_id.as_deref(),
+                request.cli_session_id.as_deref(),
                 resume,
                 model_override.as_deref(),
             )
         }) {
             Ok(result) => result,
             Err(error) => {
-                schedule_mcp.revoke_session(&session_id);
+                schedule_mcp.revoke_session(session_id);
                 return Err(error);
             }
         };
         match state.start(
             app,
             SessionLaunch {
-                session_id: &session_id,
-                tool_id: &tool_id,
+                session_id,
+                tool_id,
                 project_dir: launch_dir,
                 rows,
                 cols,
@@ -2380,7 +2634,7 @@ pub fn start_session(
                 schedule_bridge: Some(bridge),
                 schedule_guard: schedule_mcp.handle(),
                 cli_session_id: resolved_cli_id,
-                title,
+                title: request.title.clone(),
             },
             Arc::clone(&reservation),
         ) {
@@ -2399,7 +2653,7 @@ pub fn start_session(
                 Ok(info)
             }
             Err(error) => {
-                schedule_mcp.revoke_session(&session_id);
+                schedule_mcp.revoke_session(session_id);
                 Err(error)
             }
         }
@@ -4774,6 +5028,346 @@ mod tests {
         assert!(start("second", &project).is_err());
         drop(first);
         assert!(start("third", &project).is_ok());
+    }
+
+    fn external_resume_preflight(can_resume: bool) -> super::ExternalSessionResumePreflight {
+        super::ExternalSessionResumePreflight {
+            can_resume,
+            unavailable_reason: None,
+            provider: None,
+            canonical_project_path: None,
+            session_id: None,
+            history_revision: None,
+        }
+    }
+
+    fn assert_external_history_start_rejected(
+        project: &str,
+        tool_id: &str,
+        resume: Option<bool>,
+        cli_session_id: Option<&str>,
+        recovery_source_id: Option<&str>,
+        worktree_id: Option<&str>,
+        model_override: Option<&str>,
+    ) {
+        let request = super::ExternalHistoryStartRequest {
+            tool_id,
+            project_path: project,
+            resume,
+            cli_session_id,
+            recovery_source_id,
+            worktree_id,
+            model_override,
+            expected_history_revision: "revision",
+        };
+        let preflight_calls = std::cell::Cell::new(0);
+        let continued = std::cell::Cell::new(false);
+        let result: Result<(), String> = super::execute_external_history_start(
+            &request,
+            |_| {
+                preflight_calls.set(preflight_calls.get() + 1);
+                external_resume_preflight(true)
+            },
+            || {
+                continued.set(true);
+                Ok(())
+            },
+        );
+        assert_eq!(
+            result.err().as_deref(),
+            Some(super::EXTERNAL_HISTORY_START_INVALID)
+        );
+        assert_eq!(preflight_calls.get(), 0);
+        assert!(!continued.get());
+    }
+
+    #[test]
+    fn normal_reserve_still_rejects_resume_without_agentterm_history() {
+        let manager = SessionManager::default();
+        manager
+            .configure_history(history_store("normal-resume-missing-history"))
+            .unwrap();
+        let project = history_project();
+        let error = manager
+            .reserve_start(
+                "normal-resume",
+                "codex",
+                &project,
+                Some("external-session"),
+                None,
+            )
+            .err()
+            .expect("normal resume without AgentTerm history must stay blocked");
+        assert!(error.contains("无法确认"), "got: {error}");
+    }
+
+    #[test]
+    fn external_verified_reservation_allows_missing_history_and_rechecks_agentterm_state() {
+        let manager = SessionManager::default();
+        manager
+            .configure_history(history_store("external-verified-reservation"))
+            .unwrap();
+        let project = history_project();
+        let cli_id = "external-session";
+
+        let allowed = manager
+            .reserve_external_verified_start("external-first", "codex", &project, cli_id)
+            .unwrap();
+        assert_eq!(allowed.recovery_source_id, None);
+        drop(allowed);
+
+        manager
+            .starting
+            .lock()
+            .unwrap()
+            .insert("pending-other".into(), Some(cli_id.into()));
+        let pending_error = manager
+            .reserve_external_verified_start("external-pending", "codex", &project, cli_id)
+            .err()
+            .expect("pending reservation for the same CLI id must block");
+        assert!(pending_error.contains("仍在运行"), "got: {pending_error}");
+        manager.starting.lock().unwrap().remove("pending-other");
+
+        manager.record_start(super::SessionRecord {
+            id: "unfinished-agentterm".into(),
+            tool_id: "codex".into(),
+            tool_name: "Codex".into(),
+            project_path: project.clone(),
+            cli_session_id: Some(cli_id.into()),
+            started_at_ms: 1,
+            ..Default::default()
+        });
+        let history_error = manager
+            .reserve_external_verified_start("external-unfinished", "codex", &project, cli_id)
+            .err()
+            .expect("unfinished AgentTerm history must block");
+        assert!(history_error.contains("待核实"), "got: {history_error}");
+
+        manager.record_end(
+            "unfinished-agentterm",
+            Some("exited".into()),
+            None,
+        );
+        let completed = manager
+            .reserve_external_verified_start("external-completed", "codex", &project, cli_id)
+            .unwrap();
+        assert_eq!(completed.recovery_source_id, None);
+    }
+
+    #[test]
+    fn external_verified_reservation_ignores_other_provider_and_session_conflicts() {
+        let manager = SessionManager::default();
+        manager
+            .configure_history(history_store("external-other-identity"))
+            .unwrap();
+        let project = history_project();
+        let cli_id = "01234567-89ab-4cde-8123-456789abcdef";
+        manager.record_start(super::SessionRecord {
+            id: "claude-unfinished".into(),
+            tool_id: "claude".into(),
+            tool_name: "Claude Code".into(),
+            project_path: project.clone(),
+            cli_session_id: Some(cli_id.into()),
+            started_at_ms: 1,
+            ..Default::default()
+        });
+        manager
+            .starting
+            .lock()
+            .unwrap()
+            .insert("other-session".into(), Some("different-session".into()));
+
+        let reservation = manager
+            .reserve_external_verified_start("codex-external", "codex", &project, cli_id)
+            .unwrap();
+        assert_eq!(reservation.recovery_source_id, None);
+    }
+
+    #[test]
+    fn reservation_core_blocks_exact_live_session_for_verified_external_resume() {
+        let project = history_project();
+        let live = super::SessionInfo {
+            id: "live-exact".into(),
+            tool_id: "codex".into(),
+            tool_name: "Codex".into(),
+            project_path: project.clone(),
+            title: None,
+            cli_session_id: Some("exact-session".into()),
+            schedule_task_available: None,
+            daemon_failure_reason: None,
+            reattached: None,
+            replay_gap: None,
+            reattach_notice: None,
+        };
+        let pending = std::collections::HashMap::new();
+        let error = super::check_resume_start_conflicts(
+            super::ResumeStartConflictContext {
+                pending: &pending,
+                live: std::slice::from_ref(&live),
+                records: &[],
+                tool_id: "codex",
+                project_path: &project,
+                policy: super::StartReservationPolicy::VerifiedExternalHistory,
+            },
+            Some("exact-session"),
+            None,
+        )
+        .expect_err("exact live session must block");
+        assert!(error.contains("仍在运行"), "got: {error}");
+
+        let mut different_session = live;
+        different_session.cli_session_id = Some("different-session".into());
+        assert!(
+            super::check_resume_start_conflicts(
+                super::ResumeStartConflictContext {
+                    pending: &pending,
+                    live: &[different_session],
+                    records: &[],
+                    tool_id: "codex",
+                    project_path: &project,
+                    policy: super::StartReservationPolicy::VerifiedExternalHistory,
+                },
+                Some("exact-session"),
+                None,
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn external_history_start_rejects_incomplete_or_overridden_requests() {
+        let project = history_project();
+        let cli_id = "01234567-89ab-4cde-8123-456789abcdef";
+        assert_external_history_start_rejected(
+            &project,
+            "claude",
+            None,
+            Some(cli_id),
+            None,
+            None,
+            None,
+        );
+        assert_external_history_start_rejected(
+            &project,
+            "claude",
+            Some(false),
+            Some(cli_id),
+            None,
+            None,
+            None,
+        );
+        assert_external_history_start_rejected(
+            &project,
+            "claude",
+            Some(true),
+            None,
+            None,
+            None,
+            None,
+        );
+        assert_external_history_start_rejected(
+            &project,
+            "claude",
+            Some(true),
+            Some("   "),
+            None,
+            None,
+            None,
+        );
+        assert_external_history_start_rejected(
+            &project,
+            "claude",
+            Some(true),
+            Some(cli_id),
+            Some("agentterm-source"),
+            None,
+            None,
+        );
+        assert_external_history_start_rejected(
+            &project,
+            "claude",
+            Some(true),
+            Some(cli_id),
+            None,
+            Some("worktree-id"),
+            None,
+        );
+        assert_external_history_start_rejected(
+            &project,
+            "claude",
+            Some(true),
+            Some(cli_id),
+            None,
+            None,
+            Some("sonnet"),
+        );
+        assert_external_history_start_rejected(
+            &project,
+            "agy",
+            Some(true),
+            Some(cli_id),
+            None,
+            None,
+            None,
+        );
+    }
+
+    #[test]
+    fn external_history_start_does_not_continue_after_preflight_rejection() {
+        let cli_id = "01234567-89ab-4cde-8123-456789abcdef";
+        let project = history_project();
+        let request = super::ExternalHistoryStartRequest {
+            tool_id: "claude",
+            project_path: &project,
+            resume: Some(true),
+            cli_session_id: Some(cli_id),
+            recovery_source_id: None,
+            worktree_id: None,
+            model_override: None,
+            expected_history_revision: "revision",
+        };
+        let preflight_calls = std::cell::Cell::new(0);
+        let reservation_created = std::cell::Cell::new(false);
+        let cli_started = std::cell::Cell::new(false);
+        let result: Result<(), String> = super::execute_external_history_start(
+            &request,
+            |_| {
+                preflight_calls.set(preflight_calls.get() + 1);
+                external_resume_preflight(false)
+            },
+            || {
+                reservation_created.set(true);
+                cli_started.set(true);
+                Ok(())
+            },
+        );
+        assert_eq!(
+            result.err().as_deref(),
+            Some(super::EXTERNAL_HISTORY_START_REJECTED)
+        );
+        assert_eq!(preflight_calls.get(), 1);
+        assert!(!reservation_created.get());
+        assert!(!cli_started.get());
+
+        let preflight_calls = std::cell::Cell::new(0);
+        let reservation_created = std::cell::Cell::new(false);
+        let cli_started = std::cell::Cell::new(false);
+        let result: Result<(), String> = super::execute_external_history_start(
+            &request,
+            |_| {
+                preflight_calls.set(preflight_calls.get() + 1);
+                external_resume_preflight(true)
+            },
+            || {
+                reservation_created.set(true);
+                cli_started.set(true);
+                Ok(())
+            },
+        );
+        assert!(result.is_ok());
+        assert_eq!(preflight_calls.get(), 1);
+        assert!(reservation_created.get());
+        assert!(cli_started.get());
     }
 
     #[test]
